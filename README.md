@@ -1,4 +1,4 @@
-# GOJO MOD MENU — play as GOJO SATORU
+# vicesouls — play as anime characters (GOJO SATORU first)
 
 A mod for the Xbox Series build (1.0.2.1) of the game running on PC through **Vodka** (also for **larp** players) or
 **Darner**. Single player and offline only: no multiplayer, no online service, no protection bypass. Saves are never
@@ -6,22 +6,22 @@ modified, and everything is temporary (RESET ALL turns it all off).
 
 ## What it is
 
-The mod lives inside the emulator, so it is not a file you drop in a `mods` folder: each release ships a **GOJO build**
+The mod lives inside the emulator, so it is not a file you drop in a `mods` folder: each release ships a **vicesouls build**
 of the emulator plus a **launcher** that sets it up for you. Your own emulator exe is never replaced: the launcher puts
-the GOJO build beside it (`vodka-gojo.exe` or `darner-gojo.exe`) and starts that one, with your emulator's own settings,
+the vicesouls build beside it (`vodka-vicesouls.exe` or `darner-vicesouls.exe`) and starts that one, with your emulator's own settings,
 runtimes and saves.
 
 | Emulator | Release file | Built on | Source branch |
 |---|---|---|---|
-| Vodka | `GojoModMenu-Vodka-v0.4.15.zip` | Vodka v0.4.15 (skuza-oss/vodka 7c48fd8) | [`vodka`](../../tree/vodka) |
-| Darner | `GojoModMenu-Darner-v2026.12.04.01.zip` | Darner v2026.12.04.01 | [`darner`](../../tree/darner) |
+| Vodka | `vicesouls-vodka-v0.4.15.zip` | Vodka v0.4.15 (skuza-oss/vodka 7c48fd8) | [`vodka`](../../tree/vodka) |
+| Darner | `vicesouls-darner-v2026.12.04.01.zip` | Darner v2026.12.04.01 | [`darner`](../../tree/darner) |
 | larp | use Vodka: Vodka is larp renamed (same `LARP_*` settings, same saves) | — | [`vodka`](../../tree/vodka) |
 
 ## Install and play
 
 1. Install the emulator normally (Vodka **v0.4.15** with its components — D3D12, DLSS… — or Darner
    **v2026.12.04.01**) and check that it runs the game.
-2. Extract the release zip **anywhere** (for example `D:\GOJO`) and double-click **`GojoLauncher.exe`**.
+2. Extract the release zip **anywhere** (for example `D:\vicesouls`) and double-click **`vicesouls.exe`**.
 3. Click **INSTALL**. The launcher finds by itself, with a progress bar showing each step:
    - your emulator's folder (from its launcher's settings, else a look through your folders and drives, USB disks
      included, four folders deep, a minute and a half at most);
@@ -34,7 +34,7 @@ runtimes and saves.
 
 **Options** changes GOJO's look at the start, Series X or S, and any folder INSTALL picked. On Vodka with an NVIDIA card,
 the first install asks once for administrator rights: Vodka stores NVIDIA's shader heap setting per program name, so
-`vodka-gojo.exe` needs its own entry (the same step Vodka's launcher does for `vodka.exe`).
+`vodka-vicesouls.exe` needs its own entry (the same step Vodka's launcher does for `vodka.exe`).
 
 To undo everything: **Uninstall** in the launcher, then delete the folder you extracted.
 
@@ -57,14 +57,15 @@ meaning. The GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 
 ## What is in the package
 
-- `GojoLauncher.exe` — the launcher (its source: [launcher/GojoLauncher.cs](launcher/GojoLauncher.cs));
-- `builds\vodka\vodka-gojo.exe` or `builds\darner\darner-gojo.exe` — the GOJO build;
-- `gojo-mod\models\` — GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
+- `vicesouls.exe` — the launcher (its source: [launcher/vicesouls.cs](launcher/vicesouls.cs));
+- `builds\vodka\vodka-vicesouls.exe` or `builds\darner\darner-vicesouls.exe` — the vicesouls build (Vodka's also
+  carries `builds\vodka\shader-replace\`, Vodka v0.4.15's replacement shaders);
+- `characters\gojo\models\` — GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
   `gojo-realiste.vmdl` (realistic), `gojo-tshirt.vmdl` (T-shirt). **VISAGE GOJO** in the menu switches between them.
   The `.png` files are previews. To make your own: [docs/MODEL.md](docs/MODEL.md);
-- `gojo-mod\weapons.tsv` — the game's weapon list: the DOMAIN EXPANSION ends on a shotgun head burst, its shotgun taken
+- `data\weapons.tsv` — the game's weapon list: the DOMAIN EXPANSION ends on a shotgun head burst, its shotgun taken
   from there;
-- `gojo-mod\sounds\` — one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
+- `characters\gojo\sounds\` — one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
   gestures with the sounds: [docs/SOUNDS.md](docs/SOUNDS.md).
 
 If a file is missing, only what depends on it is turned off (no model: the powers still work; no sounds: silent).
@@ -80,7 +81,7 @@ skuza-oss/vodka#106, reported by players without this mod. Darner does not have 
 git clone -b vodka https://github.com/bilelky/gojo-modmenu-vi
 cd gojo-modmenu-vi
 $env:RUSTFLAGS='-C target-cpu=x86-64-v3'
-cargo build --release --locked -p larp          # target\release\vodka.exe, rename it vodka-gojo.exe
+cargo build --release --locked -p larp          # target\release\vodka.exe, rename it vodka-vicesouls.exe
 ```
 
 For Darner: `git clone -b darner …`, then `cargo build --profile release -p darner`. The mod's code is in
@@ -90,7 +91,7 @@ its hooks into the emulator are marked `LOCAL`. The whole mod as a diff: [patche
 The launcher builds with the C# compiler every Windows has:
 
 ```powershell
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+ /reference:System.Web.Extensions.dll /out:GojoLauncher.exe launcher\GojoLauncher.cs
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+ /reference:System.Web.Extensions.dll /out:vicesouls.exe launcher\vicesouls.cs
 ```
 
 The menu's other pages (player, vehicles, weapons, teleport, world…) are still in the code for development, hidden
@@ -100,4 +101,4 @@ unless `LARP_MOD_MENU_FULL=1` (Vodka) or `DARNER_MOD_MENU_FULL=1` (Darner) is se
 
 GPL-3.0-or-later, like Vodka, larp and Darner, which this code derives from (see [LICENSE](LICENSE) and
 [NOTICE.md](NOTICE.md)). This repository and its releases contain no game file and no proprietary SDK binary. The
-models and sounds in `gojo-mod\` belong to their authors and are not covered by the GPL.
+models and sounds in `characters\` belong to their authors and are not covered by the GPL.

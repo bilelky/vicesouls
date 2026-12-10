@@ -1,6 +1,6 @@
 # Notice
 
-GOJO MOD MENU is a modified version of GPL-3.0-or-later emulators:
+vicesouls is a modified version of GPL-3.0-or-later emulators:
 
 - **Vodka** by skuza (https://github.com/skuza-oss/vodka), a fork of **larp**. Branch `vodka`: Vodka v0.4.15 (7c48fd8)
   plus this mod.
@@ -16,7 +16,7 @@ Facts only, no code, were taken from:
 - **CodeWalker**'s public source: the layout of GTA V PC resource files read by `tools/rsc7.py`.
 
 Not included: no game file, no game code, no proprietary SDK binary (Agility SDK, DLSS, Streamline…): install them
-through the emulator's own downloader. The models and sounds in `gojo-mod/` belong to their respective
+through the emulator's own downloader. The models and sounds in `characters/` belong to their respective
 authors; they are not covered by the GPL.
 
 This project is independent of the game's developer and publisher, and of Vodka's, larp's and Darner's authors.

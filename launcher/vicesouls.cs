@@ -1,23 +1,23 @@
-// GOJO MOD MENU launcher: one window, one button. INSTALL finds the emulator, the game, the saves and the shader cache
-// by itself and puts the GOJO build of Vodka (or larp) or Darner beside the emulator; then PLAY starts it with GOJO's
-// models and sounds. It asks only for what it cannot find.
+// vicesouls launcher: one window, one button. INSTALL finds the emulator, the game, the saves and the shader cache
+// by itself and puts the vicesouls build of Vodka (or larp) or Darner beside the emulator; then PLAY starts it with the
+// characters' models and sounds (GOJO SATORU for now). It asks only for what it cannot find.
 //
 // Build (any Windows 10/11, no SDK needed):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+
-//     /reference:System.Web.Extensions.dll /out:GojoLauncher.exe GojoLauncher.cs
+//     /reference:System.Web.Extensions.dll /out:vicesouls.exe vicesouls.cs
 //
 // What it does, nothing more:
-//  - copies the GOJO build (builds\vodka\vodka-gojo.exe or builds\darner\darner-gojo.exe, beside this launcher) into
-//    the emulator's folder under that name, beside the emulator's own exe, which is never replaced (its D3D12, DLSS and
-//    shader folders are used as they are);
+//  - copies the vicesouls build (builds\vodka\vodka-vicesouls.exe or builds\darner\darner-vicesouls.exe, beside this
+//    launcher) into the emulator's folder under that name, beside the emulator's own exe, which is never replaced (its
+//    D3D12, DLSS and shader folders are used as they are);
 //  - starts it with the emulator's own settings (Vodka: its launcher-config.json, as vodka-launcher.exe starts
 //    vodka.exe, with the saves and the shader cache already there, so nothing is compiled again; Darner: `darner play`,
-//    which keeps its own settings) and with the mod's files (gojo-mod\);
+//    which keeps its own settings) and with the mod's files (characters\<name>\, data\);
 //  - "Uninstall" deletes those copies again.
-// Settings are kept in GojoLauncher.ini beside this exe. Nothing is downloaded, nothing is sent anywhere, no game file
-// and no save is touched.
+// Settings are kept in vicesouls.ini beside this exe (GojoLauncher.ini, the old name, is read once). Nothing is
+// downloaded, nothing is sent anywhere, no game file and no save is touched.
 //
-// License: GPL-3.0-or-later (part of the GOJO MOD MENU).
+// License: GPL-3.0-or-later (part of vicesouls).
 
 using System;
 using System.Collections;
@@ -96,7 +96,7 @@ static class Program
 /// The two builds the package carries.
 enum Build { Vodka, Darner }
 
-/// What the player chose, kept in GojoLauncher.ini.
+/// What the player chose, kept in vicesouls.ini.
 class Settings
 {
     public Build Build = Build.Vodka;
@@ -115,13 +115,16 @@ class Settings
     public bool CloseAfterStart = true;
 
     public static string Here { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } }
-    static string File_ { get { return Path.Combine(Here, "GojoLauncher.ini"); } }
+    static string File_ { get { return Path.Combine(Here, "vicesouls.ini"); } }
+    /// The settings file of the launcher before its name (GojoLauncher, v1.1.0): read when vicesouls.ini is not there yet.
+    static string Old_ { get { return Path.Combine(Here, "GojoLauncher.ini"); } }
 
     public static Settings Load()
     {
         var s = new Settings();
-        if (!File.Exists(File_)) return s;
-        foreach (var raw in File.ReadAllLines(File_))
+        string from = File.Exists(File_) ? File_ : File.Exists(Old_) ? Old_ : null;
+        if (from == null) return s;
+        foreach (var raw in File.ReadAllLines(from))
         {
             int eq = raw.IndexOf('=');
             if (eq <= 0) continue;
@@ -167,7 +170,11 @@ class Settings
 /// The package's files and the emulator's.
 static class Files
 {
-    public static string ModDir { get { return Path.Combine(Settings.Here, "gojo-mod"); } }
+    /// GOJO's files (characters\gojo: models, sounds); one folder per character.
+    public static string ModDir { get { return Path.Combine(Settings.Here, "characters", "gojo"); } }
+
+    /// Files every character uses (data: the game's weapon list).
+    public static string DataDir { get { return Path.Combine(Settings.Here, "data"); } }
 
     /// The build this package carries (Vodka when both or none).
     public static Build PackageBuild()
@@ -182,7 +189,10 @@ static class Files
         return Directory.Exists(d) && Directory.EnumerateFiles(d).Any() ? d : null;
     }
 
-    public static string OurExeName(Build b) { return b == Build.Darner ? "darner-gojo.exe" : "vodka-gojo.exe"; }
+    public static string OurExeName(Build b) { return b == Build.Darner ? "darner-vicesouls.exe" : "vodka-vicesouls.exe"; }
+
+    /// Its name before vicesouls (v1.1.0), removed by INSTALL and Uninstall.
+    public static string OldExeName(Build b) { return b == Build.Darner ? "darner-gojo.exe" : "vodka-gojo.exe"; }
 
     /// The GOJO build carried by the package.
     public static string Source(Build b)
@@ -210,7 +220,7 @@ static class Files
             return BitConverter.ToString(sha.ComputeHash(f)).Replace("-", "");
     }
 
-    /// GOJO's looks present in gojo-mod\models (the first is the default one).
+    /// GOJO's looks present in characters\gojo\models (the first is the default one).
     public static readonly string[,] Looks =
     {
         { "bandeau", "gojo.vmdl", "Blindfold" },
@@ -280,14 +290,14 @@ static class Launch
             v[prefix + "MOD_MODELS"] = "1";
             v[prefix + "MOD_MODEL_LOOK"] = s.Look;
         }
-        else notes.Add("gojo-mod\\models\\gojo.vmdl is missing: the powers work, without GOJO's model.");
+        else notes.Add("characters\\gojo\\models\\gojo.vmdl is missing: the powers work, without GOJO's model.");
         // The weapon list: GOJO's Domain ends on a shotgun head burst, its shotgun taken from there (without it, no burst).
-        string weapons = Path.Combine(Files.ModDir, "weapons.tsv");
+        string weapons = Path.Combine(Files.DataDir, "weapons.tsv");
         if (File.Exists(weapons)) v[prefix + "MOD_MENU_WEAPONS"] = weapons;
-        else notes.Add("gojo-mod\\weapons.tsv is missing: the Domain (Shift+C) ends without its head burst.");
+        else notes.Add("data\\weapons.tsv is missing: the Domain (Shift+C) ends without its head burst.");
         string sounds = Path.Combine(Files.ModDir, "sounds");
         if (Directory.Exists(sounds)) v[prefix + "GOJO_SOUNDS"] = sounds;
-        else notes.Add("gojo-mod\\sounds is missing: the techniques are silent.");
+        else notes.Add("characters\\gojo\\sounds is missing: the techniques are silent.");
         return v;
     }
 
@@ -475,15 +485,18 @@ static class Launch
         return plan;
     }
 
-    /// Copies the GOJO build into the emulator folder when it is missing or differs. Returns an error or null.
+    /// Copies the vicesouls build into the emulator folder when it is missing or differs (and removes the copy made
+    /// under its old name). Returns an error or null.
     public static string Install(Settings s)
     {
         string src = Files.Source(s.Build);
-        if (!File.Exists(src)) return "The GOJO build is missing from this package: " + src;
+        if (!File.Exists(src)) return "The vicesouls build is missing from this package: " + src;
         string dst = Path.Combine(s.EmulatorDir, Files.OurExeName(s.Build));
         try
         {
             if (!File.Exists(dst) || Files.Sha256(dst) != Files.Sha256(src)) File.Copy(src, dst, true);
+            string old = Path.Combine(s.EmulatorDir, Files.OldExeName(s.Build));
+            if (File.Exists(old)) try { File.Delete(old); } catch { }
             return null;
         }
         catch (Exception e)
@@ -545,18 +558,21 @@ static class Launch
         catch { return false; }
     }
 
-    /// Deletes the GOJO copies from the emulator folder.
+    /// Deletes our copies from the emulator folder (and those under the old name).
     public static string Remove(Settings s)
     {
         var removed = new List<string>();
         foreach (Build b in new[] { Build.Vodka, Build.Darner })
         {
-            string f = Path.Combine(s.EmulatorDir, Files.OurExeName(b));
-            if (!File.Exists(f)) continue;
-            try { File.Delete(f); removed.Add(Files.OurExeName(b)); }
-            catch (Exception e) { return "Could not delete " + f + ": " + e.Message; }
+            foreach (string name in new[] { Files.OurExeName(b), Files.OldExeName(b) })
+            {
+                string f = Path.Combine(s.EmulatorDir, name);
+                if (!File.Exists(f)) continue;
+                try { File.Delete(f); removed.Add(name); }
+                catch (Exception e) { return "Could not delete " + f + ": " + e.Message; }
+            }
         }
-        return removed.Count == 0 ? "Nothing to remove: no GOJO copy in " + s.EmulatorDir + "." : "Removed " + string.Join(", ", removed) + ". The emulator is as it was.";
+        return removed.Count == 0 ? "Nothing to remove: no vicesouls copy in " + s.EmulatorDir + "." : "Removed " + string.Join(", ", removed) + ". The emulator is as it was.";
     }
 }
 
@@ -853,15 +869,16 @@ class MainWindow : Form
     readonly Button big = new Button(), options = new Button(), uninstall = new Button();
     readonly ProgressBar bar = new ProgressBar();
     readonly Label step = new Label(), info = new Label();
-    readonly PictureBox face = new PictureBox();
+    readonly List<Panel> lookFrames = new List<Panel>();
+    readonly List<string> lookKeys = new List<string>();
     bool busy;
 
     public Settings Current { get { return s; } }
 
     public MainWindow()
     {
-        Text = "GOJO MOD MENU";
-        ClientSize = new Size(820, 500);
+        Text = "vicesouls";
+        ClientSize = new Size(820, 620);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -871,7 +888,7 @@ class MainWindow : Form
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
         s.Build = build;
 
-        var title = new Label { Text = "GOJO MOD MENU", Font = new Font("Segoe UI", 20f, FontStyle.Bold), ForeColor = Accent };
+        var title = new Label { Text = "vicesouls", Font = new Font("Segoe UI", 20f, FontStyle.Bold), ForeColor = Accent };
         title.SetBounds(24, 14, 400, 40);
         var sub = new Label { Text = "for " + (build == Build.Darner ? "Darner v2026.12.04.01" : "Vodka v0.4.15 (and larp)") + "  ·  offline, single player",
             ForeColor = Dim, Font = new Font("Segoe UI", 9.5f) };
@@ -880,7 +897,7 @@ class MainWindow : Form
 
         // Characters.
         var list = new Panel { BackColor = Card };
-        list.SetBounds(24, 88, 230, 388);
+        list.SetBounds(24, 88, 230, 508);
         Controls.Add(list);
         var head = new Label { Text = "CHARACTERS", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
         head.SetBounds(14, 10, 200, 20);
@@ -895,35 +912,57 @@ class MainWindow : Form
         soon.SetBounds(14, 94, 200, 20);
         list.Controls.Add(soon);
 
-        // GOJO.
+        // GOJO: his looks side by side, from the front; a click picks the one he starts with.
         var right = new Panel { BackColor = Card };
-        right.SetBounds(270, 88, 526, 388);
+        right.SetBounds(270, 88, 526, 508);
         Controls.Add(right);
-        face.SetBounds(16, 16, 150, 200);
-        face.SizeMode = PictureBoxSizeMode.Zoom;
-        face.BackColor = Bg;
-        string png = Path.Combine(Files.ModDir, "models", "gojo.png");
-        if (File.Exists(png)) try { face.Image = Crop(Image.FromFile(png)); } catch { }
-        right.Controls.Add(face);
         var name = new Label { Text = "GOJO SATORU", Font = new Font("Segoe UI", 18f, FontStyle.Bold), ForeColor = Fg };
-        name.SetBounds(184, 14, 330, 36);
+        name.SetBounds(14, 10, 300, 36);
         right.Controls.Add(name);
-        info.Text = "In game: F4, then GOJO SATORU > SKIN GOJO.\r\n\r\nW  Blue      X  Red      C  Hollow Purple\r\nV  Teleport      F2  Infinity\r\n(+ Shift and Ctrl for the stronger ones)\r\n\r\nRESET ALL turns everything off.";
+        var pick = new Label { Text = "Click a look to start with it (VISAGE GOJO in the menu switches in game)", ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) };
+        pick.SetBounds(16, 46, 494, 18);
+        right.Controls.Add(pick);
+        int x = 16;
+        for (int i = 0; i < Files.Looks.GetLength(0); i++)
+        {
+            string key = Files.Looks[i, 0], label = Files.Looks[i, 2];
+            string vmdl = Path.Combine(Files.ModDir, "models", Files.Looks[i, 1]);
+            if (!File.Exists(vmdl)) continue;
+            var frame = new Panel { BackColor = Card, Cursor = Cursors.Hand };
+            frame.SetBounds(x, 68, 118, 226);
+            var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Cursor = Cursors.Hand };
+            pic.SetBounds(3, 3, 112, 196);
+            string png = Path.ChangeExtension(vmdl, ".png");
+            if (File.Exists(png)) try { pic.Image = Image.FromFile(png); } catch { }
+            var text = new Label { Text = label, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand };
+            text.SetBounds(3, 201, 112, 22);
+            frame.Controls.Add(pic);
+            frame.Controls.Add(text);
+            EventHandler choose = delegate { s.Look = key; s.Save(); ShowLook(); };
+            frame.Click += choose; pic.Click += choose; text.Click += choose;
+            right.Controls.Add(frame);
+            lookFrames.Add(frame);
+            lookKeys.Add(key);
+            x += 124;
+        }
+        ShowLook();
+        info.Text = "In game: F4, then GOJO SATORU > SKIN GOJO.    W Blue   X Red   C Hollow Purple\r\n" +
+            "V Teleport   F2 Infinity   (+ Shift and Ctrl for the stronger ones)   RESET ALL: all off.";
         info.ForeColor = Dim;
-        info.Font = new Font("Segoe UI", 9.5f);
-        info.SetBounds(186, 56, 330, 160);
+        info.Font = new Font("Segoe UI", 9f);
+        info.SetBounds(16, 302, 494, 40);
         right.Controls.Add(info);
 
-        step.SetBounds(16, 238, 494, 40);
+        step.SetBounds(16, 352, 494, 40);
         step.ForeColor = Fg;
         step.Font = new Font("Segoe UI", 9.5f);
         right.Controls.Add(step);
-        bar.SetBounds(16, 280, 494, 10);
+        bar.SetBounds(16, 394, 494, 10);
         bar.Style = ProgressBarStyle.Continuous;
         bar.Visible = false;
         right.Controls.Add(bar);
 
-        big.SetBounds(16, 302, 494, 52);
+        big.SetBounds(16, 414, 494, 52);
         big.FlatStyle = FlatStyle.Flat;
         big.FlatAppearance.BorderSize = 0;
         big.BackColor = Accent;
@@ -951,19 +990,22 @@ class MainWindow : Form
         Refresh_();
     }
 
-    static Image Crop(Image img)
+    /// The chosen look framed in the accent colour, its name in it; the others plain.
+    void ShowLook()
     {
-        // The preview is the front and the side side by side: the front only.
-        if (img.Width < img.Height * 1.3) return img;
-        var front = new Bitmap(img.Width / 2, img.Height);
-        using (var g = Graphics.FromImage(front)) g.DrawImage(img, new Rectangle(0, 0, front.Width, front.Height), new Rectangle(0, 0, front.Width, img.Height), GraphicsUnit.Pixel);
-        return front;
+        for (int i = 0; i < lookFrames.Count; i++)
+        {
+            bool on = lookKeys[i] == s.Look || (i == 0 && !lookKeys.Contains(s.Look));
+            lookFrames[i].BackColor = on ? Accent : Card;
+            foreach (Control c in lookFrames[i].Controls)
+                if (c is Label) { c.ForeColor = on ? Bg : Dim; }
+        }
     }
 
     void Small(Button b, string text, int x, Control parent)
     {
         b.Text = text;
-        b.SetBounds(x, 362, 86, 22);
+        b.SetBounds(x, 476, 86, 22);
         b.FlatStyle = FlatStyle.Flat;
         b.FlatAppearance.BorderSize = 0;
         b.BackColor = Card;
@@ -979,7 +1021,7 @@ class MainWindow : Form
         big.Text = installed ? "PLAY" : "INSTALL";
         if (!busy)
         {
-            if (!File.Exists(Files.Source(build))) { step.Text = "This package has no GOJO build (" + Files.OurExeName(build) + "): extract the whole zip."; step.ForeColor = Red; }
+            if (!File.Exists(Files.Source(build))) { step.Text = "This package has no vicesouls build (" + Files.OurExeName(build) + "): extract the whole zip."; step.ForeColor = Red; }
             else if (installed) { step.Text = "Ready.  " + (build == Build.Darner ? "Darner" : "Vodka") + ": " + s.EmulatorDir; step.ForeColor = Good; }
             else { step.Text = "INSTALL finds " + (build == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and your shaders by itself."; step.ForeColor = Dim; }
         }
@@ -1050,7 +1092,7 @@ class MainWindow : Form
         var missing = new List<string>();
         if (!File.Exists(Path.Combine(s.EmulatorDir, "D3D12", "D3D12Core.dll"))) missing.Add("the D3D12 runtime (D3D12\\D3D12Core.dll): install it from your emulator's launcher");
         if (build == Build.Vodka && Files.OwnShaderReplace() == null && !Directory.Exists(Path.Combine(s.EmulatorDir, "shader-replace"))) missing.Add("the shader-replace folder: extract the whole vodka-win64.zip");
-        Say(98, "Copying the GOJO build beside " + emuName + "...");
+        Say(98, "Copying the vicesouls build beside " + emuName + "...");
         Application.DoEvents();
         string error = Launch.Install(s);
         if (error != null) { Stop(error); return; }
@@ -1109,7 +1151,7 @@ class OptionsDialog : Form
     public OptionsDialog(Settings settings)
     {
         s = settings;
-        Text = "GOJO MOD MENU — Options";
+        Text = "vicesouls — Options";
         ClientSize = new Size(640, 504);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;

@@ -486,10 +486,10 @@ index a069ddd..4c8163b 100644
              #[cfg(not(feature = "diagnostics"))]
 diff --git a/crates/larp-gpu/src/host/modmenu.rs b/crates/larp-gpu/src/host/modmenu.rs
 new file mode 100644
-index 0000000..55772c6
+index 0000000..20e0e5f
 --- /dev/null
 +++ b/crates/larp-gpu/src/host/modmenu.rs
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,624 @@
 +//! LOCAL (29/11/2026): the player's mod menu (`larp-modmenu`) drawn onto the picture, as the settings menu is
 +//! (`menu.rs`): its lines painted in dot letters on the CPU only when they change, put in an upload buffer, copied to
 +//! a buffer of the card and from it onto the swap chain's back buffer at present time. After the title's frame and
@@ -561,6 +561,15 @@ index 0000000..55772c6
 +        b'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
 +        b'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
 +        b'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
++        // LOCAL (11/12/2026): lower case, the letters of the mod menu's name "vicesouls" (the rest of the menu is upper case).
++        b'c' => [0b00000, 0b00000, 0b01110, 0b10000, 0b10000, 0b10001, 0b01110],
++        b'e' => [0b00000, 0b00000, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110],
++        b'i' => [0b00100, 0b00000, 0b01100, 0b00100, 0b00100, 0b00100, 0b01110],
++        b'l' => [0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
++        b'o' => [0b00000, 0b00000, 0b01110, 0b10001, 0b10001, 0b10001, 0b01110],
++        b's' => [0b00000, 0b00000, 0b01111, 0b10000, 0b01110, 0b00001, 0b11110],
++        b'u' => [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b10011, 0b01101],
++        b'v' => [0b00000, 0b00000, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
 +        b'.' => [0, 0, 0, 0, 0, 0b01100, 0b01100],
 +        b'/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
 +        b'%' => [0b11000, 0b11001, 0b00010, 0b00100, 0b01000, 0b10011, 0b00011],
@@ -25040,7 +25049,7 @@ index 0000000..954c9fe
 +}
 diff --git a/crates/larp-modmenu/src/lib.rs b/crates/larp-modmenu/src/lib.rs
 new file mode 100644
-index 0000000..7bdcbbd
+index 0000000..631f00c
 --- /dev/null
 +++ b/crates/larp-modmenu/src/lib.rs
 @@ -0,0 +1,1287 @@
@@ -25523,7 +25532,7 @@ index 0000000..7bdcbbd
 +        let (page, at) = self.page();
 +        let items = pages::rows(page);
 +        let mut lines = vec![
-+            (fit(&format!("VICTORY MOD MENU{:>width$}", format!("V{VERSION}"), width = COLUMNS - 16)), Style::Header),
++            (fit(&format!("vicesouls{:>width$}", format!("V{VERSION}"), width = COLUMNS - 9)), Style::Header),
 +            (fit(&self.path()), Style::Path),
 +            (String::new(), Style::Normal),
 +        ];

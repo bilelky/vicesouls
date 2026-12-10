@@ -1,6 +1,6 @@
 # GOJO's sounds
 
-The folder `gojo-mod\sounds\` holds one `.wav` or `.mp3` file per technique (the `.wav` wins). One GOJO sound plays at
+The folder `characters\gojo\sounds\` holds one `.wav` or `.mp3` file per technique (the `.wav` wins). One GOJO sound plays at
 a time: a new technique cuts the one playing. All the sounds below are included; to change one, replace the file of the
 same name.
 
