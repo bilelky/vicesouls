@@ -24272,10 +24272,10 @@ index 0000000..097ffd1
 +}
 diff --git a/crates/darner-modmenu/src/lib.rs b/crates/darner-modmenu/src/lib.rs
 new file mode 100644
-index 0000000..a01059f
+index 0000000..5093cd8
 --- /dev/null
 +++ b/crates/darner-modmenu/src/lib.rs
-@@ -0,0 +1,1273 @@
+@@ -0,0 +1,1287 @@
 +//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY — PERSONAL MOD MENU, the player's in-game menu.
 +//!
 +//! This crate is the menu's model: its pages, the cursor, the settings, the notices and what is drawn
@@ -25380,6 +25380,20 @@ index 0000000..a01059f
 +        assert!(open && m.stack.len() == 1, "back to the main page");
 +        open = m.handle(Event::Back, open).0;
 +        assert!(!open, "back on the main page closes");
++    }
++
++    #[test]
++    fn the_shipped_main_page_has_the_characters_alone() {
++        let main = pages::main_items(false);
++        let pagesof: Vec<PageId> = main.iter().filter_map(|i| match i.kind {
++            Kind::Page(p) => Some(p),
++            _ => None,
++        }).collect();
++        assert_eq!(pagesof, vec![PageId::Gojo]);
++        assert!(matches!(main.last().map(|i| i.kind), Some(Kind::Action(ActionId::Close))));
++        // GOJO's page keeps a way to turn everything off.
++        assert!(pages::items(PageId::Gojo).iter().any(|i| matches!(i.kind, Kind::Action(ActionId::ResetAll))));
++        assert!(pages::main_items(true).len() > main.len());
 +    }
 +
 +    #[test]
@@ -27746,10 +27760,10 @@ index 0000000..9abb8aa
 +}
 diff --git a/crates/darner-modmenu/src/pages.rs b/crates/darner-modmenu/src/pages.rs
 new file mode 100644
-index 0000000..5ee7738
+index 0000000..6755502
 --- /dev/null
 +++ b/crates/darner-modmenu/src/pages.rs
-@@ -0,0 +1,751 @@
+@@ -0,0 +1,775 @@
 +//! The menu's pages and what each line is. A gameplay function stays `Unavailable` (shown as « A ETUDIER »,
 +//! with the reason when picked) until its mechanism has been found and tested in this build of the title
 +//! (docs/custom/MOD_MENU_ROADMAP.md): no line pretends to do something.
@@ -27968,6 +27982,29 @@ index 0000000..5ee7738
 +const WORLD: &str = "A ETUDIER : NATIVE PAS ENCORE NOMMEE";
 +/// Tried in game (session natives): nothing seen.
 +const NO_EFFECT: &str = "A ETUDIER : SANS EFFET EN JEU";
++
++/// The main page as the mod ships (10/12/2026 night, the player: "dans le menu F4, tu dois mettre que Gojo Satoru ...
++/// je vais faire d'autres personnages, juste en dessous de Gojo ... tu m'enlèves tout ce qu'il y a d'autre"): the
++/// characters, then FERMER. The other pages stay in the code, behind `DARNER_MOD_MENU_FULL=1` ([`MAIN`]).
++const MAIN_CHARACTERS: &[Item] = &[
++    page("GOJO SATORU", PageId::Gojo),
++    Item { label: "FERMER", kind: Kind::Action(ActionId::Close) },
++];
++
++/// Whether the whole menu shows (`DARNER_MOD_MENU_FULL=1`), read once; the characters alone otherwise. The tests walk the
++/// whole menu.
++pub(crate) fn full_menu() -> bool {
++    if cfg!(test) {
++        return true;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("DARNER_MOD_MENU_FULL").is_ok_and(|v| v == "1"))
++}
++
++/// The main page: the whole one or the characters alone.
++pub(crate) fn main_items(full: bool) -> &'static [Item] {
++    if full { MAIN } else { MAIN_CHARACTERS }
++}
 +
 +const MAIN: &[Item] = &[
 +    page("PLAYER", PageId::Player),
@@ -28225,6 +28262,7 @@ index 0000000..5ee7738
 +    Item { label: "MARCHE SUR L EAU  MAJ+F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoWaterWalk)) },
 +    Item { label: "GOD MODE", kind: Kind::Toggle(ToggleId::GodMode) },
 +    Item { label: "PAS DE RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
++    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
 +];
 +
 +const FAVOURITE_ITEMS: &[Item] = &[info(InfoId::NoFavourite)];
@@ -28248,7 +28286,7 @@ index 0000000..5ee7738
 +
 +pub(crate) fn items(page: PageId) -> &'static [Item] {
 +    match page {
-+        PageId::Main => MAIN,
++        PageId::Main => main_items(full_menu()),
 +        PageId::Player => PLAYER_ITEMS,
 +        PageId::Vehicles => VEHICLE_ITEMS,
 +        PageId::Spawner => SPAWNER_ITEMS,

@@ -5465,10 +5465,10 @@ index dd219d0..06a2479 100644
  pub mod native_actions;
 diff --git a/crates/larp-hle/src/modgame.rs b/crates/larp-hle/src/modgame.rs
 new file mode 100644
-index 0000000..3c2b3ae
+index 0000000..7d81f05
 --- /dev/null
 +++ b/crates/larp-hle/src/modgame.rs
-@@ -0,0 +1,14871 @@
+@@ -0,0 +1,14977 @@
 +//! LOCAL (mod menu): the game adapter behind the PLAYER page of VICTORY — PERSONAL MOD MENU
 +//! (`larp-modmenu`, docs/custom/MOD_MENU_ROADMAP.md). Nothing of it runs unless `LARP_MOD_MENU=1` and a
 +//! player function was switched on from the menu: then the input poll calls [`tick`] every 8 ms. It never
@@ -16119,6 +16119,73 @@ index 0000000..3c2b3ae
 +
 +/// Since when (waypoint clock, ms) the view is far; 0 not far.
 +static CAM_FAR_SINCE: AtomicU64 = AtomicU64::new(0);
++/// A spell of the camera running wild (10/12 night, the player on Vodka: "quand je saute et que je grimpe des voitures,
++/// j'escalade des barres, j'ai la caméra qui part en vrille, c'est revenu"; no `CAM_JUMP_BACK` was logged in any Vodka
++/// session: the view never went 7 -> 9 m off). Every pass with SKIN GOJO on, the view more than 6 m off or turning faster
++/// than 360°/s opens a spell; when it ends, one line says how far, how fast, how long, how much the body rose, the view
++/// mode, which camera, and whether a technique ran, so the next session says what "en vrille" is.
++#[derive(Clone, Copy, Default)]
++struct CamSpell {
++    /// The last pass: its clock (ms) and the view's heading (radians), 0 clock none.
++    last_at: u64,
++    last_heading: f32,
++    /// The spell: since (ms, 0 none), last wild pass, farthest off, fastest turn (°/s), heading turned (°), body rise.
++    since: u64,
++    wild_at: u64,
++    max_off: f32,
++    max_turn: f32,
++    turned: f32,
++    z0: f32,
++    max_rise: f32,
++    passes: u32,
++}
++static CAM_SPELL: std::sync::Mutex<CamSpell> = std::sync::Mutex::new(CamSpell { last_at: 0, last_heading: 0.0, since: 0, wild_at: 0, max_off: 0.0, max_turn: 0.0, turned: 0.0, z0: 0.0, max_rise: 0.0, passes: 0 });
++
++/// One pass of [`CamSpell`]: `heading` the shown view's (radians), `off` its distance to the body, `z` the body's height.
++/// Returns the spell to log when one has just ended (no wild pass for 400 ms).
++fn cam_spell_step(s: &mut CamSpell, now: u64, heading: f32, off: f32, z: f32) -> Option<CamSpell> {
++    let turn = if s.last_at != 0 && now > s.last_at {
++        let mut d = heading - s.last_heading;
++        while d > std::f32::consts::PI {
++            d -= std::f32::consts::TAU;
++        }
++        while d < -std::f32::consts::PI {
++            d += std::f32::consts::TAU;
++        }
++        let dt = (now - s.last_at) as f32 / 1000.0;
++        (d.to_degrees(), d.to_degrees().abs() / dt.max(0.001))
++    } else {
++        (0.0, 0.0)
++    };
++    s.last_at = now;
++    s.last_heading = heading;
++    let wild = off > 6.0 || turn.1 > 360.0;
++    if wild {
++        if s.since == 0 {
++            *s = CamSpell { since: now.max(1), z0: z, ..*s };
++            s.max_off = 0.0;
++            s.max_turn = 0.0;
++            s.turned = 0.0;
++            s.max_rise = 0.0;
++            s.passes = 0;
++        }
++        s.wild_at = now;
++        s.max_off = s.max_off.max(off);
++        s.max_turn = s.max_turn.max(turn.1);
++        s.turned += turn.0;
++        if z.is_finite() && s.z0.is_finite() {
++            s.max_rise = s.max_rise.max(z - s.z0);
++        }
++        s.passes += 1;
++        None
++    } else if s.since != 0 && now.saturating_sub(s.wild_at) > 400 {
++        let done = *s;
++        s.since = 0;
++        Some(done)
++    } else {
++        None
++    }
++}
 +/// The view mode to set back at the next pass (`camfix` bit 2), u32::MAX none.
 +static CAM_VIEW_BACK: AtomicU32 = AtomicU32::new(u32::MAX);
 +/// When the next fix may be tried (ms).
@@ -16213,6 +16280,17 @@ index 0000000..3c2b3ae
 +            }
 +        }
 +        _ => {}
++    }
++    // The camera running wild (`CamSpell`): logged when a spell ends, at most one line a second.
++    if let (Some(d), Some((_, dir))) = (off, shown_view()) {
++        let heading = (-dir.0).atan2(dir.1);
++        let ended = cam_spell_step(&mut CAM_SPELL.lock().unwrap_or_else(|e| e.into_inner()), now, heading, d, body_z);
++        static LOGGED: AtomicU64 = AtomicU64::new(0);
++        if let Some(sp) = ended.filter(|sp| sp.passes >= 2 && now >= LOGGED.load(Ordering::Relaxed)) {
++            LOGGED.store(now + 1_000, Ordering::Relaxed);
++            let mode = (0..5u32).find(|&m| native(N_CAM_IN_VIEW_MODE, &[u64::from(m)]).is_some_and(|r| r[0] & 0xFF != 0));
++            tracing::info!(ms = sp.wild_at - sp.since, passes = sp.passes, max_off = sp.max_off, max_turn_deg_s = sp.max_turn, turned_deg = sp.turned, rose = sp.max_rise, ?mode, gameplay = g, cinematic = c, idle, hint, technique = gojo_active(), tries = CAM_JUMP_TRIES.load(Ordering::Relaxed), "mod menu: camera ran wild");
++        }
 +    }
 +    let fix = all & 31;
 +    if far && fix != 0 && now.saturating_sub(since) >= 300 && now >= CAM_NEXT_FIX.load(Ordering::Relaxed) {
@@ -19451,6 +19529,34 @@ index 0000000..3c2b3ae
 +
 +#[cfg(test)]
 +mod tests {
++
++    #[test]
++    fn a_wild_camera_spell_is_measured_and_ends_after_a_calm() {
++        let mut s = super::CamSpell::default();
++        // Calm: 3 m off, still.
++        assert!(super::cam_spell_step(&mut s, 1000, 0.0, 3.0, 10.0).is_none());
++        // A spin: 90° in 33 ms passes (about 2700°/s), the body rising.
++        let mut h = 0.0f32;
++        for k in 1..=6u64 {
++            h += std::f32::consts::FRAC_PI_2;
++            assert!(super::cam_spell_step(&mut s, 1000 + 33 * k, h, 4.0, 10.0 + 0.2 * k as f32).is_none());
++        }
++        // Calm again: nothing for 400 ms, then the spell comes out once.
++        let mut out = None;
++        for k in 1..=20u64 {
++            if let Some(sp) = super::cam_spell_step(&mut s, 1198 + 33 * k, h, 3.0, 11.2) {
++                assert!(out.is_none());
++                out = Some(sp);
++            }
++        }
++        let sp = out.expect("the spell ends");
++        assert_eq!(sp.passes, 6);
++        assert!(sp.max_turn > 2000.0, "{}", sp.max_turn);
++        assert!((sp.max_rise - 1.0).abs() < 0.01, "{}", sp.max_rise);
++        // Far without turning is wild too.
++        assert!(super::cam_spell_step(&mut s, 3000, h, 12.0, 11.0).is_none());
++        assert_ne!(s.since, 0);
++    }
 +    #[test]
 +    fn the_skeleton_heading_is_smoothed_not_lagged() {
 +        use super::smooth_heading;
@@ -24934,10 +25040,10 @@ index 0000000..954c9fe
 +}
 diff --git a/crates/larp-modmenu/src/lib.rs b/crates/larp-modmenu/src/lib.rs
 new file mode 100644
-index 0000000..a53700d
+index 0000000..7bdcbbd
 --- /dev/null
 +++ b/crates/larp-modmenu/src/lib.rs
-@@ -0,0 +1,1273 @@
+@@ -0,0 +1,1287 @@
 +//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY — PERSONAL MOD MENU, the player's in-game menu.
 +//!
 +//! This crate is the menu's model: its pages, the cursor, the settings, the notices and what is drawn
@@ -26042,6 +26148,20 @@ index 0000000..a53700d
 +        assert!(open && m.stack.len() == 1, "back to the main page");
 +        open = m.handle(Event::Back, open).0;
 +        assert!(!open, "back on the main page closes");
++    }
++
++    #[test]
++    fn the_shipped_main_page_has_the_characters_alone() {
++        let main = pages::main_items(false);
++        let pagesof: Vec<PageId> = main.iter().filter_map(|i| match i.kind {
++            Kind::Page(p) => Some(p),
++            _ => None,
++        }).collect();
++        assert_eq!(pagesof, vec![PageId::Gojo]);
++        assert!(matches!(main.last().map(|i| i.kind), Some(Kind::Action(ActionId::Close))));
++        // GOJO's page keeps a way to turn everything off.
++        assert!(pages::items(PageId::Gojo).iter().any(|i| matches!(i.kind, Kind::Action(ActionId::ResetAll))));
++        assert!(pages::main_items(true).len() > main.len());
 +    }
 +
 +    #[test]
@@ -28408,10 +28528,10 @@ index 0000000..a634eff
 +}
 diff --git a/crates/larp-modmenu/src/pages.rs b/crates/larp-modmenu/src/pages.rs
 new file mode 100644
-index 0000000..b90fdc8
+index 0000000..53a6a80
 --- /dev/null
 +++ b/crates/larp-modmenu/src/pages.rs
-@@ -0,0 +1,751 @@
+@@ -0,0 +1,775 @@
 +//! The menu's pages and what each line is. A gameplay function stays `Unavailable` (shown as « A ETUDIER »,
 +//! with the reason when picked) until its mechanism has been found and tested in this build of the title
 +//! (docs/custom/MOD_MENU_ROADMAP.md): no line pretends to do something.
@@ -28630,6 +28750,29 @@ index 0000000..b90fdc8
 +const WORLD: &str = "A ETUDIER : NATIVE PAS ENCORE NOMMEE";
 +/// Tried in game (session natives): nothing seen.
 +const NO_EFFECT: &str = "A ETUDIER : SANS EFFET EN JEU";
++
++/// The main page as the mod ships (10/12/2026 night, the player: "dans le menu F4, tu dois mettre que Gojo Satoru ...
++/// je vais faire d'autres personnages, juste en dessous de Gojo ... tu m'enlèves tout ce qu'il y a d'autre"): the
++/// characters, then FERMER. The other pages stay in the code, behind `LARP_MOD_MENU_FULL=1` ([`MAIN`]).
++const MAIN_CHARACTERS: &[Item] = &[
++    page("GOJO SATORU", PageId::Gojo),
++    Item { label: "FERMER", kind: Kind::Action(ActionId::Close) },
++];
++
++/// Whether the whole menu shows (`LARP_MOD_MENU_FULL=1`), read once; the characters alone otherwise. The tests walk the
++/// whole menu.
++pub(crate) fn full_menu() -> bool {
++    if cfg!(test) {
++        return true;
++    }
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("LARP_MOD_MENU_FULL").is_ok_and(|v| v == "1"))
++}
++
++/// The main page: the whole one or the characters alone.
++pub(crate) fn main_items(full: bool) -> &'static [Item] {
++    if full { MAIN } else { MAIN_CHARACTERS }
++}
 +
 +const MAIN: &[Item] = &[
 +    page("PLAYER", PageId::Player),
@@ -28887,6 +29030,7 @@ index 0000000..b90fdc8
 +    Item { label: "MARCHE SUR L EAU  MAJ+F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoWaterWalk)) },
 +    Item { label: "GOD MODE", kind: Kind::Toggle(ToggleId::GodMode) },
 +    Item { label: "PAS DE RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
++    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
 +];
 +
 +const FAVOURITE_ITEMS: &[Item] = &[info(InfoId::NoFavourite)];
@@ -28910,7 +29054,7 @@ index 0000000..b90fdc8
 +
 +pub(crate) fn items(page: PageId) -> &'static [Item] {
 +    match page {
-+        PageId::Main => MAIN,
++        PageId::Main => main_items(full_menu()),
 +        PageId::Player => PLAYER_ITEMS,
 +        PageId::Vehicles => VEHICLE_ITEMS,
 +        PageId::Spawner => SPAWNER_ITEMS,

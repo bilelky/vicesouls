@@ -7,7 +7,7 @@ GOJO MOD MENU is a modified version of GPL-3.0-or-later emulators:
 - **Darner** (https://github.com/tyr0nsur/Darner). Branch `darner`: Darner v2026.12.04.01 plus this mod.
 
 Their own notices, licenses and third-party components (`third-party/`, `LICENSE`, `THIRD_PARTY*`) are kept unchanged in
-those branches. The mod's own code (mod menu, game adapter, GOJO's techniques and drawing, launch scripts, model
+those branches. The mod's own code (mod menu, game adapter, GOJO's techniques and drawing, launcher, model
 importers) is released under the same GPL-3.0-or-later.
 
 Facts only, no code, were taken from:
@@ -16,7 +16,7 @@ Facts only, no code, were taken from:
 - **CodeWalker**'s public source: the layout of GTA V PC resource files read by `tools/rsc7.py`.
 
 Not included: no game file, no game code, no proprietary SDK binary (Agility SDK, DLSS, Streamline…): install them
-through the launcher's own downloader. The models, sounds and menu tables in `gojo-mod/` belong to their respective
+through the emulator's own downloader. The models and sounds in `gojo-mod/` belong to their respective
 authors; they are not covered by the GPL.
 
 This project is independent of the game's developer and publisher, and of Vodka's, larp's and Darner's authors.

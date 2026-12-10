@@ -1,113 +1,99 @@
-# GOJO MOD MENU — mod menu et pouvoirs de GOJO SATORU
+# GOJO MOD MENU — play as GOJO SATORU
 
-Pour la version Xbox Series du jeu (1.0.2.1) lancée sur PC avec **Vodka**, **Darner** ou **larp**. Solo et hors ligne
-uniquement : aucun multijoueur, aucun service en ligne, aucun contournement de protection. Les sauvegardes ne sont jamais
-modifiées, et toutes les fonctions sont temporaires (RESET ALL coupe tout).
+A mod for the Xbox Series build (1.0.2.1) of the game running on PC through **Vodka** (also for **larp** players) or
+**Darner**. Single player and offline only: no multiplayer, no online service, no protection bypass. Saves are never
+modified, and everything is temporary (RESET ALL turns it all off).
 
-*English summary at the end.*
+## What it is
 
-## Ce que c'est
+The mod lives inside the emulator, so it is not a file you drop in a `mods` folder: each release ships a **GOJO build**
+of the emulator plus a **launcher** that sets it up for you. Your own emulator exe is never replaced: the launcher puts
+the GOJO build beside it (`vodka-gojo.exe` or `darner-gojo.exe`) and starts that one, with your emulator's own settings,
+runtimes and saves.
 
-Ce n'est pas un fichier à glisser dans un dossier `mods` : le mod est intégré à l'émulateur. Chaque release fournit
-donc **l'exécutable du lanceur avec le mod dedans**, à mettre à la place de l'original :
-
-| Lanceur | Fichier de la release | Construit sur | Branche du code source |
+| Emulator | Release file | Built on | Source branch |
 |---|---|---|---|
-| Vodka | `GojoModMenu-Vodka-v0.4.15.zip` → `vodka.exe` | Vodka v0.4.15 (skuza-oss/vodka 7c48fd8) | [`vodka`](../../tree/vodka) |
-| Darner | `GojoModMenu-Darner-v2026.12.04.01.zip` → `darner.exe` | Darner v2026.12.04.01 | [`darner`](../../tree/darner) |
-| larp | le zip Vodka (Vodka est larp renommé : mêmes variables `LARP_*`, mêmes dossiers `%LOCALAPPDATA%\larp`) | — | [`vodka`](../../tree/vodka) |
+| Vodka | `GojoModMenu-Vodka-v0.4.15.zip` | Vodka v0.4.15 (skuza-oss/vodka 7c48fd8) | [`vodka`](../../tree/vodka) |
+| Darner | `GojoModMenu-Darner-v2026.12.04.01.zip` | Darner v2026.12.04.01 | [`darner`](../../tree/darner) |
+| larp | use Vodka: Vodka is larp renamed (same `LARP_*` settings, same saves) | — | [`vodka`](../../tree/vodka) |
 
-Pour larp, il n'y a pas de build séparé : le mod suit l'API de larp (crates `larp-*`, variables `LARP_*`). Le correctif
-`patches/vodka-v0.4.15.diff` s'applique à Vodka. Sur un larp d'une autre version, il demandera des retouches aux points
-d'accroche marqués `LOCAL`. **Non testé sur larp lui-même.**
+## Install and play
 
-## Installation
+1. Install the emulator normally (Vodka **v0.4.15** with its components — D3D12, DLSS… — or Darner
+   **v2026.12.04.01**) and check that it runs the game.
+2. Extract the release zip **anywhere** (for example `D:\GOJO`).
+3. Double-click **`GojoLauncher.exe`** and follow the four steps:
+   1. **Goal** — play as GOJO, or remove GOJO from your emulator folder;
+   2. **Emulator** — the build (Vodka or Darner) and the emulator's folder; the launcher checks the exe, the D3D12
+      runtime and the shader folder;
+   3. **Game and options** — `game_scarlett_master.exe`, GOJO's look at the start, Series X or S, your saves folder;
+   4. **Play**.
 
-### Vodka (et larp)
-1. Installe Vodka **v0.4.15** normalement (`vodka-win64.zip` de sa release officielle, puis ses composants : D3D12, DLSS…).
-2. Ouvre `GojoModMenu-Vodka-v0.4.15.zip` et copie **tout** son contenu dans le dossier de Vodka : `vodka.exe` (remplace
-   l'original ; garde une copie de l'original si tu veux revenir en arrière), `GOJO-Vodka.cmd`, `GOJO-Vodka.ps1` et le
-   dossier `gojo-mod\`.
-3. Lance le jeu de l'une de ces façons :
-   - double-clic sur `GOJO-Vodka.cmd` : ouvre `vodka-launcher.exe` avec le mod actif ;
-   - `GOJO-Vodka.cmd -Game "D:\Jeux\...\game_scarlett_master.exe"` : lance directement le jeu (préréglage Series X) ;
-   - `powershell -File GOJO-Vodka.ps1 -Persist` : écrit les réglages du mod dans ton compte Windows, si bien que tout
-     lanceur les verra (`-Remove` les efface).
-4. Coupe la mise à jour automatique du lanceur de Vodka. Sinon, il peut remettre le `vodka.exe` officiel.
+The launcher remembers your choices (`GojoLauncher.ini`), so next time it is Next, Next, Next, PLAY. On Vodka with an
+NVIDIA card, the first start asks once for administrator rights: Vodka stores NVIDIA's shader heap setting per program
+name, so `vodka-gojo.exe` needs its own entry (the same step Vodka's launcher does for `vodka.exe`). The first start
+also compiles shaders for a while; later starts are quick.
 
-### Darner
-1. Installe Darner **v2026.12.04.01** normalement.
-2. Copie le contenu de `GojoModMenu-Darner-v2026.12.04.01.zip` à côté de `darner.exe`. Il remplace `darner.exe` ; garde
-   l'original.
-3. Lance `GOJO-Darner.cmd "D:\Jeux\...\game_scarlett_master.exe"`. `darner play` efface les variables qu'il ne connaît
-   pas : le script passe donc les réglages du mod par `--set`, que Darner garde, même quand son menu F1 relance le jeu.
+To undo everything: run the launcher, pick **Remove GOJO from my emulator**, and delete the folder you extracted.
 
-### En jeu
-- **F4** (ou **L3 + R3** à la manette) : ouvrir ou fermer le menu. Flèches, Entrée, Retour, Échap.
-- **GOJO SATORU > SKIN GOJO** : active GOJO, le **viseur** au centre de l'écran (là où partent les techniques) et les
-  touches ci-dessous.
+## In game
 
-| Touche | Seule | Maj + | Ctrl + |
+- **F4** (or **L3 + R3** on a controller) opens and closes the menu: arrows, Enter, Backspace, Esc.
+- **GOJO SATORU > SKIN GOJO** turns GOJO on: his model, a small white dot crosshair at the centre of the screen (where
+  the techniques go), and the keys below.
+
+| Key | Alone | Shift + | Ctrl + |
 |---|---|---|---|
-| **W** | BLEU (attire tout) | BLEU RAPIDE | BLEU MAX |
-| **X** | ROUGE (repousse tout, pistolet du doigt) | ROUGE PISTOLET | ROUGE FRAPPE (Ctrl+Maj+X : ROUGE MAX) |
-| **C** | VIOLET (anéantit tout) | EXTENSION DU TERRITOIRE | DOMAINE 0,2 SECONDE |
-| **V** | TÉLÉPORTATION | PROVOCATION | TAKE-DOWN |
-| **F2** | INFINI (champ de force) | MARCHE SUR L'EAU | — |
+| **W** | BLUE (pulls everything in) | QUICK BLUE | MAX BLUE |
+| **X** | RED (pushes everything away, finger gun) | RED PISTOL | RED SMASH (Ctrl+Shift+X: MAX RED) |
+| **C** | HOLLOW PURPLE (wipes everything out) | DOMAIN EXPANSION | 0.2-SECOND DOMAIN |
+| **V** | TELEPORT | TAUNT | TAKE-DOWN |
+| **F2** | INFINITY (force field) | WALK ON WATER | — |
 
-## Fumée rouge sur Vodka (bug de Vodka, pas du mod)
+The menu's own labels are in French (BLEU, ROUGE, VIOLET…); [docs/FEATURES.md](docs/FEATURES.md) lists them with their
+meaning. The GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 
-Sur Vodka (depuis la 0.4.13, toujours là en 0.5.1), la fumée des tirs et des explosions est **rouge la nuit et en
-intérieur** : c'est le ticket skuza-oss/vodka#106, signalé par des joueurs qui n'ont pas ce mod. Ce ticket ne
-concerne pas Darner. Piste en test : `LARP_SHADER_OPT=127`, qui coupe les passes d'optimisation de shaders que Vodka a ajoutées à larp.
+## What is in the package
 
-## Le dossier `gojo-mod\` (tout est inclus)
+- `GojoLauncher.exe` — the launcher (its source: [launcher/GojoLauncher.cs](launcher/GojoLauncher.cs));
+- `builds\vodka\vodka-gojo.exe` or `builds\darner\darner-gojo.exe` — the GOJO build;
+- `gojo-mod\models\` — GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
+  `gojo-realiste.vmdl` (realistic), `gojo-tshirt.vmdl` (T-shirt). **VISAGE GOJO** in the menu switches between them.
+  The `.png` files are previews. To make your own: [docs/MODEL.md](docs/MODEL.md);
+- `gojo-mod\sounds\` — one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
+  gestures with the sounds: [docs/SOUNDS.md](docs/SOUNDS.md).
 
-Le dépôt et les archives de la release contiennent tout ce que le mod utilise :
-- **Modèles** `gojo-mod\models\` : `gojo.vmdl` (bandeau, le modèle du démarrage), `gojo-yeux.vmdl`,
-  `gojo-realiste.vmdl`, `gojo-tshirt.vmdl`. **VISAGE GOJO** les fait défiler en jeu, et `-Look` des scripts choisit celui du
-  démarrage. Les `.png` sont des aperçus. Pour en fabriquer d'autres : [docs/MODELE.md](docs/MODELE.md).
-- **Sons** `gojo-mod\sounds\` : un `.wav` par technique, les répliques dans `repliques\`, et `temps.txt` qui cale
-  les gestes sur les sons. Voir [docs/SONS.md](docs/SONS.md).
-- **Tableaux du menu** : `weapons.tsv` (ARMES), `places.tsv` (TÉLÉPORTATION), `peds.tsv` (GARDES DU CORPS) et
-  `garments.tsv` (GARDE-ROBE). Formats : [docs/DONNEES.md](docs/DONNEES.md).
+If a file is missing, only what depends on it is turned off (no model: the powers still work; no sounds: silent).
 
-Les scripts de lancement trouvent tout seuls ce qui est dans `gojo-mod\`. Si un fichier manque, la fonction qui en
-dépend est désactivée.
+## Red smoke on Vodka (a Vodka bug, not the mod)
 
-## Contenu du menu
+On Vodka (since 0.4.13, still there in 0.5.1), gun and explosion smoke turns **red at night and indoors**. This is
+skuza-oss/vodka#106, reported by players without this mod. Darner does not have it.
 
-PLAYER, VÉHICULES, SPAWNER, ARMES, TÉLÉPORTATION, MONDE (heure, météo à 46 types, recherche, gravité, foule, émeute,
-carte révélée…), FUN, GOJO SATORU, FAVORIS, RÉGLAGES, DIAGNOSTICS. Liste complète :
-[docs/FONCTIONS.md](docs/FONCTIONS.md). Une fonction qui n'a pas de mécanisme vérifié dans cette version du jeu est affichée
-comme indisponible.
-
-## Construire soi-même
+## Building it yourself
 
 ```powershell
 git clone -b vodka https://github.com/bilelky/gojo-modmenu-vi
 cd gojo-modmenu-vi
 $env:RUSTFLAGS='-C target-cpu=x86-64-v3'
-cargo build --release --locked -p larp          # target\release\vodka.exe
+cargo build --release --locked -p larp          # target\release\vodka.exe, rename it vodka-gojo.exe
 ```
-Pour Darner : `git clone -b darner …`, puis `cargo build --profile release -p darner`. Le code du mod est dans
-`crates/*-modmenu`, `crates/*-hle/src/modgame.rs` et `crates/*-gpu/src/{host/modmenu,models,skinned,inscene,preview}.rs`.
-Les accroches dans le code du lanceur sont marquées `LOCAL`.
 
-## Licence et crédits
+For Darner: `git clone -b darner …`, then `cargo build --profile release -p darner`. The mod's code is in
+`crates/*-modmenu`, `crates/*-hle/src/modgame.rs` and `crates/*-gpu/src/{host/modmenu,models,skinned,inscene,preview}.rs`;
+its hooks into the emulator are marked `LOCAL`. The whole mod as a diff: [patches/](patches/README.md).
 
-GPL-3.0-or-later, comme Vodka, larp et Darner dont ce code dérive (voir [LICENSE](LICENSE) et [NOTICE.md](NOTICE.md)).
-Ce dépôt et ses releases ne contiennent aucun fichier du jeu ni aucun binaire de SDK propriétaire. Les modèles, les sons
-et les tableaux de `gojo-mod\` restent la propriété de leurs auteurs et ne relèvent pas de la GPL.
+The launcher builds with the C# compiler every Windows has:
 
----
+```powershell
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+ /reference:System.Web.Extensions.dll /out:GojoLauncher.exe launcher\GojoLauncher.cs
+```
 
-## English summary
+The menu's other pages (player, vehicles, weapons, teleport, world…) are still in the code for development, hidden
+unless `LARP_MOD_MENU_FULL=1` (Vodka) or `DARNER_MOD_MENU_FULL=1` (Darner) is set.
 
-An offline, single-player mod menu with GOJO SATORU's powers. It targets the Xbox Series build 1.0.2.1 of the
-game running on PC through Vodka, Darner or larp. The mod lives inside the emulator, so each release ships the
-launcher's executable with the mod built in: `vodka.exe` (Vodka v0.4.15; larp-compatible names) or `darner.exe` (Darner
-v2026.12.04.01). Put it in place of the original, add `gojo-mod\`, and start with `GOJO-Vodka.cmd` or `GOJO-Darner.cmd`.
-Press F4 for the menu, then turn on GOJO SATORU > SKIN GOJO for the crosshair and W, X, C, V (with Shift and Ctrl).
-GOJO's models, sounds and the menu tables are included in `gojo-mod\` (they belong to their authors; not GPL).
-Sources: branches `vodka` and `darner`. License: GPL-3.0-or-later.
+## License and credits
+
+GPL-3.0-or-later, like Vodka, larp and Darner, which this code derives from (see [LICENSE](LICENSE) and
+[NOTICE.md](NOTICE.md)). This repository and its releases contain no game file and no proprietary SDK binary. The
+models and sounds in `gojo-mod\` belong to their authors and are not covered by the GPL.
