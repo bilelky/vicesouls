@@ -21,20 +21,20 @@ runtimes and saves.
 
 1. Install the emulator normally (Vodka **v0.4.15** with its components — D3D12, DLSS… — or Darner
    **v2026.12.04.01**) and check that it runs the game.
-2. Extract the release zip **anywhere** (for example `D:\GOJO`).
-3. Double-click **`GojoLauncher.exe`** and follow the four steps:
-   1. **Goal** — play as GOJO, or remove GOJO from your emulator folder;
-   2. **Emulator** — the build (Vodka or Darner) and the emulator's folder; the launcher checks the exe, the D3D12
-      runtime and the shader folder;
-   3. **Game and options** — `game_scarlett_master.exe`, GOJO's look at the start, Series X or S, your saves folder;
-   4. **Play**.
+2. Extract the release zip **anywhere** (for example `D:\GOJO`) and double-click **`GojoLauncher.exe`**.
+3. Click **INSTALL**. The launcher finds by itself, with a progress bar showing each step:
+   - your emulator's folder (from its launcher's settings, else a quick look through your drives);
+   - the game (`game_scarlett_master.exe`);
+   - your saves (the folder holding the most progression) and your shader cache (the fullest one), so you keep your
+     game and **nothing is compiled again** — GOJO's model, sounds and effects need no shader compile.
+   It asks you only for what it cannot find, and tells you if something of the emulator is missing.
+4. Click **PLAY**. Next time the button is PLAY straight away.
 
-The launcher remembers your choices (`GojoLauncher.ini`), so next time it is Next, Next, Next, PLAY. On Vodka with an
-NVIDIA card, the first start asks once for administrator rights: Vodka stores NVIDIA's shader heap setting per program
-name, so `vodka-gojo.exe` needs its own entry (the same step Vodka's launcher does for `vodka.exe`). The first start
-also compiles shaders for a while; later starts are quick.
+**Options** changes GOJO's look at the start, Series X or S, and any folder INSTALL picked. On Vodka with an NVIDIA card,
+the first install asks once for administrator rights: Vodka stores NVIDIA's shader heap setting per program name, so
+`vodka-gojo.exe` needs its own entry (the same step Vodka's launcher does for `vodka.exe`).
 
-To undo everything: run the launcher, pick **Remove GOJO from my emulator**, and delete the folder you extracted.
+To undo everything: **Uninstall** in the launcher, then delete the folder you extracted.
 
 ## In game
 

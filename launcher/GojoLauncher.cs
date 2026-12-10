@@ -1,5 +1,6 @@
-// GOJO MOD MENU launcher: a small step-by-step window that installs and starts the GOJO build of Vodka (or larp) or
-// Darner, with GOJO's models and sounds, without typing a command.
+// GOJO MOD MENU launcher: one window, one button. INSTALL finds the emulator, the game, the saves and the shader cache
+// by itself and puts the GOJO build of Vodka (or larp) or Darner beside the emulator; then PLAY starts it with GOJO's
+// models and sounds. It asks only for what it cannot find.
 //
 // Build (any Windows 10/11, no SDK needed):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+
@@ -10,8 +11,9 @@
 //    the emulator's folder under that name, beside the emulator's own exe, which is never replaced (its D3D12, DLSS and
 //    shader folders are used as they are);
 //  - starts it with the emulator's own settings (Vodka: its launcher-config.json, as vodka-launcher.exe starts
-//    vodka.exe; Darner: `darner play`, which keeps its own settings) and with the mod's files (gojo-mod\);
-//  - "Remove" deletes those copies again.
+//    vodka.exe, with the saves and the shader cache already there, so nothing is compiled again; Darner: `darner play`,
+//    which keeps its own settings) and with the mod's files (gojo-mod\);
+//  - "Uninstall" deletes those copies again.
 // Settings are kept in GojoLauncher.ini beside this exe. Nothing is downloaded, nothing is sent anywhere, no game file
 // and no save is touched.
 //
@@ -44,29 +46,43 @@ static class Program
             File.WriteAllText(args[1], plan != null ? plan.Describe() : "ERROR: " + error, new UTF8Encoding(false));
             return plan != null ? 0 : 1;
         }
+        // --detect <file>: run INSTALL's search (nothing copied, nothing saved) and write what it found into <file>.
+        if (args.Length == 2 && args[0] == "--detect")
+        {
+            var found = Detect.Run(Files.PackageBuild(), Settings.Load(), null);
+            File.WriteAllText(args[1], found.Describe(), new UTF8Encoding(false));
+            return 0;
+        }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        // --shot <dir>: draw the four steps into step1.png .. step4.png (checking the layout without clicking).
+        // --shot <dir>: draw the window and the options into main.png and options.png (checking the layout).
         if (args.Length == 2 && args[0] == "--shot")
         {
-            using (var w = new Wizard())
+            using (var w = new MainWindow())
             {
                 w.Show();
-                for (int i = 0; i < 4; i++)
+                Application.DoEvents();
+                Shot(w, Path.Combine(args[1], "main.png"));
+                using (var o = new OptionsDialog(w.Current))
                 {
-                    w.Show(i);
+                    o.Show();
                     Application.DoEvents();
-                    using (var bmp = new Bitmap(w.Width, w.Height))
-                    {
-                        w.DrawToBitmap(bmp, new Rectangle(0, 0, w.Width, w.Height));
-                        bmp.Save(Path.Combine(args[1], "step" + (i + 1) + ".png"));
-                    }
+                    Shot(o, Path.Combine(args[1], "options.png"));
                 }
             }
             return 0;
         }
-        Application.Run(new Wizard());
+        Application.Run(new MainWindow());
         return 0;
+    }
+
+    static void Shot(Form f, string file)
+    {
+        using (var bmp = new Bitmap(f.Width, f.Height))
+        {
+            f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
+            bmp.Save(file);
+        }
     }
 }
 
@@ -81,8 +97,11 @@ class Settings
     public string GameExe = "";
     public string Look = "bandeau";
     public string Console = "";
-    /// Vodka's saves folder when chosen here (empty: the one Vodka's launcher uses).
+    /// Vodka's saves folder and shader cache, found by INSTALL (empty: Vodka's launcher's own).
     public string DataDir = "";
+    public string CacheDir = "";
+    /// Set by INSTALL's search (2): settings from before it (the step-by-step launcher) go through INSTALL again.
+    public int Installed;
     public bool SkipIntro = true;
     public bool CloseAfterStart = true;
 
@@ -106,6 +125,8 @@ class Settings
                 case "look": s.Look = v; break;
                 case "console": s.Console = v; break;
                 case "data": s.DataDir = v; break;
+                case "cache": s.CacheDir = v; break;
+                case "installed": int.TryParse(v, out s.Installed); break;
                 case "skip_intro": s.SkipIntro = v != "0"; break;
                 case "close_after_start": s.CloseAfterStart = v != "0"; break;
             }
@@ -123,6 +144,8 @@ class Settings
             "look=" + Look,
             "console=" + Console,
             "data=" + DataDir,
+            "cache=" + CacheDir,
+            "installed=" + Installed,
             "skip_intro=" + (SkipIntro ? "1" : "0"),
             "close_after_start=" + (CloseAfterStart ? "1" : "0"),
         };
@@ -134,6 +157,12 @@ class Settings
 static class Files
 {
     public static string ModDir { get { return Path.Combine(Settings.Here, "gojo-mod"); } }
+
+    /// The build this package carries (Vodka when both or none).
+    public static Build PackageBuild()
+    {
+        return !File.Exists(Source(Build.Vodka)) && File.Exists(Source(Build.Darner)) ? Build.Darner : Build.Vodka;
+    }
 
     public static string OurExeName(Build b) { return b == Build.Darner ? "darner-gojo.exe" : "vodka-gojo.exe"; }
 
@@ -325,7 +354,7 @@ static class Launch
         env["LARP_LOG"] = "info";
         env["NO_COLOR"] = "1";
         env["LARP_GAME_DIR"] = gameDir;
-        env["LARP_CACHE_DIR"] = Str(cfg, "paths", "cacheDir") ?? Path.Combine(appBase, "cache");
+        env["LARP_CACHE_DIR"] = !string.IsNullOrEmpty(s.CacheDir) ? s.CacheDir : (Str(cfg, "paths", "cacheDir") ?? Path.Combine(appBase, "cache"));
         string replace = Str(cfg, "paths", "shaderReplace");
         if (string.IsNullOrEmpty(replace) || !Directory.Exists(replace)) replace = Path.Combine(dir, "shader-replace");
         if (Directory.Exists(replace)) env["LARP_SHADER_REPLACE"] = replace;
@@ -431,6 +460,18 @@ static class Launch
         catch { return -1; }
     }
 
+    /// Whether the GOJO build in the emulator folder is this package's.
+    public static bool Installed(Settings s)
+    {
+        try
+        {
+            string dst = Path.Combine(s.EmulatorDir ?? "", Files.OurExeName(s.Build)), src = Files.Source(s.Build);
+            return s.Installed == 2 && File.Exists(dst) && File.Exists(src) && File.Exists(s.GameExe) && new FileInfo(dst).Length == new FileInfo(src).Length
+                && Files.Sha256(dst) == Files.Sha256(src);
+        }
+        catch { return false; }
+    }
+
     /// Deletes the GOJO copies from the emulator folder.
     public static string Remove(Settings s)
     {
@@ -446,40 +487,239 @@ static class Launch
     }
 }
 
-/// The window: four steps, Back / Next, then Play.
-class Wizard : Form
+/// What INSTALL found. A null path: not found (the user is asked for it).
+class Found
 {
-    static readonly Color Bg = Color.FromArgb(18, 18, 24), Panel_ = Color.FromArgb(28, 28, 38), Fg = Color.FromArgb(235, 235, 245),
-        Dim = Color.FromArgb(150, 150, 170), Accent = Color.FromArgb(120, 170, 255), Red = Color.FromArgb(255, 90, 80), Good = Color.FromArgb(120, 220, 140);
+    public string EmulatorDir, GameExe, DataDir, CacheDir;
+    public long SavesBytes;
+    public int CachedPipelines;
+    public List<string> Log = new List<string>();
+
+    public string Describe()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("emulator: " + (EmulatorDir ?? "(not found)"));
+        sb.AppendLine("game: " + (GameExe ?? "(not found)"));
+        sb.AppendLine("saves: " + (DataDir ?? "(none)") + " (" + SavesBytes + " bytes of saves)");
+        sb.AppendLine("cache: " + (CacheDir ?? "(none)") + " (" + CachedPipelines + " pipelines)");
+        foreach (var l in Log) sb.AppendLine("log: " + l);
+        return sb.ToString();
+    }
+}
+
+/// INSTALL's search: the places the emulators and their launchers write down first, then a walk of the drives (a few
+/// folders deep, at most ~30 s) for vodka.exe / darner.exe, game_scarlett_master.exe, saves (7952987A) and shader caches
+/// (a folder holding `pipelines` and `shaders`).
+static class Detect
+{
+    static readonly HashSet<string> Skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "Windows", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "System Volume Information",
+        "Recovery", "PerfLogs", "$WinREAgent", "node_modules", ".git", "target", "WinSxS", "pipelines", "shaders", "images",
+        "dstorage", "Temp", "Microsoft", "Packages", "WindowsApps", "steamapps",
+    };
+
+    public delegate void Report(int percent, string step);
+
+    public static Found Run(Build b, Settings s, Report report)
+    {
+        var f = new Found();
+        Report say = report ?? delegate { };
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+        // 1. What is written down: our own settings, Vodka's launcher settings.
+        say(5, "Reading your emulator's settings...");
+        var emus = new List<string>();
+        var games = new List<string>();
+        var datas = new List<string>();
+        var caches = new List<string>();
+        if (!string.IsNullOrEmpty(s.EmulatorDir)) emus.Add(s.EmulatorDir);
+        if (!string.IsNullOrEmpty(s.GameExe)) games.Add(s.GameExe);
+        if (!string.IsNullOrEmpty(s.DataDir)) datas.Add(s.DataDir);
+        if (!string.IsNullOrEmpty(s.CacheDir)) caches.Add(s.CacheDir);
+        string where;
+        var cfg = Launch.VodkaConfig(Settings.Here, out where);
+        foreach (var dir in new[] { Path.Combine(roaming, "app.skuza.vodka") })
+        {
+            if (cfg != null) break;
+            cfg = Launch.VodkaConfig(dir, out where);
+        }
+        if (cfg != null)
+        {
+            f.Log.Add("Vodka launcher settings: " + where);
+            string exe = Str(cfg, "larpExe"), game = Str(cfg, "gameDir"), data = Str(cfg, "dataDir"), cache = Str(cfg, "cacheDir");
+            if (exe != null) emus.Add(Path.GetDirectoryName(exe));
+            if (game != null) games.Add(Path.Combine(game, "game_scarlett_master.exe"));
+            if (data != null) datas.Add(data);
+            if (cache != null) caches.Add(cache);
+        }
+        foreach (var n in new[] { "larp", "vodka", "darner" })
+        {
+            datas.Add(Path.Combine(local, n, "data"));
+            caches.Add(Path.Combine(local, n, "cache"));
+        }
+        datas.Add(Path.Combine(roaming, "app.skuza.vodka", "data"));
+        caches.Add(Path.Combine(roaming, "app.skuza.vodka", "cache"));
+
+        // 2. The drives, unless the emulator and the game are already known.
+        bool knowEmu = emus.Any(d => Files.EmulatorExe(b, d) != null), knowGame = games.Any(File.Exists);
+        bool walk = !(knowEmu && knowGame && Acceptable(b, s));
+        if (walk)
+        {
+            var roots = new List<string>();
+            foreach (var sf in new[] { Environment.SpecialFolder.Desktop, Environment.SpecialFolder.MyDocuments })
+                roots.Add(Environment.GetFolderPath(sf));
+            string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            roots.Add(Path.Combine(user, "Downloads"));
+            roots.Add(Path.Combine(local, "Programs"));
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                try { if (d.DriveType == DriveType.Fixed && d.IsReady) roots.Add(d.RootDirectory.FullName); } catch { }
+            }
+            var clock = Stopwatch.StartNew();
+            int seen = 0, at = 0;
+            foreach (var root in roots.Where(Directory.Exists))
+            {
+                at++;
+                var queue = new Queue<KeyValuePair<string, int>>();
+                queue.Enqueue(new KeyValuePair<string, int>(root, 0));
+                while (queue.Count > 0 && clock.Elapsed.TotalSeconds < 30)
+                {
+                    var kv = queue.Dequeue();
+                    string dir = kv.Key;
+                    if (++seen % 200 == 0)
+                        say(10 + Math.Min(60, (int)(clock.Elapsed.TotalSeconds * 2)), "Looking for " + (b == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and shaders...  " + Short(dir));
+                    foreach (var n in new[] { "vodka.exe", "larp.exe", "darner.exe" })
+                        if (File.Exists(Path.Combine(dir, n))) emus.Add(dir);
+                    if (File.Exists(Path.Combine(dir, "game_scarlett_master.exe"))) games.Add(Path.Combine(dir, "game_scarlett_master.exe"));
+                    if (Directory.Exists(Path.Combine(dir, "7952987A", "saves"))) datas.Add(dir);
+                    if (Directory.Exists(Path.Combine(dir, "pipelines")) && Directory.Exists(Path.Combine(dir, "shaders"))) caches.Add(dir);
+                    if (kv.Value >= 4) continue;
+                    string[] subs;
+                    try { subs = Directory.GetDirectories(dir); } catch { continue; }
+                    foreach (var sub in subs)
+                    {
+                        string name = Path.GetFileName(sub);
+                        if (Skip.Contains(name) || name.StartsWith(".")) continue;
+                        try { if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue; } catch { continue; }
+                        queue.Enqueue(new KeyValuePair<string, int>(sub, kv.Value + 1));
+                    }
+                }
+            }
+            f.Log.Add("walked " + seen + " folders in " + clock.Elapsed.TotalSeconds.ToString("0.0") + " s");
+        }
+
+        // 3. The best of each.
+        say(75, "Choosing your " + (b == Build.Darner ? "Darner" : "Vodka") + " folder and the game...");
+        f.EmulatorDir = emus.Where(d => Files.EmulatorExe(b, d) != null && d.IndexOf("\\target\\", StringComparison.OrdinalIgnoreCase) < 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(d => EmulatorScore(b, d)).FirstOrDefault();
+        f.GameExe = games.Where(File.Exists).FirstOrDefault();
+        if (b == Build.Vodka)
+        {
+            say(82, "Finding your saves...");
+            if (f.GameExe != null) datas.Add(Path.Combine(Path.GetDirectoryName(f.GameExe), "data"));
+            if (f.EmulatorDir != null) { datas.Add(Path.Combine(f.EmulatorDir, "data")); datas.Add(f.EmulatorDir.TrimEnd('\\') + "-data"); }
+            foreach (var d in datas.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                long n = SavesBytes(d);
+                // The same saves reached two ways (a junction): Vodka's or larp's own folder first.
+                if (n > f.SavesBytes || n > 0 && n == f.SavesBytes && Mine(d) > Mine(f.DataDir)) { f.SavesBytes = n; f.DataDir = d; }
+            }
+            say(90, "Finding your shader cache (so nothing is compiled again)...");
+            foreach (var c in caches.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (c.IndexOf("darner", StringComparison.OrdinalIgnoreCase) >= 0 || c.IndexOf("victory", StringComparison.OrdinalIgnoreCase) >= 0 && c.IndexOf("vodka", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                int n = Pipelines(c);
+                if (n > f.CachedPipelines) { f.CachedPipelines = n; f.CacheDir = c; }
+            }
+        }
+        say(95, "Found everything I could.");
+        return f;
+    }
+
+    static int Mine(string d)
+    {
+        return d != null && (d.IndexOf("vodka", StringComparison.OrdinalIgnoreCase) >= 0 || d.IndexOf("larp", StringComparison.OrdinalIgnoreCase) >= 0) ? 1 : 0;
+    }
+
+    static bool Acceptable(Build b, Settings s)
+    {
+        return b == Build.Darner || (!string.IsNullOrEmpty(s.DataDir) && !string.IsNullOrEmpty(s.CacheDir));
+    }
+
+    static string Str(Dictionary<string, object> o, string key)
+    {
+        object sec, v;
+        if (o == null || !o.TryGetValue("paths", out sec)) return null;
+        var d = sec as Dictionary<string, object>;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return null;
+        var str = v.ToString();
+        return str.Length == 0 ? null : str;
+    }
+
+    static string Short(string dir) { return dir.Length > 60 ? "..." + dir.Substring(dir.Length - 57) : dir; }
+
+    static int EmulatorScore(Build b, string d)
+    {
+        int n = 0;
+        if (File.Exists(Path.Combine(d, "D3D12", "D3D12Core.dll"))) n += 4;
+        if (b == Build.Vodka && Directory.Exists(Path.Combine(d, "shader-replace"))) n += 4;
+        if (File.Exists(Path.Combine(d, "vodka-launcher.exe")) || File.Exists(Path.Combine(d, "darner-launcher.exe"))) n += 1;
+        if (b == Build.Vodka && File.Exists(Path.Combine(d, "vodka.exe"))) n += 2;
+        return n;
+    }
+
+    /// The bytes of saves under <dir>\7952987A\saves (0 none).
+    public static long SavesBytes(string dir)
+    {
+        try
+        {
+            string saves = Path.Combine(dir, "7952987A", "saves");
+            if (!Directory.Exists(saves)) return 0;
+            return Directory.EnumerateFiles(saves, "*", SearchOption.AllDirectories).Sum(p => new FileInfo(p).Length);
+        }
+        catch { return 0; }
+    }
+
+    /// How many pipelines a shader cache holds (0 none).
+    public static int Pipelines(string dir)
+    {
+        try
+        {
+            // pipelines\blobs\<00..ff>\<pipeline>: a sample of 8 of the 256 folders, scaled.
+            string blobs = Path.Combine(dir, "pipelines", "blobs");
+            if (!Directory.Exists(blobs)) return 0;
+            var subs = Directory.GetDirectories(blobs);
+            if (subs.Length == 0) return Directory.EnumerateFiles(blobs).Count();
+            int step = Math.Max(1, subs.Length / 8), n = 0, k = 0;
+            for (int i = 0; i < subs.Length; i += step, k++) n += Directory.EnumerateFileSystemEntries(subs[i]).Count();
+            return (int)((long)n * subs.Length / Math.Max(1, k));
+        }
+        catch { return 0; }
+    }
+}
+
+/// The window: the characters on the left (GOJO SATORU; more later), INSTALL or PLAY on the right.
+class MainWindow : Form
+{
+    public static readonly Color Bg = Color.FromArgb(14, 14, 20), Card = Color.FromArgb(26, 26, 38), Fg = Color.FromArgb(238, 238, 248),
+        Dim = Color.FromArgb(150, 150, 172), Accent = Color.FromArgb(110, 165, 255), Red = Color.FromArgb(255, 95, 85), Good = Color.FromArgb(120, 220, 140);
 
     readonly Settings s = Settings.Load();
-    int step;
-    readonly Label title = new Label(), stepLabel = new Label();
-    readonly Panel body = new Panel();
-    readonly Button back = new Button(), next = new Button();
-    readonly Panel[] pages = new Panel[4];
+    readonly Build build = Files.PackageBuild();
+    readonly Button big = new Button(), options = new Button(), uninstall = new Button();
+    readonly ProgressBar bar = new ProgressBar();
+    readonly Label step = new Label(), info = new Label();
+    readonly PictureBox face = new PictureBox();
+    bool busy;
 
-    // Step 1
-    readonly RadioButton goalPlay = new RadioButton(), goalRemove = new RadioButton();
-    // Step 2
-    readonly RadioButton buildVodka = new RadioButton(), buildDarner = new RadioButton();
-    readonly TextBox emuBox = new TextBox();
-    readonly Label emuStatus = new Label();
-    // Step 3
-    readonly TextBox gameBox = new TextBox();
-    readonly Label gameStatus = new Label();
-    readonly ComboBox lookBox = new ComboBox(), consoleBox = new ComboBox();
-    readonly CheckBox skipIntro = new CheckBox(), closeAfter = new CheckBox();
-    readonly Label consoleLabel = new Label(), dataLabel = new Label();
-    readonly TextBox dataBox = new TextBox();
-    readonly Button dataBrowse = new Button();
-    // Step 4
-    readonly Label summary = new Label();
+    public Settings Current { get { return s; } }
 
-    public Wizard()
+    public MainWindow()
     {
         Text = "GOJO MOD MENU";
-        ClientSize = new Size(760, 540);
+        ClientSize = new Size(820, 500);
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -487,371 +727,341 @@ class Wizard : Form
         ForeColor = Fg;
         Font = new Font("Segoe UI", 10f);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        s.Build = build;
 
-        title.Text = "GOJO MOD MENU";
-        title.Font = new Font("Segoe UI", 22f, FontStyle.Bold);
-        title.ForeColor = Accent;
-        title.SetBounds(28, 18, 500, 44);
-        stepLabel.Font = new Font("Segoe UI", 10.5f);
-        stepLabel.ForeColor = Dim;
-        stepLabel.SetBounds(30, 64, 700, 24);
-        body.SetBounds(28, 100, 704, 370);
-        body.BackColor = Panel_;
-        Controls.AddRange(new Control[] { title, stepLabel, body });
+        var title = new Label { Text = "GOJO MOD MENU", Font = new Font("Segoe UI", 20f, FontStyle.Bold), ForeColor = Accent };
+        title.SetBounds(24, 14, 400, 40);
+        var sub = new Label { Text = "for " + (build == Build.Darner ? "Darner v2026.12.04.01" : "Vodka v0.4.15 (and larp)") + "  ·  offline, single player",
+            ForeColor = Dim, Font = new Font("Segoe UI", 9.5f) };
+        sub.SetBounds(27, 54, 500, 20);
+        Controls.AddRange(new Control[] { title, sub });
 
-        StyleButton(back, "Back", 470);
-        StyleButton(next, "Next", 610);
-        back.Click += delegate { Go(step - 1); };
-        next.Click += delegate { OnNext(); };
-        Controls.AddRange(new Control[] { back, next });
+        // Characters.
+        var list = new Panel { BackColor = Card };
+        list.SetBounds(24, 88, 230, 388);
+        Controls.Add(list);
+        var head = new Label { Text = "CHARACTERS", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+        head.SetBounds(14, 10, 200, 20);
+        list.Controls.Add(head);
+        var gojo = new Button { Text = "GOJO SATORU", FlatStyle = FlatStyle.Flat, BackColor = Accent, ForeColor = Bg,
+            Font = new Font("Segoe UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
+        gojo.FlatAppearance.BorderSize = 0;
+        gojo.SetBounds(10, 36, 210, 48);
+        gojo.Padding = new Padding(10, 0, 0, 0);
+        list.Controls.Add(gojo);
+        var soon = new Label { Text = "More characters coming soon", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Italic) };
+        soon.SetBounds(14, 94, 200, 20);
+        list.Controls.Add(soon);
 
-        for (int i = 0; i < 4; i++)
+        // GOJO.
+        var right = new Panel { BackColor = Card };
+        right.SetBounds(270, 88, 526, 388);
+        Controls.Add(right);
+        face.SetBounds(16, 16, 150, 200);
+        face.SizeMode = PictureBoxSizeMode.Zoom;
+        face.BackColor = Bg;
+        string png = Path.Combine(Files.ModDir, "models", "gojo.png");
+        if (File.Exists(png)) try { face.Image = Crop(Image.FromFile(png)); } catch { }
+        right.Controls.Add(face);
+        var name = new Label { Text = "GOJO SATORU", Font = new Font("Segoe UI", 18f, FontStyle.Bold), ForeColor = Fg };
+        name.SetBounds(184, 14, 330, 36);
+        right.Controls.Add(name);
+        info.Text = "In game: F4, then GOJO SATORU > SKIN GOJO.\r\n\r\nW  Blue      X  Red      C  Hollow Purple\r\nV  Teleport      F2  Infinity\r\n(+ Shift and Ctrl for the stronger ones)\r\n\r\nRESET ALL turns everything off.";
+        info.ForeColor = Dim;
+        info.Font = new Font("Segoe UI", 9.5f);
+        info.SetBounds(186, 56, 330, 160);
+        right.Controls.Add(info);
+
+        step.SetBounds(16, 238, 494, 40);
+        step.ForeColor = Fg;
+        step.Font = new Font("Segoe UI", 9.5f);
+        right.Controls.Add(step);
+        bar.SetBounds(16, 280, 494, 10);
+        bar.Style = ProgressBarStyle.Continuous;
+        bar.Visible = false;
+        right.Controls.Add(bar);
+
+        big.SetBounds(16, 302, 494, 52);
+        big.FlatStyle = FlatStyle.Flat;
+        big.FlatAppearance.BorderSize = 0;
+        big.BackColor = Accent;
+        big.ForeColor = Bg;
+        big.Font = new Font("Segoe UI", 15f, FontStyle.Bold);
+        big.Cursor = Cursors.Hand;
+        big.Click += delegate { if (!busy) { if (Launch.Installed(s)) Play(); else Install(); } };
+        right.Controls.Add(big);
+
+        Small(options, "Options", 16, right);
+        options.Click += delegate
         {
-            pages[i] = new Panel { Dock = DockStyle.Fill, BackColor = Panel_, Visible = false };
-            body.Controls.Add(pages[i]);
-        }
-        BuildGoal(pages[0]);
-        BuildEmulator(pages[1]);
-        BuildGame(pages[2]);
-        BuildReady(pages[3]);
-        Go(0);
+            using (var o = new OptionsDialog(s))
+                if (o.ShowDialog(this) == DialogResult.OK) { s.Save(); Refresh_(); }
+        };
+        Small(uninstall, "Uninstall", 110, right);
+        uninstall.Click += delegate
+        {
+            if (string.IsNullOrEmpty(s.EmulatorDir)) { MessageBox.Show(this, "Nothing is installed.", Text); return; }
+            if (MessageBox.Show(this, "Remove " + Files.OurExeName(build) + " from " + s.EmulatorDir + "?\r\nYour emulator, game and saves are not touched.",
+                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            MessageBox.Show(this, Launch.Remove(s), Text);
+            Refresh_();
+        };
+        Refresh_();
     }
 
-    void StyleButton(Button b, string text, int x)
+    static Image Crop(Image img)
+    {
+        // The preview is the front and the side side by side: the front only.
+        if (img.Width < img.Height * 1.3) return img;
+        var front = new Bitmap(img.Width / 2, img.Height);
+        using (var g = Graphics.FromImage(front)) g.DrawImage(img, new Rectangle(0, 0, front.Width, front.Height), new Rectangle(0, 0, front.Width, img.Height), GraphicsUnit.Pixel);
+        return front;
+    }
+
+    void Small(Button b, string text, int x, Control parent)
     {
         b.Text = text;
-        b.SetBounds(x, 486, 122, 38);
+        b.SetBounds(x, 362, 86, 22);
         b.FlatStyle = FlatStyle.Flat;
-        b.FlatAppearance.BorderColor = Accent;
-        b.BackColor = Panel_;
-        b.ForeColor = Fg;
+        b.FlatAppearance.BorderSize = 0;
+        b.BackColor = Card;
+        b.ForeColor = Dim;
+        b.Font = new Font("Segoe UI", 8.5f, FontStyle.Underline);
         b.Cursor = Cursors.Hand;
+        parent.Controls.Add(b);
     }
 
-    static Label Text_(Control parent, string text, int x, int y, int w, int h, Color? color = null, float size = 10f, FontStyle style = FontStyle.Regular)
+    void Refresh_()
     {
-        var l = new Label { Text = text, ForeColor = color ?? Fg, Font = new Font("Segoe UI", size, style) };
-        l.SetBounds(x, y, w, h);
-        parent.Controls.Add(l);
-        return l;
-    }
-
-    static void Radio(Control parent, RadioButton r, string text, string detail, int y)
-    {
-        r.Text = text;
-        r.Font = new Font("Segoe UI", 11.5f, FontStyle.Bold);
-        r.ForeColor = Fg;
-        r.SetBounds(24, y, 640, 28);
-        r.Cursor = Cursors.Hand;
-        parent.Controls.Add(r);
-        Text_(parent, detail, 48, y + 28, 620, 44, Dim, 9.5f);
-    }
-
-    void BuildGoal(Panel p)
-    {
-        Text_(p, "What do you want to do?", 24, 20, 640, 30, Fg, 13f, FontStyle.Bold);
-        Radio(p, goalPlay, "Play as GOJO SATORU", "Install the GOJO build beside your emulator (its own exe is never replaced) and start the game with GOJO's model, sounds and powers.", 70);
-        Radio(p, goalRemove, "Remove GOJO from my emulator", "Delete the GOJO copies (vodka-gojo.exe, darner-gojo.exe) from the emulator folder. Your saves and the emulator are not touched.", 150);
-        goalPlay.Checked = true;
-        Text_(p, "In game: F4 opens the menu, GOJO SATORU > SKIN GOJO turns GOJO on (and a white dot crosshair).\r\n" +
-                 "W blue, X red, C purple, V teleport (with Shift and Ctrl), F2 Infinity. Offline, single player only.",
-              24, 260, 660, 60, Dim, 9.5f);
-    }
-
-    void BuildEmulator(Panel p)
-    {
-        Text_(p, "Which emulator do you play with?", 24, 20, 640, 30, Fg, 13f, FontStyle.Bold);
-        Radio(p, buildVodka, "Vodka v0.4.15  (also for larp)", "Vodka is larp renamed: same settings, same saves. larp players: install Vodka v0.4.15 and pick it here.", 62);
-        Radio(p, buildDarner, "Darner v2026.12.04.01", "Darner, with its own F1 settings menu.", 134);
-        buildVodka.Checked = s.Build == Build.Vodka;
-        buildDarner.Checked = s.Build == Build.Darner;
-        foreach (var pair in new[] { Tuple.Create(buildVodka, Build.Vodka), Tuple.Create(buildDarner, Build.Darner) })
+        bool installed = Launch.Installed(s);
+        big.Text = installed ? "PLAY" : "INSTALL";
+        if (!busy)
         {
-            if (File.Exists(Files.Source(pair.Item2))) continue;
-            pair.Item1.Enabled = false;
-            pair.Item1.Text += "  — not in this package";
-            if (pair.Item1.Checked) (pair.Item2 == Build.Vodka ? buildDarner : buildVodka).Checked = true;
+            if (!File.Exists(Files.Source(build))) { step.Text = "This package has no GOJO build (" + Files.OurExeName(build) + "): extract the whole zip."; step.ForeColor = Red; }
+            else if (installed) { step.Text = "Ready.  " + (build == Build.Darner ? "Darner" : "Vodka") + ": " + s.EmulatorDir; step.ForeColor = Good; }
+            else { step.Text = "INSTALL finds " + (build == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and your shaders by itself."; step.ForeColor = Dim; }
         }
-        buildVodka.CheckedChanged += delegate { CheckEmulator(); };
-        Text_(p, "Emulator folder (the one with vodka.exe or darner.exe):", 24, 200, 640, 24);
-        emuBox.SetBounds(24, 226, 540, 28);
-        emuBox.BackColor = Bg;
-        emuBox.ForeColor = Fg;
-        emuBox.BorderStyle = BorderStyle.FixedSingle;
-        emuBox.Text = s.EmulatorDir;
-        emuBox.TextChanged += delegate { CheckEmulator(); };
-        p.Controls.Add(emuBox);
-        var browse = new Button { Text = "Browse..." };
-        StyleButton(browse, "Browse...", 574);
-        browse.SetBounds(574, 224, 106, 30);
-        browse.Click += delegate
-        {
-            using (var d = new FolderBrowserDialog { Description = "The emulator's folder (vodka.exe or darner.exe)", SelectedPath = emuBox.Text })
-                if (d.ShowDialog(this) == DialogResult.OK) emuBox.Text = d.SelectedPath;
-        };
-        p.Controls.Add(browse);
-        emuStatus.SetBounds(24, 266, 660, 90);
-        emuStatus.Font = new Font("Segoe UI", 9.5f);
-        p.Controls.Add(emuStatus);
+        uninstall.Visible = installed;
     }
 
-    Build Chosen { get { return buildDarner.Checked ? Build.Darner : Build.Vodka; } }
-
-    bool CheckEmulator()
+    void Busy(bool on)
     {
-        var b = Chosen;
-        string dir = emuBox.Text.Trim().Trim('"');
-        string exe = Files.EmulatorExe(b, dir);
-        var lines = new List<string>();
-        bool ok = exe != null;
-        if (!ok) lines.Add("✗ " + (b == Build.Darner ? "No darner.exe" : "No vodka.exe") + " in this folder.");
-        else
-        {
-            lines.Add("✓ Found " + Path.GetFileName(exe) + ".");
-            if (b == Build.Vodka && Path.GetFileName(exe).Equals("larp.exe", StringComparison.OrdinalIgnoreCase))
-                lines.Add("! This is larp: the GOJO build is made for Vodka v0.4.15. Installing Vodka is recommended.");
-            lines.Add(File.Exists(Path.Combine(dir, "D3D12", "D3D12Core.dll")) ? "✓ D3D12 runtime present." : "! No D3D12\\D3D12Core.dll: install the emulator's components first.");
-            if (b == Build.Vodka)
-                lines.Add(Directory.Exists(Path.Combine(dir, "shader-replace")) ? "✓ shader-replace folder present." : "! No shader-replace folder: extract the whole Vodka archive.");
-        }
-        if (!File.Exists(Files.Source(b))) { ok = false; lines.Add("✗ This package has no " + Files.OurExeName(b) + " (builds folder missing?)."); }
-        emuStatus.Text = string.Join("\r\n", lines);
-        emuStatus.ForeColor = ok ? Good : Red;
-        return ok;
+        busy = on;
+        big.Enabled = options.Enabled = uninstall.Enabled = !on;
+        bar.Visible = on;
+        Cursor = on ? Cursors.AppStarting : Cursors.Default;
     }
 
-    void BuildGame(Panel p)
+    void Say(int percent, string text, Color? color = null)
     {
-        Text_(p, "The game and GOJO's options", 24, 20, 640, 30, Fg, 13f, FontStyle.Bold);
-        Text_(p, "The game (game_scarlett_master.exe):", 24, 60, 640, 24);
-        gameBox.SetBounds(24, 86, 540, 28);
-        gameBox.BackColor = Bg;
-        gameBox.ForeColor = Fg;
-        gameBox.BorderStyle = BorderStyle.FixedSingle;
-        gameBox.TextChanged += delegate { CheckGame(); };
-        p.Controls.Add(gameBox);
-        var browse = new Button();
-        StyleButton(browse, "Browse...", 574);
-        browse.SetBounds(574, 84, 106, 30);
-        browse.Click += delegate
-        {
-            using (var d = new OpenFileDialog { Filter = "The game|game_scarlett_master.exe|Programs|*.exe", Title = "Find game_scarlett_master.exe" })
-            {
-                if (File.Exists(gameBox.Text)) d.InitialDirectory = Path.GetDirectoryName(gameBox.Text);
-                if (d.ShowDialog(this) == DialogResult.OK) gameBox.Text = d.FileName;
-            }
-        };
-        p.Controls.Add(browse);
-        gameStatus.SetBounds(24, 118, 660, 24);
-        gameStatus.Font = new Font("Segoe UI", 9.5f);
-        p.Controls.Add(gameStatus);
-
-        Text_(p, "GOJO's look at the start (VISAGE GOJO changes it in game):", 24, 156, 420, 24);
-        lookBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        lookBox.SetBounds(450, 154, 230, 28);
-        lookBox.BackColor = Bg;
-        lookBox.ForeColor = Fg;
-        lookBox.FlatStyle = FlatStyle.Flat;
-        p.Controls.Add(lookBox);
-
-        consoleLabel.Text = "Console profile:";
-        consoleLabel.SetBounds(24, 196, 420, 24);
-        p.Controls.Add(consoleLabel);
-        consoleBox.DropDownStyle = ComboBoxStyle.DropDownList;
-        consoleBox.Items.AddRange(new object[] { "Series X (sharper)", "Series S (lighter)" });
-        consoleBox.SetBounds(450, 194, 230, 28);
-        consoleBox.BackColor = Bg;
-        consoleBox.ForeColor = Fg;
-        consoleBox.FlatStyle = FlatStyle.Flat;
-        p.Controls.Add(consoleBox);
-
-        dataLabel.Text = "Saves folder (empty = the one Vodka's launcher uses):";
-        dataLabel.SetBounds(24, 232, 420, 24);
-        p.Controls.Add(dataLabel);
-        dataBox.SetBounds(24, 256, 540, 28);
-        dataBox.BackColor = Bg;
-        dataBox.ForeColor = Fg;
-        dataBox.BorderStyle = BorderStyle.FixedSingle;
-        dataBox.Text = s.DataDir;
-        p.Controls.Add(dataBox);
-        dataBrowse.Text = "Browse...";
-        StyleButton(dataBrowse, "Browse...", 574);
-        dataBrowse.SetBounds(574, 254, 106, 30);
-        dataBrowse.Click += delegate
-        {
-            using (var d = new FolderBrowserDialog { Description = "Vodka's data folder (it holds 7952987A, your saves)", SelectedPath = dataBox.Text })
-                if (d.ShowDialog(this) == DialogResult.OK) dataBox.Text = d.SelectedPath;
-        };
-        p.Controls.Add(dataBrowse);
-
-        skipIntro.Text = "Skip the intro videos";
-        skipIntro.SetBounds(24, 296, 400, 28);
-        skipIntro.Checked = s.SkipIntro;
-        p.Controls.Add(skipIntro);
-        closeAfter.Text = "Close this window once the game starts";
-        closeAfter.SetBounds(24, 326, 400, 28);
-        closeAfter.Checked = s.CloseAfterStart;
-        p.Controls.Add(closeAfter);
+        bar.Value = Math.Max(0, Math.Min(100, percent));
+        step.Text = text;
+        step.ForeColor = color ?? Fg;
     }
 
-    void FillGame()
+    void Install()
     {
-        if (string.IsNullOrEmpty(gameBox.Text))
+        if (!File.Exists(Files.Source(build))) { Refresh_(); return; }
+        Busy(true);
+        var worker = new System.ComponentModel.BackgroundWorker { WorkerReportsProgress = true };
+        worker.DoWork += (o, e) => e.Result = Detect.Run(build, s, (p, t) => worker.ReportProgress(p, t));
+        worker.ProgressChanged += (o, e) => Say(e.ProgressPercentage, (string)e.UserState);
+        worker.RunWorkerCompleted += (o, e) =>
         {
-            string text = s.GameExe;
-            if (string.IsNullOrEmpty(text) && Chosen == Build.Vodka)
-            {
-                string where;
-                var cfg = Launch.VodkaConfig(emuBox.Text.Trim(), out where);
-                object paths, game;
-                if (cfg != null && cfg.TryGetValue("paths", out paths) && ((Dictionary<string, object>)paths).TryGetValue("gameDir", out game) && game != null)
+            var f = e.Error == null ? (Found)e.Result : new Found();
+            Finish(f);
+        };
+        worker.RunWorkerAsync();
+    }
+
+    void Finish(Found f)
+    {
+        string emuName = build == Build.Darner ? "Darner (darner.exe)" : "Vodka (vodka.exe)";
+        // Only what was not found is asked.
+        if (f.EmulatorDir == null)
+        {
+            Say(96, "Could not find " + emuName + " by myself: please show me its folder.", Red);
+            using (var d = new FolderBrowserDialog { Description = "The folder of " + emuName + ". Install the emulator first if you don't have it." })
+                while (d.ShowDialog(this) == DialogResult.OK)
                 {
-                    string f = Path.Combine(game.ToString(), "game_scarlett_master.exe");
-                    if (File.Exists(f)) text = f;
+                    if (Files.EmulatorExe(build, d.SelectedPath) != null) { f.EmulatorDir = d.SelectedPath; break; }
+                    MessageBox.Show(this, "No " + (build == Build.Darner ? "darner.exe" : "vodka.exe") + " in that folder.", Text);
                 }
-            }
-            gameBox.Text = text;
+            if (f.EmulatorDir == null) { Stop("Install stopped: " + emuName + " was not found."); return; }
         }
-        lookBox.Items.Clear();
-        int chosen = 0;
-        for (int i = 0; i < Files.Looks.GetLength(0); i++)
+        if (f.GameExe == null)
         {
-            if (!File.Exists(Path.Combine(Files.ModDir, "models", Files.Looks[i, 1]))) continue;
-            lookBox.Items.Add(new LookItem(Files.Looks[i, 0], Files.Looks[i, 2]));
-            if (Files.Looks[i, 0] == s.Look) chosen = lookBox.Items.Count - 1;
+            Say(97, "Could not find the game by myself: please show me game_scarlett_master.exe.", Red);
+            using (var d = new OpenFileDialog { Filter = "The game|game_scarlett_master.exe", Title = "Find game_scarlett_master.exe" })
+                if (d.ShowDialog(this) == DialogResult.OK) f.GameExe = d.FileName;
+            if (f.GameExe == null) { Stop("Install stopped: the game was not found."); return; }
         }
-        if (lookBox.Items.Count == 0) lookBox.Items.Add(new LookItem("bandeau", "(no model in gojo-mod)"));
-        lookBox.SelectedIndex = chosen;
-        bool vodka = Chosen == Build.Vodka;
-        consoleLabel.Visible = consoleBox.Visible = skipIntro.Visible = dataLabel.Visible = dataBox.Visible = dataBrowse.Visible = vodka;
-        string console = s.Console;
-        if (string.IsNullOrEmpty(console) && vodka)
+        s.Build = build;
+        s.EmulatorDir = f.EmulatorDir;
+        s.GameExe = f.GameExe;
+        if (build == Build.Vodka)
         {
-            string where;
-            var cfg = Launch.VodkaConfig(emuBox.Text.Trim(), out where);
-            object launch, c;
-            if (cfg != null && cfg.TryGetValue("launch", out launch) && ((Dictionary<string, object>)launch).TryGetValue("console", out c) && c != null) console = c.ToString();
+            s.DataDir = f.DataDir ?? "";
+            s.CacheDir = f.CacheDir ?? "";
         }
-        consoleBox.SelectedIndex = console == "series-s" ? 1 : 0;
-        CheckGame();
-    }
-
-    class LookItem
-    {
-        public readonly string Key, Name;
-        public LookItem(string key, string name) { Key = key; Name = name; }
-        public override string ToString() { return Name; }
-    }
-
-    bool CheckGame()
-    {
-        bool ok = File.Exists(gameBox.Text.Trim().Trim('"')) && Path.GetFileName(gameBox.Text.Trim().Trim('"')).EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-        gameStatus.Text = ok ? "✓ Game found." : "✗ Choose game_scarlett_master.exe (the Xbox Series game, build 1.0.2.1).";
-        gameStatus.ForeColor = ok ? Good : Red;
-        return ok;
-    }
-
-    void BuildReady(Panel p)
-    {
-        Text_(p, "Ready", 24, 20, 640, 30, Fg, 13f, FontStyle.Bold);
-        summary.SetBounds(24, 60, 660, 300);
-        summary.Font = new Font("Segoe UI", 10f);
-        p.Controls.Add(summary);
-    }
-
-    void Collect()
-    {
-        s.Build = Chosen;
-        s.EmulatorDir = emuBox.Text.Trim().Trim('"');
-        s.GameExe = gameBox.Text.Trim().Trim('"');
-        var look = lookBox.SelectedItem as LookItem;
-        if (look != null) s.Look = look.Key;
-        s.Console = Chosen == Build.Vodka ? (consoleBox.SelectedIndex == 1 ? "series-s" : "series-x") : s.Console;
-        if (Chosen == Build.Vodka) s.DataDir = dataBox.Text.Trim().Trim('"');
-        s.SkipIntro = skipIntro.Checked;
-        s.CloseAfterStart = closeAfter.Checked;
-    }
-
-    public void Show(int to) { Go(to); }
-
-    void Go(int to)
-    {
-        if (to < 0 || to > 3) return;
-        step = to;
-        for (int i = 0; i < 4; i++) pages[i].Visible = i == step;
-        string[] names = { "Goal", "Emulator", "Game and options", "Play" };
-        stepLabel.Text = "Step " + (step + 1) + " of 4  —  " + names[step];
-        back.Visible = step > 0;
-        next.Text = step == 3 ? "PLAY" : (step == 1 && goalRemove.Checked ? "Remove" : "Next");
-        next.BackColor = step == 3 ? Accent : Panel_;
-        next.ForeColor = step == 3 ? Bg : Fg;
-        if (step == 1) CheckEmulator();
-        if (step == 2) FillGame();
-        if (step == 3)
-        {
-            Collect();
-            string error;
-            var plan = Launch.MakePlan(s, out error);
-            var sb = new StringBuilder();
-            sb.AppendLine("Emulator:  " + (s.Build == Build.Darner ? "Darner v2026.12.04.01" : "Vodka v0.4.15") + "  (" + s.EmulatorDir + ")");
-            sb.AppendLine("Game:  " + s.GameExe);
-            var look = lookBox.SelectedItem as LookItem;
-            sb.AppendLine("GOJO's look:  " + (look != null ? look.Name : s.Look) + (s.Build == Build.Vodka ? "      Console:  " + (s.Console == "series-s" ? "Series S" : "Series X") : ""));
-            sb.AppendLine();
-            sb.AppendLine("PLAY copies " + Files.OurExeName(s.Build) + " into the emulator folder (if needed) and starts the game.");
-            sb.AppendLine("The first start may compile shaders for a while; later ones are quick.");
-            sb.AppendLine();
-            sb.AppendLine("In game:  F4 menu  ·  GOJO SATORU > SKIN GOJO  ·  W  X  C  V  (+ Shift, Ctrl)  ·  F2 Infinity");
-            if (plan == null) sb.AppendLine().AppendLine("✗ " + error);
-            else foreach (var n in plan.Notes.Where(n => !n.StartsWith("Vodka settings"))) sb.AppendLine("! " + n);
-            summary.Text = sb.ToString();
-            summary.ForeColor = plan == null ? Red : Fg;
-        }
-    }
-
-    void OnNext()
-    {
-        if (step == 0) { Go(1); return; }
-        if (step == 1)
-        {
-            if (goalRemove.Checked)
-            {
-                s.EmulatorDir = emuBox.Text.Trim().Trim('"');
-                if (!Directory.Exists(s.EmulatorDir)) { MessageBox.Show(this, "Choose the emulator folder first.", "GOJO MOD MENU"); return; }
-                MessageBox.Show(this, Launch.Remove(s), "GOJO MOD MENU");
-                s.Save();
-                return;
-            }
-            if (!CheckEmulator()) { MessageBox.Show(this, emuStatus.Text, "GOJO MOD MENU", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-            Go(2);
-            return;
-        }
-        if (step == 2)
-        {
-            if (!CheckGame()) { MessageBox.Show(this, gameStatus.Text, "GOJO MOD MENU", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-            Go(3);
-            return;
-        }
-        Collect();
+        // The emulator's own pieces.
+        var missing = new List<string>();
+        if (!File.Exists(Path.Combine(s.EmulatorDir, "D3D12", "D3D12Core.dll"))) missing.Add("the D3D12 runtime (D3D12\\D3D12Core.dll): install it from your emulator's launcher");
+        if (build == Build.Vodka && !Directory.Exists(Path.Combine(s.EmulatorDir, "shader-replace"))) missing.Add("the shader-replace folder: extract the whole vodka-win64.zip");
+        Say(98, "Copying the GOJO build beside " + emuName + "...");
+        Application.DoEvents();
+        string error = Launch.Install(s);
+        if (error != null) { Stop(error); return; }
+        if (build == Build.Vodka) NvProfile();
+        s.Installed = 2;
         s.Save();
+        Busy(false);
+        var sb = new StringBuilder("Installed.  ");
+        if (build == Build.Vodka)
+        {
+            sb.Append(f.DataDir != null ? "Saves found.  " : "No saves found: a new game.  ");
+            sb.Append(f.CacheDir != null ? "Shader cache found (" + f.CachedPipelines.ToString("N0") + "): no long compile." : "No shader cache yet: the first start compiles shaders once.");
+        }
+        Say(100, sb.ToString(), Good);
+        if (missing.Count > 0) MessageBox.Show(this, "Still needed before playing:\r\n\r\n- " + string.Join("\r\n- ", missing), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        big.Text = "PLAY";
+        uninstall.Visible = true;
+    }
+
+    void Stop(string why)
+    {
+        Busy(false);
+        Say(0, why, Red);
+    }
+
+    void NvProfile()
+    {
+        string exe = Path.Combine(s.EmulatorDir, Files.OurExeName(build));
+        if (Launch.NvProfile(exe, false) != 2) return;
+        var answer = MessageBox.Show(this, "Vodka sets NVIDIA's shader heap setting for each program name, once, which needs administrator rights " +
+            "(Windows will ask). Without it the game may crash on NVIDIA cards.\r\n\r\nSet it now for " + Files.OurExeName(build) + "?",
+            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (answer == DialogResult.Yes) Launch.NvProfile(exe, true);
+    }
+
+    void Play()
+    {
         string error;
         var plan = Launch.MakePlan(s, out error);
-        if (plan == null) { MessageBox.Show(this, error, "GOJO MOD MENU", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-        Cursor = Cursors.WaitCursor;
-        error = Launch.Install(s);
-        if (error == null && s.Build == Build.Vodka && Launch.NvProfile(plan.Exe, false) == 2)
-        {
-            Cursor = Cursors.Default;
-            var answer = MessageBox.Show(this, "Vodka sets NVIDIA's shader heap setting for each program name, once, which needs " +
-                "administrator rights (Windows will ask). Without it the game may crash on NVIDIA cards.\r\n\r\nSet it now for " +
-                Files.OurExeName(s.Build) + "?", "GOJO MOD MENU", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-            if (answer == DialogResult.Yes) Launch.NvProfile(plan.Exe, true);
-            Cursor = Cursors.WaitCursor;
-        }
-        if (error == null) error = Launch.Start(plan);
-        Cursor = Cursors.Default;
-        if (error != null) { MessageBox.Show(this, error, "GOJO MOD MENU", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+        if (plan == null) { Say(0, error + "  Press INSTALL again.", Red); big.Text = "INSTALL"; return; }
+        error = Launch.Install(s) ?? Launch.Start(plan);
+        if (error != null) { Say(0, error, Red); return; }
         if (s.CloseAfterStart) Close();
-        else MessageBox.Show(this, "The game is starting. Have fun!", "GOJO MOD MENU");
+        else Say(100, "The game is starting. Have fun!", Good);
+    }
+}
+
+/// Options: GOJO's look, the console, and what INSTALL found (changeable).
+class OptionsDialog : Form
+{
+    readonly Settings s;
+    readonly ComboBox look = new ComboBox(), console = new ComboBox();
+    readonly CheckBox skip = new CheckBox(), close = new CheckBox();
+    readonly TextBox emu = new TextBox(), game = new TextBox(), data = new TextBox(), cache = new TextBox();
+
+    public OptionsDialog(Settings settings)
+    {
+        s = settings;
+        Text = "GOJO MOD MENU — Options";
+        ClientSize = new Size(640, 470);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = MainWindow.Bg;
+        ForeColor = MainWindow.Fg;
+        Font = new Font("Segoe UI", 9.5f);
+        bool vodka = s.Build == Build.Vodka;
+        int y = 16;
+        Row("GOJO's look at the start", look, ref y);
+        for (int i = 0; i < Files.Looks.GetLength(0); i++)
+            if (File.Exists(Path.Combine(Files.ModDir, "models", Files.Looks[i, 1]))) look.Items.Add(Files.Looks[i, 2]);
+        if (look.Items.Count == 0) look.Items.Add("Blindfold");
+        int at = 0;
+        for (int i = 0; i < Files.Looks.GetLength(0); i++) if (Files.Looks[i, 0] == s.Look) at = Math.Max(0, look.Items.IndexOf(Files.Looks[i, 2]));
+        look.SelectedIndex = at;
+        if (vodka)
+        {
+            Row("Console profile", console, ref y);
+            console.Items.AddRange(new object[] { "Series X (sharper)", "Series S (lighter)" });
+            console.SelectedIndex = s.Console == "series-s" ? 1 : 0;
+        }
+        y += 6;
+        Path_("Emulator folder", emu, s.EmulatorDir, true, ref y);
+        Path_("The game (game_scarlett_master.exe)", game, s.GameExe, false, ref y);
+        if (vodka)
+        {
+            Path_("Saves folder (holds 7952987A)", data, s.DataDir, true, ref y);
+            Path_("Shader cache folder", cache, s.CacheDir, true, ref y);
+            skip.Text = "Skip the intro videos";
+            skip.Checked = s.SkipIntro;
+            skip.SetBounds(16, y, 300, 24);
+            Controls.Add(skip);
+            y += 28;
+        }
+        close.Text = "Close the launcher once the game starts";
+        close.Checked = s.CloseAfterStart;
+        close.SetBounds(16, y, 360, 24);
+        Controls.Add(close);
+        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = MainWindow.Accent, ForeColor = MainWindow.Bg };
+        ok.SetBounds(420, 424, 96, 32);
+        ok.Click += delegate { Save_(); };
+        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat };
+        cancel.SetBounds(526, 424, 96, 32);
+        Controls.AddRange(new Control[] { ok, cancel });
+        AcceptButton = ok;
+        CancelButton = cancel;
+    }
+
+    void Row(string label, ComboBox box, ref int y)
+    {
+        var l = new Label { Text = label };
+        l.SetBounds(16, y + 3, 280, 22);
+        box.DropDownStyle = ComboBoxStyle.DropDownList;
+        box.SetBounds(300, y, 220, 26);
+        Controls.Add(l);
+        Controls.Add(box);
+        y += 34;
+    }
+
+    void Path_(string label, TextBox box, string value, bool folder, ref int y)
+    {
+        var l = new Label { Text = label, ForeColor = MainWindow.Dim };
+        l.SetBounds(16, y, 500, 20);
+        box.Text = value ?? "";
+        box.SetBounds(16, y + 21, 500, 24);
+        box.BackColor = MainWindow.Card;
+        box.ForeColor = MainWindow.Fg;
+        box.BorderStyle = BorderStyle.FixedSingle;
+        var b = new Button { Text = "Change...", FlatStyle = FlatStyle.Flat };
+        b.SetBounds(526, y + 20, 96, 26);
+        b.Click += delegate
+        {
+            if (folder)
+                using (var d = new FolderBrowserDialog { SelectedPath = box.Text }) { if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.SelectedPath; }
+            else
+                using (var d = new OpenFileDialog { Filter = "The game|game_scarlett_master.exe" }) { if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.FileName; }
+        };
+        Controls.AddRange(new Control[] { l, box, b });
+        y += 54;
+    }
+
+    void Save_()
+    {
+        for (int i = 0; i < Files.Looks.GetLength(0); i++) if (Files.Looks[i, 2] == (string)look.SelectedItem) s.Look = Files.Looks[i, 0];
+        if (s.Build == Build.Vodka)
+        {
+            s.Console = console.SelectedIndex == 1 ? "series-s" : "series-x";
+            s.DataDir = data.Text.Trim().Trim('"');
+            s.CacheDir = cache.Text.Trim().Trim('"');
+            s.SkipIntro = skip.Checked;
+        }
+        s.EmulatorDir = emu.Text.Trim().Trim('"');
+        s.GameExe = game.Text.Trim().Trim('"');
+        s.CloseAfterStart = close.Checked;
     }
 }
