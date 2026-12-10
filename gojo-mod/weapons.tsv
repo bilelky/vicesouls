@@ -1,0 +1,115 @@
+# The weapons and weapon collections of this build (item hashes), with their labels: from VIctoryTrainer's tables
+# (labels from the SaveRift GTA VI weapon catalogue and the NotHGM gta6-hash-database). Local data, outside the repository.
+collection	AFEF2A99	Default Loadout
+collection	8DB35C42	Mission Pistol
+collection	ADBC0C67	Police Officer
+collection	9D5558E1	Fists or Knife
+collection	34C4B39F	Mission Pistol (Unequipped)
+collection	8085641C	Kingfisher - One-Handed
+collection	F2B974F6	SWAT
+collection	3B8F078A	Melee
+collection	9311DED4	Pistol (Chance of Knife)
+collection	836BDE17	Kolt - One-Handed
+collection	6741638E	Guardia - One-Handed (Equipped)
+collection	A44FE437	Final Chapter Pistol
+collection	514C6E15	Kingfisher - Two-Handed (Equipped)
+collection	AD8484F0	Criminal
+collection	F522A594	Guardia - One-Handed
+collection	1C4D8EFB	PLN Date - Two-Handed
+collection	70485B49	Deputy Armoury
+collection	73AE481A	Raina (Tail Mission)
+collection	42602354	Kolt - Two-Handed Auto (Equipped)
+collection	A0C88F2D	Kordell Magnum
+collection	B7180766	Mission Assault
+collection	D7708FAD	Bodybuilder Pistol
+collection	EDB7C986	PTT - One-Handed
+collection	0CA721B8	Guardia Guard - Two-Handed (Equipped)
+weapon	5875B5DC	Klose K17	2614F662	00F3C837	pistol
+weapon	9C7767FE	Arras Bullhead	-	85E99ABE	other
+weapon	9F8BDBF9	Searchlight	-	-	tool
+weapon	9B877501	Vom Feuer VF5	33268E11	10A512DC	smg
+weapon	298D4E30	Duke 556	052A9DFF	027F94DC	autorifle
+weapon	EBA4BBDE	Flashlight	082D3035	4154757A	tool
+weapon	D17E2826	Metal Detector	-	4B701A1C	tool
+weapon	74FBF8D2	Mini-Golf Putter	-	1D95E4B8	melee
+weapon	0555971D	Spray Chemicals	-	-	tool
+weapon	F238661C	Fortune ET Son Moreland 850	2C1A75E0	05179809	shotgun
+weapon	5AAE9333	Machine Gun	-	-	vehicle
+weapon	13A8DC79	Fortune ET Son Laird 350	-	0A0D255D	sniper
+weapon	25EAE03C	Sticky Bomb	B1A12B5E	D59ACB1C	thrown
+weapon	59AF43D5	Spray	-	-	tool
+weapon	F591E1D5	Coil Shocker	-	A8DD9075	other
+weapon	0208AC5F	Golf Driver	-	4831BC23	melee
+weapon	1D1EABBB	Golf Putter	-	B0311FD8	melee
+weapon	2B14D923	Golf Iron	-	92681488	melee
+weapon	6D3C24F6	Golf Wedge	-	9867643B	melee
+weapon	D39BACD9	Crowbar	-	F49EE9D4	melee
+weapon	E9578D10	Brass Knuckles	-	AD58B854	melee
+weapon	241C85A2	Wortham W-10	61E2D3D0	01E9ECB2	smg
+weapon	517AB3F0	Molotov	-	3DC9A051	thrown
+weapon	25DCBACC	Pool Cue	-	01554165	melee
+weapon	5DD5E66D	Kozlov KZ-59	B9C97C05	0DF69FB8	autorifle
+weapon	A0F6D6A7	Scorpio Nipper .38	34B8E1A6	035E8C34	pistol
+weapon	362C337E	Girardi ES9	84A7A19D	085C2644	pistol
+weapon	6EE185AC	Mason ET Keen Longshot	3A813518	3E1D1CF3	shotgun
+weapon	A120AF7B	High-Tech Binoculars	4F5CBEC5	CD0575A9	tool
+weapon	A6023444	Camera	-	3F50746F	tool
+weapon	F6F083A9	Fairview FF-50	-	31866B78	other
+weapon	163B0DF6	Tank Cannon	-	-	vehicle
+weapon	29E48687	Baseball Bat	8538D890	2ED3826A	melee
+weapon	2F824957	Fairview FF-SR	-	1E30E544	other
+weapon	4E585B87	Missiles	-	-	vehicle
+weapon	6B992EEE	Knife	9311DED4	D3B62165	melee
+weapon	85E41350	Manure Spray	-	-	tool
+weapon	CECD88AB	Arras Flasher	-	A6DC2F7F	other
+weapon	1F1A340C	Fillet Knife	-	712AC488	melee
+weapon	817F229B	Zhang Wu Type 9	9A01FD01	01A31942	smg
+weapon	42A2194A	Schlamm DW-9	3CD505E6	0CA0BA8A	smg
+weapon	82ACE2D4	Flash Grenade	-	E3DE6B57	thrown
+weapon	C24E18BF	Frag Grenade	-	400F8BB1	thrown
+weapon	F2FB85F4	Goodwin LMG 6	2D58B65E	29592FCE	heavy
+# The player's outfit slots (the title's outfit items; labels from the NotHGM gta6-hash-database items.tsv).
+outfit	08bd7232	Tenue enregistree 1
+outfit	1b501757	Tenue enregistree 2
+outfit	698933ec	Tenue enregistree 3
+outfit	5b4b9771	Tenue enregistree 4
+outfit	4cd67a87	Tenue enregistree 5
+outfit	3eafde3a	Tenue enregistree 6
+outfit	b20ac4ee	Tenue enregistree 7
+outfit	a518ab0a	Tenue enregistree 8
+outfit	967e0dd5	Tenue enregistree 9
+outfit	4c28756b	Tenue enregistree 10
+outfit	7332ab2e	Sous-vetements
+outfit	65750fb3	Pyjama
+outfit	84e508ba	Maillot de bain
+outfit	5a9a00a4	Tenue de sport
+weapon	D20C3144	AdB FRA	0E84ADD1	001EA467	autorifle
+weapon	D1882243	AdB M350	50D7BED9	636719B7	heavy
+weapon	A856495A	Aluminum Bat	B96142A6	2D41F098	melee
+weapon	5EA6E528	BZI Vatra	60363ED1	05562CF7	smg
+weapon	3B209582	Deever Tech DSG	A02503CB	04CD779E	smg
+weapon	63701876	Duke 1922	EFD8FA18	020570C7	pistol
+weapon	63900E61	Duke Mustang .357	972AF2B5	028ED7DA	revolver
+weapon	73C0E6BD	Fortune ET Son Gorse 425	DD139296	14374787	shotgun
+weapon	A4C51AAE	Girardi Super400	115BFFA1	175C84CA	shotgun
+weapon	218CBD7D	Girardi Verro	F9A64D6C	2BCFB20A	shotgun
+weapon	B0942FB7	Hawk ET Little .38	0AE91F20	064F916A	revolver
+weapon	01B42DD9	Kozlov Hind	604CC155	0AE05FB7	autorifle
+weapon	9FCAD864	Schlamm DRX	4B8EE936	104CB753	pistol
+weapon	F6A49C8C	Shrewsbury Hobo	0E6A7DA7	13063EDE	shotgun
+weapon	B371B958	Vom Feuer VF-G1	CCC759E9	0E73CE3A	autorifle
+weapon	EDDA1BF8	Vom Feuer VF5C	FBF80439	475FC6EB	smg
+weapon	77080F3E	Wortham W-14	5C78A8B0	0E82F3EB	tacrifle
+weapon	40C2BFB8	Wortham WCR1	B2531992	225FED89	revolver
+weapon	8D6185FC	Bushcraft Knife	-	02DAFEAF	melee
+weapon	EC26DA4A	Diving Knife	-	3EBD451C	melee
+weapon	BB98E9A9	EDC Knife	-	E374E2B9	melee
+weapon	29EB8AE0	Fairview Kalinga .50	-	120DD084	pistol
+weapon	CCCA787D	Fishing Rod	-	8603B6C8	tool
+weapon	2E40179C	Girardi AZ1200	-	09BAC92D	shotgun
+weapon	E685E32F	Hawk ET Little Mediator	-	031A63EA	tacrifle
+weapon	796A1F2A	Hawk ET Little Morgan	-	2E6B942D	revolver
+weapon	DD26FA33	Mason ET Keen Shortstraw	-	38BCF7B8	shotgun
+weapon	3A7F4DE1	Shrewsbury Drifter	-	09EDB236	shotgun
+weapon	3DB03763	Shrewsbury SM-69	-	31A41BC4	sniper
+weapon	5694B416	Wortham W-22	-	1FE1A8D2	tacrifle

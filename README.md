@@ -62,6 +62,8 @@ meaning. The GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 - `gojo-mod\models\` — GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
   `gojo-realiste.vmdl` (realistic), `gojo-tshirt.vmdl` (T-shirt). **VISAGE GOJO** in the menu switches between them.
   The `.png` files are previews. To make your own: [docs/MODEL.md](docs/MODEL.md);
+- `gojo-mod\weapons.tsv` — the game's weapon list: the DOMAIN EXPANSION ends on a shotgun head burst, its shotgun taken
+  from there;
 - `gojo-mod\sounds\` — one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
   gestures with the sounds: [docs/SOUNDS.md](docs/SOUNDS.md).
 

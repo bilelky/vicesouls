@@ -34,8 +34,13 @@ using System.Windows.Forms;
 static class Program
 {
     [STAThread]
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetProcessDPIAware();
+
     static int Main(string[] args)
     {
+        // The screen's real size (Launch.ScreenSize), and sharp text on scaled screens.
+        try { SetProcessDPIAware(); } catch { }
         // --plan <file>: write what Play would do (command line, folder, variables) into <file> instead of doing it,
         // from the saved settings. For checking the launcher without starting the game.
         if (args.Length == 2 && args[0] == "--plan")
@@ -99,6 +104,8 @@ class Settings
     public string GameExe = "";
     public string Look = "bandeau";
     public string Console = "";
+    /// "" automatic (the Vodka profile's, else the screen's for Series X), "screen", or "WxH".
+    public string Resolution = "";
     /// Vodka's saves folder and shader cache, found by INSTALL (empty: Vodka's launcher's own).
     public string DataDir = "";
     public string CacheDir = "";
@@ -126,6 +133,7 @@ class Settings
                 case "game": s.GameExe = v; break;
                 case "look": s.Look = v; break;
                 case "console": s.Console = v; break;
+                case "resolution": s.Resolution = v; break;
                 case "data": s.DataDir = v; break;
                 case "cache": s.CacheDir = v; break;
                 case "installed": int.TryParse(v, out s.Installed); break;
@@ -145,6 +153,7 @@ class Settings
             "game=" + GameExe,
             "look=" + Look,
             "console=" + Console,
+            "resolution=" + Resolution,
             "data=" + DataDir,
             "cache=" + CacheDir,
             "installed=" + Installed,
@@ -272,6 +281,10 @@ static class Launch
             v[prefix + "MOD_MODEL_LOOK"] = s.Look;
         }
         else notes.Add("gojo-mod\\models\\gojo.vmdl is missing: the powers work, without GOJO's model.");
+        // The weapon list: GOJO's Domain ends on a shotgun head burst, its shotgun taken from there (without it, no burst).
+        string weapons = Path.Combine(Files.ModDir, "weapons.tsv");
+        if (File.Exists(weapons)) v[prefix + "MOD_MENU_WEAPONS"] = weapons;
+        else notes.Add("gojo-mod\\weapons.tsv is missing: the Domain (Shift+C) ends without its head burst.");
         string sounds = Path.Combine(Files.ModDir, "sounds");
         if (Directory.Exists(sounds)) v[prefix + "GOJO_SOUNDS"] = sounds;
         else notes.Add("gojo-mod\\sounds is missing: the techniques are silent.");
@@ -310,6 +323,29 @@ static class Launch
         if (v is bool) return (bool)v ? "1" : "0";
         var str = Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture);
         return string.IsNullOrEmpty(str) ? null : str;
+    }
+
+    /// The overlay theme as vodka-launcher.exe passes it: "preset;key=value;..." ("ember" by default).
+    static string Theme(Dictionary<string, object> cfg)
+    {
+        object t;
+        var parts = new List<string>();
+        var d = cfg != null && cfg.TryGetValue("theme", out t) ? t as Dictionary<string, object> : null;
+        object preset, colors;
+        parts.Add(d != null && d.TryGetValue("preset", out preset) && preset != null ? preset.ToString() : "ember");
+        var c = d != null && d.TryGetValue("colors", out colors) ? colors as Dictionary<string, object> : null;
+        if (c != null) foreach (var kv in c.OrderBy(k => k.Key, StringComparer.Ordinal)) parts.Add(kv.Key + "=" + kv.Value);
+        return string.Join(";", parts);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int GetSystemMetrics(int index);
+
+    /// The primary screen's real size ("2560x1440"; the process is DPI aware, see Main).
+    public static string ScreenSize()
+    {
+        int w = GetSystemMetrics(0), h = GetSystemMetrics(1);
+        return w > 0 && h > 0 ? w + "x" + h : null;
     }
 
     static string RuntimeDir(string root, string gameDir, string name, string marker)
@@ -385,30 +421,55 @@ static class Launch
         string bindings = Str(cfg, "paths", "bindings");
         if (string.IsNullOrEmpty(bindings) && File.Exists(Path.Combine(gameDir, "bindings.ini"))) bindings = Path.Combine(gameDir, "bindings.ini");
         if (!string.IsNullOrEmpty(bindings)) env["LARP_MNK_BINDINGS"] = bindings;
-        // The launch options vodka-launcher.exe passes, as saved there.
-        var map = new[]
-        {
-            new[] { "rt", "LARP_RT" }, new[] { "dlssPreset", "LARP_DLSS_PRESET" }, new[] { "subrenderWorkers", "LARP_SUBRENDER_WORKERS" },
-            new[] { "lazyPipelines", "LARP_LAZY_PIPELINES" }, new[] { "perfOverlay", "LARP_PERF_OVERLAY" }, new[] { "ultrawide", "LARP_ULTRAWIDE" },
-            new[] { "mipBias", "LARP_MIP_BIAS" }, new[] { "dstorageCacheGb", "LARP_DSTORAGE_CACHE_GB" },
-        };
-        foreach (var m in map)
-        {
-            var v = Str(cfg, "launch", m[0]);
-            if (v != null) env[m[1]] = v;
-        }
-        if (!env.ContainsKey("LARP_RT")) env["LARP_RT"] = "hardware";
+        // Every launch option vodka-launcher.exe passes (process.rs of v0.4.15), as the player saved them there; with no
+        // saved profile, its defaults (config.rs): the game then starts exactly as from Vodka's own launcher.
         string console = !string.IsNullOrEmpty(s.Console) ? s.Console : (Str(cfg, "launch", "console") ?? "series-x");
-        string resolution = Str(cfg, "launch", "resolution");
-        if (!string.IsNullOrEmpty(resolution) && console == "series-x") env["LARP_RESOLUTION"] = resolution;
+        Func<string, string, string> opt = (k, d) => Str(cfg, "launch", k) ?? d;
+        // Resolution: the profile's when it names one; else, for Series X, the screen's own (as play-vodka.ps1 did).
+        string resolution = !string.IsNullOrEmpty(s.Resolution) ? s.Resolution : opt("resolution", "default");
+        if (resolution == "screen" || resolution == "default" && Str(cfg, "launch", "resolution") == null && console == "series-x") resolution = ScreenSize();
+        if (resolution != null && resolution != "default") env["LARP_RESOLUTION"] = resolution;
+        if (opt("dlssPreset", "default") != "default") env["LARP_DLSS_PRESET"] = opt("dlssPreset", "default");
+        string int8 = opt("dlssInt8", "off");
+        if (int8 != "off")
+        {
+            env["LARP_DLSS_INT8"] = int8;
+            env["LARP_DLSS_INT8_DIR"] = RuntimeDir(dir, gameDir, "dlss-int8", "dlssg_sm86.dll") ?? Path.Combine(dir, "dlss-int8");
+        }
+        var owned = new List<string>();
+        if (opt("ultimateEdition", "0") == "1") owned.Add("9PN4LLBR8RCH");
+        if (opt("viceCityPack", "0") == "1") owned.Add("9PLVSSH8849X");
+        if (owned.Count > 0) env["LARP_OWNED"] = string.Join(",", owned);
+        env["LARP_RT"] = opt("rt", "hardware");
+        env["LARP_SUBRENDER_WORKERS"] = opt("subrenderWorkers", "8");
+        env["LARP_LAZY_PIPELINES"] = opt("lazyPipelines", "0");
+        env["LARP_PERF_OVERLAY"] = opt("perfOverlay", "0");
+        env["LARP_ULTRAWIDE"] = opt("ultrawide", "0");
+        if (opt("dsTriggers", "1") == "0") env["LARP_DS_TRIGGERS"] = "0";
+        if (opt("dsHaptics", "1") == "0") env["LARP_DS_HAPTICS"] = "0";
+        string strength = opt("dsTriggerStrength", "strong");
+        if (new[] { "strong", "medium", "weak", "off" }.Contains(strength)) env["LARP_DS_TRIGGER_STRENGTH"] = strength;
+        string lightbar = opt("dsLightbar", "dynamic");
+        if (lightbar != "dynamic" && lightbar.Length > 0) env["LARP_DS_LIGHTBAR"] = lightbar;
+        if (Str(cfg, "launch", "mipBias") != null) env["LARP_MIP_BIAS"] = Str(cfg, "launch", "mipBias");
+        if (Str(cfg, "launch", "dstorageCacheGb") != null) env["LARP_DSTORAGE_CACHE_GB"] = Str(cfg, "launch", "dstorageCacheGb");
+        string mfg = Str(cfg, "launch", "mfgUnlocker");
+        if (opt("useMfgUnlocker", "1") == "1" && !string.IsNullOrEmpty(mfg) && File.Exists(mfg)) env["LARP_MFG_UNLOCKER"] = mfg;
+        env["LARP_OVERLAY_THEME"] = Theme(cfg);
         foreach (var kv in ModVariables(s, "LARP_", plan.Notes)) env[kv.Key] = kv.Value;
         plan.Args.Add("run");
         plan.Args.Add(s.GameExe);
         plan.Args.Add("--execute");
         plan.Args.Add("--console");
         plan.Args.Add(console);
+        foreach (var b in new[] { new[] { "streamBudget", "--stream-budget" }, new[] { "cardBudget", "--card-budget" } })
+        {
+            string v = Str(cfg, "launch", b[0]);
+            if (v != null) { plan.Args.Add(b[1]); plan.Args.Add(v); }
+        }
         plan.Args.Add("--");
-        if (s.SkipIntro) plan.Args.Add("-skipToIIS");
+        bool skip = Str(cfg, "launch", "skipIntro") != "0" && s.SkipIntro;
+        if (skip) plan.Args.Add("-skipToIIS");
         if (!File.Exists(Path.Combine(dir, "D3D12", "D3D12Core.dll")))
             plan.Notes.Add("No D3D12\\D3D12Core.dll beside vodka.exe: install Vodka's components in its launcher first.");
         return plan;
@@ -1041,7 +1102,7 @@ class MainWindow : Form
 class OptionsDialog : Form
 {
     readonly Settings s;
-    readonly ComboBox look = new ComboBox(), console = new ComboBox();
+    readonly ComboBox look = new ComboBox(), console = new ComboBox(), resolution = new ComboBox();
     readonly CheckBox skip = new CheckBox(), close = new CheckBox();
     readonly TextBox emu = new TextBox(), game = new TextBox(), data = new TextBox(), cache = new TextBox();
 
@@ -1049,7 +1110,7 @@ class OptionsDialog : Form
     {
         s = settings;
         Text = "GOJO MOD MENU — Options";
-        ClientSize = new Size(640, 470);
+        ClientSize = new Size(640, 504);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
@@ -1070,6 +1131,10 @@ class OptionsDialog : Form
             Row("Console profile", console, ref y);
             console.Items.AddRange(new object[] { "Series X (sharper)", "Series S (lighter)" });
             console.SelectedIndex = s.Console == "series-s" ? 1 : 0;
+            Row("Resolution (Series X)", resolution, ref y);
+            resolution.Items.AddRange(new object[] { "Automatic", "Screen (" + (Launch.ScreenSize() ?? "?") + ")", "1920x1080", "2560x1440", "3840x2160" });
+            int ri = s.Resolution == "screen" ? 1 : Array.IndexOf(new[] { "", "", "1920x1080", "2560x1440", "3840x2160" }, s.Resolution);
+            resolution.SelectedIndex = s.Resolution == "" ? 0 : Math.Max(0, ri);
         }
         y += 6;
         Path_("Emulator folder", emu, s.EmulatorDir, true, ref y);
@@ -1089,10 +1154,10 @@ class OptionsDialog : Form
         close.SetBounds(16, y, 360, 24);
         Controls.Add(close);
         var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = MainWindow.Accent, ForeColor = MainWindow.Bg };
-        ok.SetBounds(420, 424, 96, 32);
+        ok.SetBounds(420, 458, 96, 32);
         ok.Click += delegate { Save_(); };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat };
-        cancel.SetBounds(526, 424, 96, 32);
+        cancel.SetBounds(526, 458, 96, 32);
         Controls.AddRange(new Control[] { ok, cancel });
         AcceptButton = ok;
         CancelButton = cancel;
@@ -1137,6 +1202,7 @@ class OptionsDialog : Form
         if (s.Build == Build.Vodka)
         {
             s.Console = console.SelectedIndex == 1 ? "series-s" : "series-x";
+            s.Resolution = new[] { "", "screen", "1920x1080", "2560x1440", "3840x2160" }[Math.Max(0, resolution.SelectedIndex)];
             s.DataDir = data.Text.Trim().Trim('"');
             s.CacheDir = cache.Text.Trim().Trim('"');
             s.SkipIntro = skip.Checked;
