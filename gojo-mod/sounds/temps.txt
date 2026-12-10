@@ -1,0 +1,7 @@
+bleu=4700
+rouge=380
+rouge_fin=1300
+violet=15000
+violet_bleu=1500
+violet_rouge=4500
+violet_fusion=7500
