@@ -166,6 +166,13 @@ static class Files
         return !File.Exists(Source(Build.Vodka)) && File.Exists(Source(Build.Darner)) ? Build.Darner : Build.Vodka;
     }
 
+    /// builds\vodka\shader-replace beside this launcher, when the package has it.
+    public static string OwnShaderReplace()
+    {
+        string d = Path.Combine(Settings.Here, "builds", "vodka", "shader-replace");
+        return Directory.Exists(d) && Directory.EnumerateFiles(d).Any() ? d : null;
+    }
+
     public static string OurExeName(Build b) { return b == Build.Darner ? "darner-gojo.exe" : "vodka-gojo.exe"; }
 
     /// The GOJO build carried by the package.
@@ -357,7 +364,10 @@ static class Launch
         env["NO_COLOR"] = "1";
         env["LARP_GAME_DIR"] = gameDir;
         env["LARP_CACHE_DIR"] = !string.IsNullOrEmpty(s.CacheDir) ? s.CacheDir : (Str(cfg, "paths", "cacheDir") ?? Path.Combine(appBase, "cache"));
-        string replace = Str(cfg, "paths", "shaderReplace");
+        // The replacement shaders of the Vodka version the GOJO build is made from, carried by the package: a newer or
+        // older Vodka beside it then changes nothing (else the user's own, as vodka-launcher.exe finds them).
+        string replace = Files.OwnShaderReplace();
+        if (replace == null) replace = Str(cfg, "paths", "shaderReplace");
         if (string.IsNullOrEmpty(replace) || !Directory.Exists(replace)) replace = Path.Combine(dir, "shader-replace");
         if (Directory.Exists(replace)) env["LARP_SHADER_REPLACE"] = replace;
         else plan.Notes.Add("No shader-replace folder beside vodka.exe: extract the whole vodka-win64.zip.");
@@ -596,12 +606,15 @@ static class Detect
                 double left = 90 - clock.Elapsed.TotalSeconds;
                 if (left <= 0) { f.Log.Add("no time left for " + root); break; }
                 double until = clock.Elapsed.TotalSeconds + Math.Max(8, left / (list.Count - r));
+                // Folders named like the emulators or the game (Hot) are looked into first and deeper (7 levels, else 4).
+                var hot = new Queue<KeyValuePair<string, int>>();
                 var queue = new Queue<KeyValuePair<string, int>>();
                 queue.Enqueue(new KeyValuePair<string, int>(root, 0));
-                while (queue.Count > 0)
+                while (hot.Count > 0 || queue.Count > 0)
                 {
+                    bool fromHot = hot.Count > 0;
                     if (clock.Elapsed.TotalSeconds > until) { f.Log.Add("time share over in " + root); break; }
-                    var kv = queue.Dequeue();
+                    var kv = fromHot ? hot.Dequeue() : queue.Dequeue();
                     string dir = kv.Key;
                     if (++seen % 200 == 0)
                         say(10 + Math.Min(60, (int)(clock.Elapsed.TotalSeconds * 0.7) + r * 60 / Math.Max(1, list.Count)), "Looking for " + (b == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and shaders...  " + Short(dir));
@@ -610,7 +623,8 @@ static class Detect
                     if (File.Exists(Path.Combine(dir, "game_scarlett_master.exe"))) games.Add(Path.Combine(dir, "game_scarlett_master.exe"));
                     if (Directory.Exists(Path.Combine(dir, "7952987A", "saves"))) datas.Add(dir);
                     if (Directory.Exists(Path.Combine(dir, "pipelines")) && Directory.Exists(Path.Combine(dir, "shaders"))) caches.Add(dir);
-                    if (kv.Value >= 4) continue;
+                    bool keyword = fromHot || Hot(Path.GetFileName(dir));
+                    if (kv.Value >= (keyword ? 7 : 4)) continue;
                     string[] subs;
                     try { subs = Directory.GetDirectories(dir); } catch { continue; }
                     foreach (var sub in subs)
@@ -618,7 +632,7 @@ static class Detect
                         string name = Path.GetFileName(sub);
                         if (Skip.Contains(name) || name.StartsWith(".")) continue;
                         try { if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) continue; } catch { continue; }
-                        queue.Enqueue(new KeyValuePair<string, int>(sub, kv.Value + 1));
+                        (keyword || Hot(name) ? hot : queue).Enqueue(new KeyValuePair<string, int>(sub, kv.Value + 1));
                     }
                 }
             }
@@ -682,6 +696,16 @@ static class Detect
         if (data != null) datas.Add(data);
         if (cache != null) caches.Add(cache);
         return dir;
+    }
+
+    /// Folder names that point to the emulators or the game.
+    static readonly string[] Keywords = { "vodka", "larp", "darner", "victory", "scarlett", "gta", "grand theft", "xbox", "emul", "game", "jeu", "juego", "spiel" };
+
+    static bool Hot(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return false;
+        string n = name.ToLowerInvariant();
+        return Keywords.Any(k => n.Contains(k));
     }
 
     static int Mine(string d)
@@ -964,7 +988,7 @@ class MainWindow : Form
         // The emulator's own pieces.
         var missing = new List<string>();
         if (!File.Exists(Path.Combine(s.EmulatorDir, "D3D12", "D3D12Core.dll"))) missing.Add("the D3D12 runtime (D3D12\\D3D12Core.dll): install it from your emulator's launcher");
-        if (build == Build.Vodka && !Directory.Exists(Path.Combine(s.EmulatorDir, "shader-replace"))) missing.Add("the shader-replace folder: extract the whole vodka-win64.zip");
+        if (build == Build.Vodka && Files.OwnShaderReplace() == null && !Directory.Exists(Path.Combine(s.EmulatorDir, "shader-replace"))) missing.Add("the shader-replace folder: extract the whole vodka-win64.zip");
         Say(98, "Copying the GOJO build beside " + emuName + "...");
         Application.DoEvents();
         string error = Launch.Install(s);
