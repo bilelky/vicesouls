@@ -23,9 +23,11 @@ runtimes and saves.
    **v2026.12.04.01**) and check that it runs the game.
 2. Extract the release zip **anywhere** (for example `D:\GOJO`) and double-click **`GojoLauncher.exe`**.
 3. Click **INSTALL**. The launcher finds by itself, with a progress bar showing each step:
-   - your emulator's folder (from its launcher's settings, else a quick look through your drives);
+   - your emulator's folder (from its launcher's settings, else a look through your folders and drives, USB disks
+     included, four folders deep, a minute and a half at most);
    - the game (`game_scarlett_master.exe`);
-   - your saves (the folder holding the most progression) and your shader cache (the fullest one), so you keep your
+   - your saves (the progression written last; backups and a new game started by mistake are left aside) and your
+     shader cache (the fullest one), so you keep your
      game and **nothing is compiled again** — GOJO's model, sounds and effects need no shader compile.
    It asks you only for what it cannot find, and tells you if something of the emulator is missing.
 4. Click **PLAY**. Next time the button is PLAY straight away.

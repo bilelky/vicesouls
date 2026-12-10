@@ -47,9 +47,11 @@ static class Program
             return plan != null ? 0 : 1;
         }
         // --detect <file>: run INSTALL's search (nothing copied, nothing saved) and write what it found into <file>.
-        if (args.Length == 2 && args[0] == "--detect")
+        if (args.Length >= 2 && args[0] == "--detect")
         {
-            var found = Detect.Run(Files.PackageBuild(), Settings.Load(), null);
+            // --detect <file> <root>...: only those folders, without this PC's settings (tests of the walk).
+            var test = args.Length > 2 ? args.Skip(2).ToList() : null;
+            var found = Detect.Run(Files.PackageBuild(), test != null ? new Settings() : Settings.Load(), null, test);
             File.WriteAllText(args[1], found.Describe(), new UTF8Encoding(false));
             return 0;
         }
@@ -344,7 +346,7 @@ static class Launch
             return plan;
         }
         // Vodka (and larp): started as vodka-launcher.exe starts vodka.exe, with its saved folders and options.
-        string where;
+        string where = null;
         var cfg = VodkaConfig(dir, out where);
         plan.Notes.Add(where != null ? "Vodka settings: " + where : "No Vodka launcher settings found: Vodka's defaults.");
         string gameDir = Path.GetDirectoryName(s.GameExe);
@@ -514,15 +516,17 @@ static class Detect
 {
     static readonly HashSet<string> Skip = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        "Windows", "Program Files", "Program Files (x86)", "ProgramData", "$Recycle.Bin", "System Volume Information",
+        "Windows", "ProgramData", "$Recycle.Bin", "System Volume Information",
         "Recovery", "PerfLogs", "$WinREAgent", "node_modules", ".git", "target", "WinSxS", "pipelines", "shaders", "images",
         "dstorage", "Temp", "Microsoft", "Packages", "WindowsApps", "steamapps",
     };
 
     public delegate void Report(int percent, string step);
 
-    public static Found Run(Build b, Settings s, Report report)
+    /// `roots`: the folders to walk in place of the user's folders and drives (tests), null for those.
+    public static Found Run(Build b, Settings s, Report report, IList<string> roots = null)
     {
+        bool testing = roots != null;
         var f = new Found();
         Report say = report ?? delegate { };
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -538,36 +542,38 @@ static class Detect
         if (!string.IsNullOrEmpty(s.GameExe)) games.Add(s.GameExe);
         if (!string.IsNullOrEmpty(s.DataDir)) datas.Add(s.DataDir);
         if (!string.IsNullOrEmpty(s.CacheDir)) caches.Add(s.CacheDir);
-        string where;
-        var cfg = Launch.VodkaConfig(Settings.Here, out where);
+        string where = null;
+        var cfg = testing ? null : Launch.VodkaConfig(Settings.Here, out where);
         foreach (var dir in new[] { Path.Combine(roaming, "app.skuza.vodka") })
         {
-            if (cfg != null) break;
+            if (cfg != null || testing) break;
             cfg = Launch.VodkaConfig(dir, out where);
         }
+        string configEmu = null;
         if (cfg != null)
         {
-            f.Log.Add("Vodka launcher settings: " + where);
-            string exe = Str(cfg, "larpExe"), game = Str(cfg, "gameDir"), data = Str(cfg, "dataDir"), cache = Str(cfg, "cacheDir");
-            if (exe != null) emus.Add(Path.GetDirectoryName(exe));
-            if (game != null) games.Add(Path.Combine(game, "game_scarlett_master.exe"));
-            if (data != null) datas.Add(data);
-            if (cache != null) caches.Add(cache);
+            configEmu = Remember(cfg, where, f, emus, games, datas, caches);
         }
+        if (!testing)
         foreach (var n in new[] { "larp", "vodka", "darner" })
         {
             datas.Add(Path.Combine(local, n, "data"));
             caches.Add(Path.Combine(local, n, "cache"));
         }
-        datas.Add(Path.Combine(roaming, "app.skuza.vodka", "data"));
-        caches.Add(Path.Combine(roaming, "app.skuza.vodka", "cache"));
+        if (!testing)
+        {
+            datas.Add(Path.Combine(roaming, "app.skuza.vodka", "data"));
+            caches.Add(Path.Combine(roaming, "app.skuza.vodka", "cache"));
+        }
 
         // 2. The drives, unless the emulator and the game are already known.
         bool knowEmu = emus.Any(d => Files.EmulatorExe(b, d) != null), knowGame = games.Any(File.Exists);
-        bool walk = !(knowEmu && knowGame && Acceptable(b, s));
+        bool walk = testing || !(knowEmu && knowGame && Acceptable(b, s));
         if (walk)
         {
-            var roots = new List<string>();
+            if (!testing)
+            {
+            roots = new List<string>();
             foreach (var sf in new[] { Environment.SpecialFolder.Desktop, Environment.SpecialFolder.MyDocuments })
                 roots.Add(Environment.GetFolderPath(sf));
             string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -575,21 +581,30 @@ static class Detect
             roots.Add(Path.Combine(local, "Programs"));
             foreach (var d in DriveInfo.GetDrives())
             {
-                try { if (d.DriveType == DriveType.Fixed && d.IsReady) roots.Add(d.RootDirectory.FullName); } catch { }
+                // External USB disks too (games are often kept there); not network drives.
+                try { if ((d.DriveType == DriveType.Fixed || d.DriveType == DriveType.Removable) && d.IsReady) roots.Add(d.RootDirectory.FullName); } catch { }
             }
+            }
+            // 90 s at most in all; each folder or drive gets its share of what is left (at least 8 s), so one big drive
+            // does not leave the next unseen.
             var clock = Stopwatch.StartNew();
-            int seen = 0, at = 0;
-            foreach (var root in roots.Where(Directory.Exists))
+            var list = roots.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            int seen = 0;
+            for (int r = 0; r < list.Count; r++)
             {
-                at++;
+                string root = list[r];
+                double left = 90 - clock.Elapsed.TotalSeconds;
+                if (left <= 0) { f.Log.Add("no time left for " + root); break; }
+                double until = clock.Elapsed.TotalSeconds + Math.Max(8, left / (list.Count - r));
                 var queue = new Queue<KeyValuePair<string, int>>();
                 queue.Enqueue(new KeyValuePair<string, int>(root, 0));
-                while (queue.Count > 0 && clock.Elapsed.TotalSeconds < 30)
+                while (queue.Count > 0)
                 {
+                    if (clock.Elapsed.TotalSeconds > until) { f.Log.Add("time share over in " + root); break; }
                     var kv = queue.Dequeue();
                     string dir = kv.Key;
                     if (++seen % 200 == 0)
-                        say(10 + Math.Min(60, (int)(clock.Elapsed.TotalSeconds * 2)), "Looking for " + (b == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and shaders...  " + Short(dir));
+                        say(10 + Math.Min(60, (int)(clock.Elapsed.TotalSeconds * 0.7) + r * 60 / Math.Max(1, list.Count)), "Looking for " + (b == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and shaders...  " + Short(dir));
                     foreach (var n in new[] { "vodka.exe", "larp.exe", "darner.exe" })
                         if (File.Exists(Path.Combine(dir, n))) emus.Add(dir);
                     if (File.Exists(Path.Combine(dir, "game_scarlett_master.exe"))) games.Add(Path.Combine(dir, "game_scarlett_master.exe"));
@@ -612,20 +627,38 @@ static class Detect
 
         // 3. The best of each.
         say(75, "Choosing your " + (b == Build.Darner ? "Darner" : "Vodka") + " folder and the game...");
+        // The one Vodka's launcher uses wins; else the most complete install.
         f.EmulatorDir = emus.Where(d => Files.EmulatorExe(b, d) != null && d.IndexOf("\\target\\", StringComparison.OrdinalIgnoreCase) < 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase).OrderByDescending(d => EmulatorScore(b, d)).FirstOrDefault();
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(d => EmulatorScore(b, d) + (configEmu != null && string.Equals(d.TrimEnd('\\'), configEmu.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? 100 : 0))
+            .FirstOrDefault();
+        // A portable Vodka keeps its launcher-config.json beside it: its game, saves and cache come first.
+        if (b == Build.Vodka && f.EmulatorDir != null && File.Exists(Path.Combine(f.EmulatorDir, "launcher-config.json")))
+        {
+            string w2;
+            var c2 = Launch.VodkaConfig(f.EmulatorDir, out w2);
+            if (c2 != null && w2 != where)
+            {
+                var g2 = new List<string>();
+                Remember(c2, w2, f, new List<string>(), g2, datas, caches);
+                games.InsertRange(0, g2);
+            }
+        }
         f.GameExe = games.Where(File.Exists).FirstOrDefault();
         if (b == Build.Vodka)
         {
             say(82, "Finding your saves...");
             if (f.GameExe != null) datas.Add(Path.Combine(Path.GetDirectoryName(f.GameExe), "data"));
             if (f.EmulatorDir != null) { datas.Add(Path.Combine(f.EmulatorDir, "data")); datas.Add(f.EmulatorDir.TrimEnd('\\') + "-data"); }
-            foreach (var d in datas.Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                long n = SavesBytes(d);
-                // The same saves reached two ways (a junction): Vodka's or larp's own folder first.
-                if (n > f.SavesBytes || n > 0 && n == f.SavesBytes && Mine(d) > Mine(f.DataDir)) { f.SavesBytes = n; f.DataDir = d; }
-            }
+            // The saves in play: among the folders holding a real progression (at least half the biggest, so a new game
+            // started by mistake does not count), the one written last; copies (a "backup" in the path) only when
+            // nothing else; the same saves reached two ways (a junction): Vodka's or larp's own folder first.
+            var seen = datas.Distinct(StringComparer.OrdinalIgnoreCase).Select(d => new { d, n = SavesBytes(d), t = SavesTime(d) }).Where(x => x.n > 0).ToList();
+            long most = seen.Count > 0 ? seen.Max(x => x.n) : 0;
+            var pick = seen.Where(x => x.n * 2 >= most)
+                .OrderBy(x => x.d.IndexOf("backup", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0)
+                .ThenByDescending(x => x.t).ThenByDescending(x => Mine(x.d)).FirstOrDefault();
+            if (pick != null) { f.DataDir = pick.d; f.SavesBytes = pick.n; }
             say(90, "Finding your shader cache (so nothing is compiled again)...");
             foreach (var c in caches.Distinct(StringComparer.OrdinalIgnoreCase))
             {
@@ -636,6 +669,19 @@ static class Detect
         }
         say(95, "Found everything I could.");
         return f;
+    }
+
+    /// Vodka launcher settings: their exe's folder (returned), game, saves and cache become candidates.
+    static string Remember(Dictionary<string, object> cfg, string where, Found f, List<string> emus, List<string> games, List<string> datas, List<string> caches)
+    {
+        f.Log.Add("Vodka launcher settings: " + where);
+        string exe = Str(cfg, "larpExe"), game = Str(cfg, "gameDir"), data = Str(cfg, "dataDir"), cache = Str(cfg, "cacheDir");
+        string dir = null;
+        try { if (exe != null) { dir = Path.GetDirectoryName(exe); emus.Add(dir); } } catch { }
+        try { if (game != null) games.Add(Path.Combine(game, "game_scarlett_master.exe")); } catch { }
+        if (data != null) datas.Add(data);
+        if (cache != null) caches.Add(cache);
+        return dir;
     }
 
     static int Mine(string d)
@@ -680,6 +726,17 @@ static class Detect
             return Directory.EnumerateFiles(saves, "*", SearchOption.AllDirectories).Sum(p => new FileInfo(p).Length);
         }
         catch { return 0; }
+    }
+
+    /// When saves were last written under <dir>\7952987A\saves.
+    public static DateTime SavesTime(string dir)
+    {
+        try
+        {
+            string saves = Path.Combine(dir, "7952987A", "saves");
+            return Directory.EnumerateFiles(saves, "*", SearchOption.AllDirectories).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max();
+        }
+        catch { return DateTime.MinValue; }
     }
 
     /// How many pipelines a shader cache holds (0 none).
