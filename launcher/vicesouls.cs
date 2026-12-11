@@ -73,6 +73,16 @@ static class Program
             File.WriteAllText(args[1], error == null ? "OK " + Files.PlayedExe(s) + (Launch.Installed(s) ? " installed" : " NOT installed") : "ERROR: " + error, new UTF8Encoding(false));
             return error == null ? 0 : 1;
         }
+        // --play: PLAY without the window (INSTALL's copy when needed, then the start), from the saved settings.
+        if (args.Length == 1 && args[0] == "--play")
+        {
+            var s = Settings.Load();
+            string error;
+            var plan = Launch.MakePlan(s, out error);
+            if (plan != null) error = Launch.Install(s) ?? Launch.Start(plan);
+            if (error != null) File.WriteAllText(Path.Combine(Settings.Here, "play-error.txt"), error, new UTF8Encoding(false));
+            return error == null ? 0 : 1;
+        }
         // --remove <file>: Uninstall's deletion, from the saved settings.
         if (args.Length == 2 && args[0] == "--remove")
         {
