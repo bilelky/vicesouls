@@ -35,6 +35,14 @@ program, the same step Vodka's own launcher does.
 
 To undo everything: **Uninstall** in the launcher, then delete the folder you extracted.
 
+### Updates (from v1.5.0)
+
+When the launcher opens, it asks GitHub for the latest vicesouls release (one request; nothing about you is sent).
+If it is newer, a banner says so at the top: **UPDATE** downloads it, checks it against the release's
+`SHA256SUMS.txt` and installs it over the folder, keeping your `vicesouls.ini` and any file of your own, then the
+launcher starts again (PLAY copies the new plugin). Clicking the banner's text opens the release page. To never check:
+`update_check=0` in `vicesouls.ini`. Versions before v1.5.0 have no banner: download v1.5.0 once by hand.
+
 ### What INSTALL changes on your PC
 
 Only one new folder, **`vicesouls-universal\`**, beside your `vodka.exe` (or `larp.exe`):
@@ -128,8 +136,14 @@ VISE: https://github.com/letilav0/VISE at 26157f7, built with CMake and `-DVISE_
 The launcher builds with the C# compiler every Windows has:
 
 ```powershell
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+ /reference:System.Web.Extensions.dll /out:vicesouls.exe launcher\vicesouls.cs
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+ /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /out:vicesouls.exe launcher\vicesouls.cs
 ```
+
+For each release (so that the launcher's banner finds it): raise `Updater.Version` in the launcher to the release's
+tag, and attach the universal zip named `vicesouls-universal-vX.Y.Z.zip` (one top folder of the same name) with a
+`SHA256SUMS.txt` listing it (as `make-zip.py` writes them). Test without publishing: `vicesouls.exe --check-update
+out.txt`, and `--apply-update out.txt` in a copy, with `VICESOULS_UPDATE_URL` pointing at a release description of
+your own (`file:///...` links work).
 
 The menu's other pages (player, vehicles, weapons, teleport, world…) are in the code for development, hidden unless
 `LARP_MOD_MENU_FULL=1` is set.

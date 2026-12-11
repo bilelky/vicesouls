@@ -4,7 +4,8 @@
 //
 // Build (any Windows 10/11, no SDK needed):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+
-//     /reference:System.Web.Extensions.dll /out:vicesouls.exe vicesouls.cs
+//     /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll
+//     /reference:System.IO.Compression.FileSystem.dll /out:vicesouls.exe vicesouls.cs
 //
 // What it does, nothing more:
 //  - copies the vicesouls build (builds\vodka\vodka-vicesouls.exe or builds\darner\darner-vicesouls.exe, beside this
@@ -18,8 +19,12 @@
 //    D3D12 runtime, VISE's loader (xinput1_4.dll) and the plugin, so the emulator's own folder and exe stay as they are
 //    (started from there, nothing of the mod loads); PLAY starts the copy with the same settings;
 //  - "Uninstall" deletes those copies again.
+//  - updates: when the window opens, the latest release of bilelky/vicesouls is read from GitHub (one request,
+//    nothing of the player's sent; update_check=0 in vicesouls.ini turns it off). A newer one is shown in a banner;
+//    UPDATE downloads its zip, checks it against the release's SHA256SUMS.txt and copies it over this folder
+//    (vicesouls.ini and the player's own files kept), then starts the new launcher. Nothing else is downloaded.
 // Settings are kept in vicesouls.ini beside this exe (GojoLauncher.ini, the old name, is read once). Nothing is
-// downloaded, nothing is sent anywhere, no game file and no save is touched.
+// sent anywhere, no game file and no save is touched.
 //
 // License: GPL-3.0-or-later (part of vicesouls).
 
@@ -29,9 +34,12 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Compression;
+using System.Net;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
@@ -73,6 +81,26 @@ static class Program
             File.WriteAllText(args[1], error == null ? "OK " + Files.PlayedExe(s) + (Launch.Installed(s) ? " installed" : " NOT installed") : "ERROR: " + error, new UTF8Encoding(false));
             return error == null ? 0 : 1;
         }
+        // The launcher an update replaced, left as vicesouls.exe.old (a running exe can only be renamed).
+        Updater.Cleanup();
+        // --check-update <file>: the latest release and whether it is newer, into <file> (VICESOULS_UPDATE_URL: another
+        // release description, for tests).
+        if (args.Length == 2 && args[0] == "--check-update")
+        {
+            string error;
+            var r = Updater.Latest(out error);
+            File.WriteAllText(args[1], r == null ? "ERROR: " + error : r.Describe(), new UTF8Encoding(false));
+            return r != null ? 0 : 1;
+        }
+        // --apply-update <file>: UPDATE without the window (no restart), the result into <file>.
+        if (args.Length == 2 && args[0] == "--apply-update")
+        {
+            string error;
+            var r = Updater.Latest(out error);
+            if (r != null) error = Updater.Newer(r.Tag, Updater.Version) ? Updater.Apply(r, null) : "not newer: " + r.Tag;
+            File.WriteAllText(args[1], error == null ? "OK " + r.Tag : "ERROR: " + error, new UTF8Encoding(false));
+            return error == null ? 0 : 1;
+        }
         // --play: PLAY without the window (INSTALL's copy when needed, then the start), from the saved settings.
         if (args.Length == 1 && args[0] == "--play")
         {
@@ -98,6 +126,14 @@ static class Program
             {
                 w.Show();
                 Application.DoEvents();
+                // With VICESOULS_UPDATE_URL: the update banner drawn too (read at once, not in the background).
+                if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VICESOULS_UPDATE_URL")))
+                {
+                    string error;
+                    var r = Updater.Latest(out error);
+                    if (r != null) w.ShowUpdate(r);
+                    Application.DoEvents();
+                }
                 Shot(w, Path.Combine(args[1], "main.png"));
                 using (var o = new OptionsDialog(w.Current))
                 {
@@ -144,6 +180,8 @@ class Settings
     public bool CloseAfterStart = true;
     /// Universal mode chosen in the options when the package carries both ways (alone it is used anyway).
     public bool Universal;
+    /// The latest release looked for when the window opens (update_check=0: never).
+    public bool UpdateCheck = true;
 
     public static string Here { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } }
     static string File_ { get { return Path.Combine(Here, "vicesouls.ini"); } }
@@ -174,6 +212,7 @@ class Settings
                 case "skip_intro": s.SkipIntro = v != "0"; break;
                 case "close_after_start": s.CloseAfterStart = v != "0"; break;
                 case "universal": s.Universal = v == "1"; break;
+                case "update_check": s.UpdateCheck = v != "0"; break;
             }
         }
         return s;
@@ -195,6 +234,7 @@ class Settings
             "skip_intro=" + (SkipIntro ? "1" : "0"),
             "close_after_start=" + (CloseAfterStart ? "1" : "0"),
             "universal=" + (Universal ? "1" : "0"),
+            "update_check=" + (UpdateCheck ? "1" : "0"),
         };
         try { File.WriteAllLines(File_, lines, new UTF8Encoding(false)); } catch { }
     }
@@ -1022,6 +1062,179 @@ static class Detect
 }
 
 /// The window: the characters on the left (GOJO SATORU; more later), INSTALL or PLAY on the right.
+/// The releases of bilelky/vicesouls on GitHub: the latest one read, and installed over this folder on request.
+static class Updater
+{
+    /// This launcher's version: the tag of the release it is part of (to be raised with every release).
+    public const string Version = "1.5.0";
+    const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
+
+    public class Release
+    {
+        public string Tag = "", Page = "", Zip, ZipName, Sums;
+        public long Size;
+
+        public string Describe()
+        {
+            return "current v" + Version + "\r\nlatest " + Tag + "\r\nnewer " + (Newer(Tag, Version) ? "yes" : "no") + "\r\npage " + Page
+                + "\r\nzip " + (ZipName ?? "(none)") + " " + Size + " bytes\r\nsums " + (Sums != null ? "yes" : "no") + "\r\n";
+        }
+    }
+
+    static string Source()
+    {
+        var e = Environment.GetEnvironmentVariable("VICESOULS_UPDATE_URL");
+        return string.IsNullOrEmpty(e) ? Api : e;
+    }
+
+    static WebClient Client()
+    {
+        // TLS 1.2 (GitHub refuses older; .NET 4's default may not offer it).
+        try { ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; } catch { }
+        var c = new WebClient();
+        c.Headers[HttpRequestHeader.UserAgent] = "vicesouls-launcher";
+        c.Headers[HttpRequestHeader.Accept] = "application/vnd.github+json";
+        return c;
+    }
+
+    /// "v1.4.1" or "1.4.1-beta" as three numbers.
+    public static int[] Parse(string v)
+    {
+        var r = new int[3];
+        var parts = (v ?? "").Trim().TrimStart('v', 'V').Split('.');
+        for (int i = 0; i < 3 && i < parts.Length; i++)
+        {
+            int n;
+            int.TryParse(new string(parts[i].TakeWhile(char.IsDigit).ToArray()), out n);
+            r[i] = n;
+        }
+        return r;
+    }
+
+    public static bool Newer(string tag, string than)
+    {
+        int[] a = Parse(tag), b = Parse(than);
+        for (int i = 0; i < 3; i++)
+            if (a[i] != b[i]) return a[i] > b[i];
+        return false;
+    }
+
+    /// The latest release (its universal zip and SHA256SUMS.txt), or null with the error.
+    public static Release Latest(out string error)
+    {
+        error = null;
+        try
+        {
+            using (var c = Client())
+            {
+                var d = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(c.DownloadString(Source()));
+                var r = new Release { Tag = d.ContainsKey("tag_name") ? d["tag_name"] as string ?? "" : "", Page = d.ContainsKey("html_url") ? d["html_url"] as string ?? "" : "" };
+                var assets = d.ContainsKey("assets") ? d["assets"] as IEnumerable : null;
+                if (assets != null)
+                    foreach (var o in assets)
+                    {
+                        var a = o as Dictionary<string, object>;
+                        if (a == null || !a.ContainsKey("name") || !a.ContainsKey("browser_download_url")) continue;
+                        string n = a["name"] as string ?? "", u = a["browser_download_url"] as string;
+                        if (n.StartsWith("vicesouls-universal-", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        {
+                            r.Zip = u;
+                            r.ZipName = n;
+                            r.Size = a.ContainsKey("size") ? Convert.ToInt64(a["size"]) : 0;
+                        }
+                        else if (n == "SHA256SUMS.txt") r.Sums = u;
+                    }
+                if (r.Tag == "") { error = "no release found"; return null; }
+                return r;
+            }
+        }
+        catch (Exception e)
+        {
+            error = e.Message;
+            return null;
+        }
+    }
+
+    /// Downloads the release's zip, checks it, and copies it over this folder: vicesouls.ini kept, files that are not in
+    /// the zip left alone, the running launcher renamed to vicesouls.exe.old first. `progress` gets 0..100 and a text.
+    /// Returns an error or null.
+    public static string Apply(Release r, Action<int, string> progress)
+    {
+        if (r.Zip == null || r.Sums == null) return "this release has no universal zip with its SHA256SUMS.txt (download it from " + r.Page + ")";
+        if (Path.GetFileName(r.ZipName) != r.ZipName) return "bad file name: " + r.ZipName;
+        string temp = Path.Combine(Path.GetTempPath(), "vicesouls-update");
+        try
+        {
+            if (Directory.Exists(temp)) Directory.Delete(temp, true);
+            Directory.CreateDirectory(temp);
+            string zip = Path.Combine(temp, r.ZipName);
+            string sums;
+            using (var c = Client())
+            {
+                sums = c.DownloadString(r.Sums);
+                var done = new ManualResetEvent(false);
+                Exception failed = null;
+                c.DownloadProgressChanged += (o, e) => { if (progress != null) progress(e.ProgressPercentage, "Downloading " + r.Tag + "... " + e.BytesReceived / 1048576 + " / " + Math.Max(r.Size, e.TotalBytesToReceive) / 1048576 + " MB"); };
+                c.DownloadFileCompleted += (o, e) => { failed = e.Error; done.Set(); };
+                c.DownloadFileAsync(new Uri(r.Zip), zip);
+                done.WaitOne();
+                if (failed != null) return "download failed: " + failed.Message;
+            }
+            if (progress != null) progress(100, "Checking " + r.ZipName + "...");
+            string want = null;
+            foreach (var line in sums.Split('\n'))
+            {
+                var parts = line.Trim().Split(new[] { ' ', '*' }, StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length == 2 && parts[1] == r.ZipName) want = parts[0];
+            }
+            if (want == null) return r.ZipName + " is not in the release's SHA256SUMS.txt";
+            if (!string.Equals(Files.Sha256(zip), want, StringComparison.OrdinalIgnoreCase)) return r.ZipName + " does not match its SHA256 (damaged download): nothing was changed";
+            if (progress != null) progress(100, "Installing " + r.Tag + "...");
+            string here = Settings.Here;
+            string self = Path.GetFullPath(Application.ExecutablePath);
+            using (var archive = ZipFile.OpenRead(zip))
+            {
+                // The zip's files under its top folder (vicesouls-universal-vX.Y.Z\), checked to stay in this folder.
+                var entries = archive.Entries.Where(e => e.Name != "").ToList();
+                string top = entries.Count > 0 && entries.All(e => e.FullName.Contains("/") && e.FullName.Split('/')[0] == entries[0].FullName.Split('/')[0])
+                    ? entries[0].FullName.Split('/')[0] + "/" : "";
+                foreach (var e in entries)
+                {
+                    string rel = e.FullName.Substring(top.Length).Replace('/', '\\');
+                    if (rel == "" || rel.Equals("vicesouls.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                    string dst = Path.GetFullPath(Path.Combine(here, rel));
+                    if (!dst.StartsWith(here + "\\", StringComparison.OrdinalIgnoreCase)) return "a file of the zip points outside this folder: " + e.FullName;
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    if (string.Equals(dst, self, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string old = self + ".old";
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(self, old);
+                    }
+                    e.ExtractToFile(dst, true);
+                }
+            }
+            try { Directory.Delete(temp, true); } catch { }
+            return null;
+        }
+        catch (Exception e)
+        {
+            return e.Message;
+        }
+    }
+
+    /// The old launcher left by an update deleted (it may still be closing: tried, never waited for).
+    public static void Cleanup()
+    {
+        try
+        {
+            string old = Path.GetFullPath(Application.ExecutablePath) + ".old";
+            if (File.Exists(old)) File.Delete(old);
+        }
+        catch { }
+    }
+}
+
 class MainWindow : Form
 {
     public static readonly Color Bg = Color.FromArgb(14, 14, 20), Card = Color.FromArgb(26, 26, 38), Fg = Color.FromArgb(238, 238, 248),
@@ -1034,7 +1247,7 @@ class MainWindow : Form
     readonly Label step = new Label(), info = new Label();
     readonly List<Panel> lookFrames = new List<Panel>();
     readonly List<string> lookKeys = new List<string>();
-    bool busy;
+    bool busy, updateShown;
 
     public Settings Current { get { return s; } }
 
@@ -1151,6 +1364,69 @@ class MainWindow : Form
             Refresh_();
         };
         Refresh_();
+        if (s.UpdateCheck)
+            Shown += delegate
+            {
+                new Thread(() =>
+                {
+                    string error;
+                    var r = Updater.Latest(out error);
+                    if (r != null && Updater.Newer(r.Tag, Updater.Version))
+                        try { BeginInvoke((Action)(() => ShowUpdate(r))); } catch { }
+                }) { IsBackground = true }.Start();
+            };
+    }
+
+    /// The banner of a newer release across the top (the window grown to make room): its version, UPDATE (installs it
+    /// here and restarts), and the release page on the text.
+    public void ShowUpdate(Updater.Release r)
+    {
+        if (updateShown) return;
+        updateShown = true;
+        const int high = 52;
+        foreach (Control c in Controls) c.Top += high;
+        ClientSize = new Size(ClientSize.Width, ClientSize.Height + high);
+        var band = new Panel { BackColor = Color.FromArgb(34, 52, 96) };
+        band.SetBounds(0, 0, ClientSize.Width, high);
+        var head = new Label { Text = "A new update is available: vicesouls " + r.Tag, ForeColor = Fg, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Cursor = Cursors.Hand };
+        head.SetBounds(24, 7, 640, 20);
+        var line = new Label { Text = "You have v" + Updater.Version + ". One click installs it here; your settings are kept. (Click here for what is new.)", ForeColor = Dim, Font = new Font("Segoe UI", 8.5f), Cursor = Cursors.Hand };
+        line.SetBounds(24, 28, 640, 18);
+        EventHandler page = delegate { if (r.Page != "") try { Process.Start(r.Page); } catch { } };
+        head.Click += page;
+        line.Click += page;
+        var go = new Button { Text = "UPDATE", FlatStyle = FlatStyle.Flat, BackColor = Accent, ForeColor = Bg, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Cursor = Cursors.Hand };
+        go.FlatAppearance.BorderSize = 0;
+        go.SetBounds(ClientSize.Width - 24 - 110, 9, 110, 34);
+        go.Click += delegate
+        {
+            if (busy) return;
+            if (MessageBox.Show(this, "Download vicesouls " + r.Tag + (r.Size > 0 ? " (" + r.Size / 1048576 + " MB)" : "") + " from GitHub and install it in\r\n" + Settings.Here
+                + "?\r\nYour settings are kept; your emulator, game and saves are not touched.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            busy = true;
+            go.Enabled = false;
+            new Thread(() =>
+            {
+                string error = Updater.Apply(r, (k, text) => { try { BeginInvoke((Action)(() => { line.Text = text; })); } catch { } });
+                BeginInvoke((Action)(() =>
+                {
+                    busy = false;
+                    if (error != null)
+                    {
+                        go.Enabled = true;
+                        line.Text = "Update failed.";
+                        MessageBox.Show(this, "The update failed: " + error + "\r\n\r\nYou can download it from " + r.Page, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    MessageBox.Show(this, "vicesouls " + r.Tag + " is installed. It starts again now (PLAY copies the new plugin).", Text);
+                    try { Process.Start(Application.ExecutablePath); } catch { }
+                    Close();
+                }));
+            }) { IsBackground = true }.Start();
+        };
+        band.Controls.AddRange(new Control[] { head, line, go });
+        Controls.Add(band);
+        band.BringToFront();
     }
 
     /// The chosen look framed in the accent colour, its name in it; the others plain.
