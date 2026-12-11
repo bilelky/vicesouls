@@ -1,10 +1,10 @@
 # vicesouls — play as anime characters (GOJO SATORU first)
 
 **vicesouls** turns the player into **GOJO SATORU** in the Xbox Series build (1.0.2.1) of the game running on PC through
-**Vodka**: his model in the scene, his techniques with their sounds and voice lines, and a small menu to drive them.
+**Vodka** or **larp**: his model in the scene, his techniques with their sounds and voice lines, and a small menu to drive them.
 
-It is **universal**: the mod is a plugin loaded by [VISE](https://github.com/letilav0/VISE) beside **your own Vodka**, as
-released. No patched emulator, nothing of yours replaced. Single player and offline only: no multiplayer, no online
+It is **universal**: the mod is a plugin loaded by [VISE](https://github.com/letilav0/VISE) beside **your own Vodka** (or
+larp, which Vodka derives from), as released. No patched emulator, nothing of yours replaced. Single player and offline only: no multiplayer, no online
 service, no protection bypass. Saves are never modified, and everything is temporary (RESET ALL turns it all off).
 
 ## What you need
@@ -12,7 +12,7 @@ service, no protection bypass. Saves are never modified, and everything is tempo
 | | |
 |---|---|
 | The game | the Xbox Series build **1.0.2.1** (the mod looks for it at start; with another version it stays off) |
-| The emulator | **Vodka** with its components (D3D12, DLSS…), already running the game. Tested on Vodka v0.4.15 |
+| The emulator | **Vodka**, or **larp** (Vodka is larp renamed and extended: same `LARP_*` settings, same saves, the launcher takes `larp.exe` too), with its components (D3D12, DLSS…), already running the game. Tested on Vodka v0.4.15; larp not tested yet |
 | To see GOJO's model | an **NVIDIA** card with **DLSS** on in Vodka: GOJO is drawn where the game calls DLSS. Without it (AMD card, FSR, no upscaler) the menu and every technique work, without the model |
 | Controls | keyboard, or an Xbox (XInput) controller for the menu. A DualSense read through SDL plays the game but does not drive the menu yet |
 
@@ -37,15 +37,16 @@ To undo everything: **Uninstall** in the launcher, then delete the folder you ex
 
 ### What INSTALL changes on your PC
 
-Only one new folder, **`vicesouls-universal\`**, beside your `vodka.exe`:
+Only one new folder, **`vicesouls-universal\`**, beside your `vodka.exe` (or `larp.exe`):
 
-- a copy of your `vodka.exe` and of its `D3D12\` runtime (the copy finds it beside itself);
+- a copy of your emulator's exe and of its `D3D12\` runtime (the copy finds it beside itself);
 - VISE's loader and core (`xinput1_4.dll`, `vise_core.dll`, `vise.ini`, `profiles\`);
-- the plugin, `plugins\vicesouls.asi`.
+- the plugin, `plugins\vicesouls.asi`, and its settings `plugins\vicesouls.env` (GOJO's look and the package's files,
+  written again at each PLAY).
 
-Your Vodka folder and exe are not changed otherwise: starting `vodka.exe` as usual loads nothing of the mod. PLAY starts
-the copy with your Vodka settings (saves, shader cache, launch options, key bindings). When you update Vodka, the button
-shows INSTALL again and copies the new exe. A Vodka already patched with an older vicesouls build is refused (the mod
+Your emulator's folder and exe are not changed otherwise: starting it as usual loads nothing of the mod. PLAY starts
+the copy with your Vodka settings (saves, shader cache, launch options, key bindings). When you update the emulator, the
+button shows INSTALL again and copies the new exe. A Vodka already patched with an older vicesouls build is refused (the mod
 would run twice). Uninstall deletes the folder.
 
 ## In game

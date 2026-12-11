@@ -631,6 +631,11 @@ static class Launch
             string src = Files.UniversalSource;
             foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
                 CopyIfDifferent(f, Path.Combine(dir, f.Substring(src.Length + 1)));
+            // The mod's settings also beside the plugin (it reads them at start; a variable it is given wins): they reach
+            // it even from an emulator of the larp family that would not keep LARP_ variables it does not know.
+            var lines = new List<string> { "# Written by the vicesouls launcher at each INSTALL and PLAY (the look chosen, the package's files)." };
+            foreach (var kv in ModVariables(s, "LARP_", new List<string>()).OrderBy(k => k.Key)) lines.Add(kv.Key + "=" + kv.Value);
+            File.WriteAllLines(Path.Combine(dir, "plugins", "vicesouls.env"), lines, new UTF8Encoding(false));
             return null;
         }
         catch (Exception e)
@@ -961,8 +966,8 @@ static class Detect
         int n = 0;
         if (File.Exists(Path.Combine(d, "D3D12", "D3D12Core.dll"))) n += 4;
         if (b == Build.Vodka && Directory.Exists(Path.Combine(d, "shader-replace"))) n += 4;
-        if (File.Exists(Path.Combine(d, "vodka-launcher.exe")) || File.Exists(Path.Combine(d, "darner-launcher.exe"))) n += 1;
-        if (b == Build.Vodka && File.Exists(Path.Combine(d, "vodka.exe"))) n += 2;
+        if (File.Exists(Path.Combine(d, "vodka-launcher.exe")) || File.Exists(Path.Combine(d, "larp-launcher.exe")) || File.Exists(Path.Combine(d, "darner-launcher.exe"))) n += 1;
+        if (b == Build.Vodka && (File.Exists(Path.Combine(d, "vodka.exe")) || File.Exists(Path.Combine(d, "larp.exe")))) n += 2;
         return n;
     }
 
@@ -1039,7 +1044,7 @@ class MainWindow : Form
 
         var title = new Label { Text = "vicesouls", Font = new Font("Segoe UI", 20f, FontStyle.Bold), ForeColor = Accent };
         title.SetBounds(24, 14, 400, 40);
-        var sub = new Label { Text = "for " + (build == Build.Darner ? "Darner v2026.12.04.01" : Files.UseUniversal(s) ? "your own Vodka (universal, VISE plugin)" : "Vodka v0.4.15 (and larp)") + "  ·  offline, single player",
+        var sub = new Label { Text = "for " + (build == Build.Darner ? "Darner v2026.12.04.01" : Files.UseUniversal(s) ? "your own Vodka or larp (universal, VISE plugin)" : "Vodka v0.4.15 (and larp)") + "  ·  offline, single player",
             ForeColor = Dim, Font = new Font("Segoe UI", 9.5f) };
         sub.SetBounds(27, 54, 500, 20);
         Controls.AddRange(new Control[] { title, sub });
@@ -1209,7 +1214,7 @@ class MainWindow : Form
 
     void Finish(Found f)
     {
-        string emuName = build == Build.Darner ? "Darner (darner.exe)" : "Vodka (vodka.exe)";
+        string emuName = build == Build.Darner ? "Darner (darner.exe)" : Files.UseUniversal(s) ? "Vodka or larp (vodka.exe or larp.exe)" : "Vodka (vodka.exe)";
         // Only what was not found is asked.
         if (f.EmulatorDir == null)
         {
@@ -1218,7 +1223,7 @@ class MainWindow : Form
                 while (d.ShowDialog(this) == DialogResult.OK)
                 {
                     if (Files.EmulatorExe(build, d.SelectedPath) != null) { f.EmulatorDir = d.SelectedPath; break; }
-                    MessageBox.Show(this, "No " + (build == Build.Darner ? "darner.exe" : "vodka.exe") + " in that folder.", Text);
+                    MessageBox.Show(this, "No " + (build == Build.Darner ? "darner.exe" : "vodka.exe or larp.exe") + " in that folder.", Text);
                 }
             if (f.EmulatorDir == null) { Stop("Install stopped: " + emuName + " was not found."); return; }
         }
