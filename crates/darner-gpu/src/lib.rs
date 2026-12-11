@@ -39,6 +39,17 @@ mod chain;
 pub mod screenshot;
 #[cfg(windows)]
 mod compose;
+// LOCAL (mod menu): our own models (cubes), the player's skinned model over the picture, and drawn in the
+// title's scene before DLSS.
+#[cfg(windows)]
+mod models;
+#[cfg(windows)]
+mod skinned;
+#[cfg(windows)]
+mod inscene;
+// LOCAL: the TAKE-DOWN videos made off the game (an ignored test).
+#[cfg(all(test, windows))]
+mod preview;
 pub mod console;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;

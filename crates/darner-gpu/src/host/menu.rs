@@ -1586,6 +1586,15 @@ fn fps_line() -> Option<(u32, u32)> {
     Some((tenths, crate::streamline::shown_per_frame()))
 }
 
+/// LOCAL: the frame-rate line for the mod menu's diagnostics page (rendered, and shown with frame generation).
+pub(super) fn fps_text() -> Option<String> {
+    let fps = f64::from(super::METER_FPS_TENTHS.load(Ordering::Relaxed)) / 10.0;
+    (fps > 0.0).then(|| match crate::streamline::shown_per_frame() {
+        1 => format!("FPS {fps:.1}"),
+        per => format!("FPS {fps:.1}  AFFICHES {:.1}", fps * f64::from(per)),
+    })
+}
+
 fn format_fps_line(tenths: u32, per: u32) -> String {
     let fps = f64::from(tenths) / 10.0;
     let label = tr("hud.fps");
@@ -1815,9 +1824,11 @@ fn watch_keys() {
         let _ = std::thread::Builder::new()
             .name("settings menu keys".into())
             .spawn(|| {
-                const WATCHED: [u16; 11] = [
+                // LOCAL: F4 and Backspace for the mod menu (darner-modmenu), and GOJO SATORU's keys F2, W, X, C and V
+                // (the mod menu takes them only while SKIN GOJO is on), sent with Shift and Ctrl when they are held.
+                const WATCHED: [u16; 18] = [
                     VK_F1, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE, VK_LBUTTON,
-                    VK_RBUTTON, VK_Q, VK_E,
+                    VK_RBUTTON, VK_Q, VK_E, 0x73, 0x08, 0x57, 0x58, 0x43, 0x71, 0x56,
                 ];
 
                 let now = Instant::now();
@@ -1856,7 +1867,13 @@ fn watch_keys() {
                                 });
                             }
                         } else if pressed {
-                            MENU_KEYS.lock().unwrap_or_else(|e| e.into_inner()).push(MenuKey::Keyboard(vk));
+                            let mut sent = vk;
+                            if matches!(vk, 0x71 | 0x57 | 0x58 | 0x43 | 0x56) {
+                                // SAFETY: plain queries (VK_SHIFT, VK_CONTROL).
+                                let (shift, ctrl) = unsafe { (GetAsyncKeyState(0x10) < 0, GetAsyncKeyState(0x11) < 0) };
+                                sent |= if shift { darner_modmenu::KEY_SHIFT } else { 0 } | if ctrl { darner_modmenu::KEY_CTRL } else { 0 };
+                            }
+                            MENU_KEYS.lock().unwrap_or_else(|e| e.into_inner()).push(MenuKey::Keyboard(sent));
                         }
                     }
                 }
@@ -4117,6 +4134,14 @@ impl Menu {
                 MenuKey::Pad(_) => continue,
             };
             let open = Self::open();
+            // LOCAL: the mod menu takes F4, and the navigation keys while it is open; F1 waits while it is. Its own
+            // keys (F4, Backspace, GOJO's with Shift and Ctrl) never reach the settings menu.
+            if !open && (darner_modmenu::key_event(vk) || (vk == VK_F1 && darner_modmenu::is_open())) {
+                continue;
+            }
+            if vk == 0x73 || vk == 0x08 || vk > 0xFF {
+                continue;
+            }
             // Esc in the key bindings: a wait for a key ends, else back to the settings.
             if open && vk == VK_ESCAPE && let Some(b) = self.binds.as_mut() {
                 if b.waiting.take().is_none() {

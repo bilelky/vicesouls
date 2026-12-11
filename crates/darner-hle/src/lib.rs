@@ -32,6 +32,9 @@ macro_rules! assert_layout {
 
 mod host;
 mod image_watch;
+/// LOCAL (mod menu): the game adapter of the PLAYER page (`DARNER_MOD_MENU=1`).
+#[cfg(windows)]
+mod modgame;
 #[cfg(windows)]
 pub use darner_gpu::frame::decline_coupled_interval;
 #[cfg(all(windows, feature = "diagnostics"))]

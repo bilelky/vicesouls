@@ -456,8 +456,9 @@ impl Mouse {
 pub(super) fn sample() -> Option<PadState> {
     let b = config()?;
     let mut m = mouse();
-    // F1 open or window being dragged/resized: leave the cursor free.
-    if darner_gpu::SETTINGS_MENU_OPEN.load(Relaxed) || crate::modules::lifecycle::mouse_dragging() {
+    // F1 open or window being dragged/resized: leave the cursor free. LOCAL: the mod menu open too (its keys
+    // and pads move in it, the title sees nothing).
+    if darner_gpu::SETTINGS_MENU_OPEN.load(Relaxed) || darner_modmenu::is_open() || crate::modules::lifecycle::mouse_dragging() {
         *m = Mouse::default();
         *wheel() = Wheel::default();
         return Some(PadState::default());
@@ -514,6 +515,11 @@ pub(super) fn sample() -> Option<PadState> {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VSC_TO_VK, MapVirtualKeyExW};
                 MapVirtualKeyExW(scan, MAPVK_VSC_TO_VK, layout)
             });
+            // LOCAL: with SKIN GOJO on, its keys (V, W, X, C, F2) and Shift and Ctrl are the mod menu's, not the
+            // title's (`View = V`, `A = Shift`, `LS = Ctrl`), as for the stand-in pad (`keys_for_title`).
+            if darner_modmenu::withheld_from_title(vk) {
+                return false;
+            }
             let down = (unsafe { GetAsyncKeyState(vk.into()) }) < 0;
             if is_mouse_button(vk) { down || latched(vk) } else { down }
         }

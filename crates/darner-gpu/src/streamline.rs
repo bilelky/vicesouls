@@ -1904,6 +1904,11 @@ pub fn upscale(up: &Upscale) -> Taken {
         return Taken::No(why);
     }
     let id = NEXT_ID.fetch_add(1, Relaxed) + 1;
+    // LOCAL (mod menu): our model's scene chosen here, on the title's thread as it records the upscaling.
+    #[cfg(windows)]
+    if dlss {
+        crate::inscene::choose(id, up);
+    }
     let snapshot = native_fg && dlss && fg_snapshots_enabled();
     let up = *up;
     let asked = crate::list::external(
@@ -2530,6 +2535,10 @@ fn evaluate(host: &crate::host::HostList, up: &Upscale, id: u64) -> bool {
     // order: these are the dispatch's own inputs, read where the console
     // reads them, `crate::alias_rt::Site::Dlss`; not at the frame's end.)
     let prepared = crate::alias_rt::layer(crate::alias_rt::Site::Dlss, || {
+        // LOCAL (DARNER_MOD_MODELS with DARNER_MOD_MODEL, off by default): the player's model drawn into the title's
+        // colour, depth and motion vectors first (crate::inscene), at the dispatch's own site; the inputs are then
+        // moved to DLSS's states below.
+        crate::inscene::draw(host, up, id);
         for i in [COLOUR, DEPTH, MOTION, EXPOSURE, REACTIVE, OUTPUT] {
             if !used(i) {
                 continue;

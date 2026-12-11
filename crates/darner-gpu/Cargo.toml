@@ -18,6 +18,8 @@ tempfile.workspace = true
 darner-core.workspace = true
 darner-formats.workspace = true
 darner-simd.workspace = true
+# LOCAL: the mod menu drawn by the host (host::modmenu, models, skinned, inscene).
+darner-modmenu.workspace = true
 darner-pipeline.workspace = true
 darner-shader = { workspace = true, features = ["host"] }
 

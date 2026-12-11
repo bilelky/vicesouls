@@ -750,6 +750,52 @@ fn merged(a: PadState, b: PadState) -> PadState {
     }
 }
 
+/// LOCAL: the pads as the title should see them while the mod menu may use them, and whether it is open.
+fn menu_pads(pads: [Option<PadState>; PADS]) -> ([Option<PadState>; PADS], bool) {
+    if !darner_modmenu::enabled() {
+        return (pads, false);
+    }
+    let buttons = pads.iter().flatten().fold(0, |all, p| all | p.buttons);
+    let bits = darner_modmenu::PadBits {
+        up: UP,
+        down: DOWN,
+        left: LEFT,
+        right: RIGHT,
+        a: A,
+        b: B,
+        lb: LEFT_SHOULDER,
+        rb: RIGHT_SHOULDER,
+        l3: LEFT_STICK,
+        r3: RIGHT_STICK,
+    };
+    let shown = match darner_modmenu::pad(buttons, &bits) {
+        darner_modmenu::PadUse::Title => (pads, false),
+        darner_modmenu::PadUse::Idle => (pads.map(|p| p.map(|_| PadState::default())), true),
+        darner_modmenu::PadUse::Strip(mask) => (pads.map(|p| p.map(|p| PadState { buttons: p.buttons & !mask, ..p })), false),
+        darner_modmenu::PadUse::Adjust { strip, add } => {
+            // The late clicks on the first pad there is.
+            let first = pads.iter().position(Option::is_some);
+            let mut shown = pads.map(|p| p.map(|p| PadState { buttons: p.buttons & !strip, ..p }));
+            if let Some(p) = first.and_then(|i| shown[i].as_mut()) {
+                p.buttons |= add;
+            }
+            (shown, false)
+        }
+    };
+    // GOJO's fighting style: the melee button as the title is shown it: X (bit 4: 10 of the 10 blows of gojo-joueur7
+    // that logged buttons had X pressed since the last; B before).
+    darner_modmenu::features::attack_button_in(shown.0.iter().flatten().any(|p| p.buttons & X != 0));
+    darner_modmenu::features::buttons_in(shown.0.iter().flatten().fold(0, |all, p| all | p.buttons));
+    // NO-CLIP: the left stick and the triggers move the character ourselves (all pads together, the furthest).
+    let further = |f: fn(&PadState) -> f32| pads.iter().flatten().map(f).fold(0.0f32, |a, x| if x.abs() > a.abs() { x } else { a });
+    let up = further(|p| p.right_trigger) - further(|p| p.left_trigger);
+    if darner_modmenu::features::noclip_sticks_in(further(|p| p.left_x), further(|p| p.left_y), up) {
+        let still = |p: PadState| PadState { left_x: 0.0, left_y: 0.0, left_trigger: 0.0, right_trigger: 0.0, ..p };
+        return (shown.0.map(|p| p.map(still)), shown.1);
+    }
+    shown
+}
+
 /// Whether the title sees one pad that is always there, fed by the keyboard
 /// and by every host pad (on by default; `DARNER_ONE_PAD=0` shows each host
 /// pad as a device of its own, and the stand-in only while there is none).
@@ -1107,6 +1153,9 @@ impl Hub {
             .state()
             .poll(&self.devices, routing, pads, keys, mouse, overlay);
         self.deliver(events);
+        // LOCAL (mod menu): the player functions switched on from the menu (nothing while none is).
+        #[cfg(windows)]
+        crate::modgame::tick();
     }
 
     /// Runs callbacks, never under our lock: they call back into us. One
@@ -1164,14 +1213,19 @@ impl State {
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        // LOCAL: the mod menu (DARNER_MOD_MENU=1) reads the pads (L3 + R3 opens it, the cross, A and B move in
+        // it); while it is open the title sees idle pads, an idle stand-in pad (no keys, no mouse look) and no
+        // vehicle overlay.
+        let (pads, mod_menu_open) = menu_pads(pads);
+        let overlay = if mod_menu_open { PadOverlay { pad: PadState::default(), lt_override: None, rt_override: None, ..overlay } } else { overlay };
         // Captured mouse motion can drive the stand-in gamepad while GameInput exposes only
         // controller devices. A missing capture, an open menu or a scripted
         // remote pad resets the look.
-        let look = self.look.pad(mouse.filter(|_| !routing.menu_open && !routing.scripted), &LOOK);
+        let look = self.look.pad(mouse.filter(|_| !routing.menu_open && !mod_menu_open && !routing.scripted), &LOOK);
         let visible_mouse = mouse.filter(|_| !routing.pads_only);
         self.update(devices, MOUSE, visible_mouse.map(Value::Mouse), now, &mut events);
         // One source only: the keys' stand-in pad and that source merged.
-        let base_fallback = fallback_for_seat(&keys, overlay.seat);
+        let base_fallback = if mod_menu_open { PadState::default() } else { fallback_for_seat(&keys, overlay.seat) };
         if routing.one_pad {
             let pad = pads
                 .into_iter()
@@ -4251,6 +4305,10 @@ mod host {
                     .collect();
                 down.extend(held);
             }
+            // LOCAL: none for the title while the mod menu is open, and after it closes not the keys still held
+            // from it until they are let go; GOJO's keys (and Shift and Ctrl held with them) while SKIN GOJO is on
+            // (darner-modmenu).
+            let down = darner_modmenu::keys_for_title(down);
             down.into_iter()
                 .enumerate()
                 .map(|(i, vk)| KeyState {

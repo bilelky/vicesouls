@@ -1559,6 +1559,10 @@ fn f2_pressed() -> bool {
     if DOWN.swap(down, Ordering::Relaxed) || !down {
         return false;
     }
+    // LOCAL: F2 is GOJO's Infinity while SKIN GOJO is on (darner-modmenu): the advisor stays as it is.
+    if darner_modmenu::takes_f2() {
+        return false;
+    }
     let mut process = 0;
     // SAFETY: plain queries; room for the answer.
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };

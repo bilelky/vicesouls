@@ -228,6 +228,7 @@ dependencies = [
  "blake3",
  "darner-core",
  "darner-formats",
+ "darner-modmenu",
  "darner-pipeline",
  "darner-shader",
  "darner-simd",
@@ -247,6 +248,7 @@ dependencies = [
  "darner-formats",
  "darner-gpu",
  "darner-loader",
+ "darner-modmenu",
  "darner-pe",
  "darner-simd",
  "opus-pure",
@@ -271,6 +273,14 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows-sys",
+]
+
+[[package]]
+name = "darner-modmenu"
+version = "0.1.0"
+dependencies = [
+ "toml",
+ "tracing",
 ]
 
 [[package]]

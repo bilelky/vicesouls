@@ -8872,6 +8872,9 @@ pub(crate) mod gaps;
 mod hdr;
 pub use hdr::hdr_display_info;
 pub(crate) use hdr::{hdr_active, paper_white, set_plane_color_space};
+// LOCAL (29/11/2026): the player's mod menu (darner-modmenu), drawn after the settings menu.
+#[cfg(windows)]
+mod modmenu;
 mod menu;
 pub use menu::{settings_pad_capture, settings_pad_key};
 pub(crate) use menu::{followed as followed_link, merged_settings, presets as menu_presets, rows as menu_rows, settings_file, write_whole};
@@ -18894,6 +18897,15 @@ struct Presenter {
     advisor: panel::Advisor,
     /// The F1 settings menu.
     menu: menu::Menu,
+    /// LOCAL: our own models (`DARNER_MOD_MODELS=1`), made at the first present with a scene; whether making them
+    /// failed (not tried again).
+    models: Option<crate::models::Models>,
+    models_failed: bool,
+    /// LOCAL: the player's model drawn over the guards (`DARNER_MOD_MODEL=<file.vmdl>`), made once; failed: not again.
+    skinned: Option<crate::skinned::Skinned>,
+    skinned_failed: bool,
+    /// LOCAL: the player's mod menu (`DARNER_MOD_MENU=1`).
+    modmenu: modmenu::ModMenu,
     /// The swap chain lets a frame be shown at once ([`tearing`]): its flags, kept for
     /// ResizeBuffers, which may not change them.
     tearing: bool,
@@ -20328,6 +20340,61 @@ impl Host {
                     if let Some(ui) = &centered_ui {
                         copy.keep(ui);
                     }
+                    // LOCAL: our own models over the composed picture (DARNER_MOD_MODELS, off by default); with DLSS the
+                    // player's model is drawn in the title's scene before it instead (crate::inscene).
+                    if darner_modmenu::scene::enabled() && !p.models_failed {
+                        if let Some((scene, since)) = darner_modmenu::scene::current() {
+                            // How many script passes come between two presents (0, 1, 2, 3+), reported each 600
+                            // presents: what DARNER_MOD_MODELS_DELAY should be.
+                            static SINCE: [std::sync::atomic::AtomicU32; 4] = [const { std::sync::atomic::AtomicU32::new(0) }; 4];
+                            SINCE[(since as usize).min(3)].fetch_add(1, Ordering::Relaxed);
+                            if SINCE.iter().map(|c| c.load(Ordering::Relaxed)).sum::<u32>() >= 600 {
+                                let n: Vec<u32> = SINCE.iter().map(|c| c.swap(0, Ordering::Relaxed)).collect();
+                                tracing::info!(none = n[0], one = n[1], two = n[2], more = n[3], delay = darner_modmenu::scene::delay(), "mod menu: script passes between two presents");
+                            }
+                            if p.models.as_ref().is_some_and(|m| m.format() != format) {
+                                p.models = None;
+                            }
+                            if p.models.is_none() {
+                                match crate::models::Models::new(self, format) {
+                                    Ok(m) => p.models = Some(m),
+                                    Err(err) => {
+                                        p.models_failed = true;
+                                        tracing::warn!(%err, "mod menu: our models' pipeline not made; models off");
+                                    }
+                                }
+                            }
+                            // The player's model over the guards' skeletons when there is one, else the cubes; neither
+                            // when the model was drawn in the title's scene lately (crate::inscene, before DLSS).
+                            let in_scene = crate::inscene::drew_lately();
+                            let wants_model = std::env::var_os("DARNER_MOD_MODEL").is_some() && !scene.skeletons.is_empty() && !in_scene;
+                            if wants_model && p.skinned.is_none() && !p.skinned_failed {
+                                match crate::skinned::Skinned::new(self, format) {
+                                    Ok(s) => {
+                                        tracing::info!(vertices = s.vertex_count(), "mod menu: the player's model is loaded");
+                                        p.skinned = Some(s);
+                                    }
+                                    Err(err) => {
+                                        p.skinned_failed = true;
+                                        tracing::warn!(%err, "mod menu: the player's model not loaded; cubes instead");
+                                    }
+                                }
+                            }
+                            if let (true, Some(skinned)) = (wants_model, p.skinned.as_mut()) {
+                                let drawn = skinned.record(self, list, &back, (width, height), &scene);
+                                static FIRST_MODEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                if !FIRST_MODEL.swap(true, Ordering::Relaxed) {
+                                    tracing::info!(frame, drawn, "mod menu: the player's model drawn over the guards");
+                                }
+                            } else if let Some(models) = p.models.as_ref().filter(|_| !in_scene) {
+                                let drawn = models.record(self, list, &back, (width, height), &scene);
+                                static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                if !FIRST.swap(true, Ordering::Relaxed) {
+                                    tracing::info!(frame, drawn, width, height, format = format.0, "mod menu: our models drawn over the picture");
+                                }
+                            }
+                        }
+                    }
                     // Once for two planes, once for one plane placed.
                     static ONCE: [std::sync::atomic::AtomicBool; 2] = [const { std::sync::atomic::AtomicBool::new(false) }; 2];
                     if !ONCE[usize::from(over.is_none())].swap(true, Ordering::Relaxed) {
@@ -20481,6 +20548,8 @@ impl Host {
             }
             p.advisor.draw(self, copy, &back, (width, height), format, p.notice.showing());
             p.menu.draw(self, copy, &back, (width, height), format);
+            // LOCAL: the player's mod menu over everything (nothing while it is closed or DARNER_MOD_MENU is unset).
+            p.modmenu.draw(self, copy, &back, (width, height), format);
             #[cfg(not(feature = "diagnostics"))]
             let _ = frame;
             if composed {
@@ -20794,6 +20863,11 @@ impl Host {
                 low_commit: low_commit::Watch::default(),
                 advisor: panel::Advisor::new(),
                 menu: menu::Menu::new(),
+                models: None,
+                models_failed: false,
+                skinned: None,
+                skinned_failed: false,
+                modmenu: modmenu::ModMenu::new(),
                 tearing,
                 presents_tearing: tearing,
                 present_refused: false,
