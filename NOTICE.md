@@ -23,5 +23,9 @@ Facts only, no code, were taken from:
 Not included: no game file, no game code, no proprietary SDK binary (Agility SDK, DLSS, Streamline…): install them
 through the emulator's own downloader. The models and sounds in `characters/` belong to their respective
 authors; they are not covered by the GPL.
+RYOMEN SUKUNA's models, animations, effects, props and sounds (`characters/sukuna/`, release zip only) come from the
+GTA San Andreas Sukuna mod by Tommy GTA (TommyV5), after the original mod by SenXseN (SENMA), converted to this mod's
+formats; the Malevolent Shrine transition is made of frames from the Jujutsu Kaisen anime. They belong to their
+authors and rights holders and are not covered by the GPL.
 
 This project is independent of the game's developer and publisher, and of Vodka's, larp's and Darner's authors.

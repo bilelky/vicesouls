@@ -135,6 +135,14 @@ static class Program
                     Application.DoEvents();
                 }
                 Shot(w, Path.Combine(args[1], "main.png"));
+                // SUKUNA's side, when the package has him.
+                var other = w.Controls.Find("sukuna", true).OfType<Button>().FirstOrDefault(b => b.Visible);
+                if (other != null)
+                {
+                    other.PerformClick();
+                    Application.DoEvents();
+                    Shot(w, Path.Combine(args[1], "sukuna.png"));
+                }
                 using (var o = new OptionsDialog(w.Current))
                 {
                     o.Show();
@@ -1066,7 +1074,7 @@ static class Detect
 static class Updater
 {
     /// This launcher's version: the tag of the release it is part of (to be raised with every release).
-    public const string Version = "1.5.0";
+    public const string Version = "1.6.0";
     const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
 
     public class Release
@@ -1284,8 +1292,18 @@ class MainWindow : Form
         gojo.SetBounds(10, 36, 210, 48);
         gojo.Padding = new Padding(10, 0, 0, 0);
         list.Controls.Add(gojo);
+        // RYOMEN SUKUNA (v1.6.0): his files beside GOJO's (characters\sukuna), found by the plugin from GOJO's paths.
+        string sukunaDir = Path.Combine(Settings.Here, "characters", "sukuna");
+        bool hasSukuna = Directory.Exists(Path.Combine(sukunaDir, "models"));
+        var sukuna = new Button { Text = "RYOMEN SUKUNA", FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Dim,
+            Font = new Font("Segoe UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand, Visible = hasSukuna };
+        sukuna.Name = "sukuna";
+        sukuna.FlatAppearance.BorderSize = 0;
+        sukuna.SetBounds(10, 90, 210, 48);
+        sukuna.Padding = new Padding(10, 0, 0, 0);
+        list.Controls.Add(sukuna);
         var soon = new Label { Text = "More characters coming soon", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Italic) };
-        soon.SetBounds(14, 94, 200, 20);
+        soon.SetBounds(14, hasSukuna ? 148 : 94, 200, 20);
         list.Controls.Add(soon);
 
         // GOJO: his looks side by side, from the front; a click picks the one he starts with.
@@ -1322,8 +1340,44 @@ class MainWindow : Form
             x += 124;
         }
         ShowLook();
-        info.Text = "In game: F4, then GOJO SATORU > SKIN GOJO.    W Blue   X Red   C Hollow Purple\r\n" +
+        // SUKUNA's looks, shown only (SUKUNA LOOK in the menu picks one in game).
+        var sukunaFrames = new List<Control>();
+        int sx = 16;
+        foreach (var look in new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-megumi-white", "Megumi" }, new[] { "sukuna-kimono", "Kimono" } })
+        {
+            string png = Path.Combine(sukunaDir, "models", look[0] + ".png");
+            if (!File.Exists(png)) continue;
+            var frame = new Panel { BackColor = Card, Visible = false };
+            frame.SetBounds(sx, 68, 118, 226);
+            var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg };
+            pic.SetBounds(3, 3, 112, 196);
+            try { pic.Image = Image.FromFile(png); } catch { }
+            var text = new Label { Text = look[1], TextAlign = ContentAlignment.MiddleCenter, ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            text.SetBounds(3, 201, 112, 22);
+            frame.Controls.Add(pic);
+            frame.Controls.Add(text);
+            right.Controls.Add(frame);
+            sukunaFrames.Add(frame);
+            sx += 124;
+        }
+        const string gojoInfo = "In game: F4, then GOJO SATORU > SKIN GOJO.    W Blue   X Red   C Hollow Purple\r\n" +
             "V Teleport   F2 Infinity   (+ Shift and Ctrl for the stronger ones)   RESET ALL: all off.";
+        const string sukunaInfo = "In game: F4, then SUKUNA > SKIN SUKUNA.   W Dismantle   X Cleave   C Flame Arrow\r\n" +
+            "Shift+C Malevolent Shrine   V Teleport   (the SUKUNA page lists every key and pad button)";
+        // One character shown at a time (both are in the game: the menu turns each on).
+        Action<bool> showSukuna = on =>
+        {
+            gojo.BackColor = on ? Card : Accent; gojo.ForeColor = on ? Dim : Bg;
+            sukuna.BackColor = on ? Accent : Card; sukuna.ForeColor = on ? Bg : Dim;
+            name.Text = on ? "RYOMEN SUKUNA" : "GOJO SATORU";
+            pick.Text = on ? "His looks: SUKUNA LOOK in the menu picks one in game" : "Click a look to start with it (GOJO LOOK in the menu switches in game)";
+            foreach (var f in lookFrames) f.Visible = !on;
+            foreach (var f in sukunaFrames) f.Visible = on;
+            info.Text = on ? sukunaInfo : gojoInfo;
+        };
+        gojo.Click += delegate { showSukuna(false); };
+        sukuna.Click += delegate { showSukuna(true); };
+        info.Text = gojoInfo;
         info.ForeColor = Dim;
         info.Font = new Font("Segoe UI", 9f);
         info.SetBounds(16, 302, 494, 40);

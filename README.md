@@ -1,7 +1,7 @@
-# vicesouls: play as anime characters (GOJO SATORU first)
+# vicesouls: play as anime characters (GOJO SATORU, RYOMEN SUKUNA)
 
-**vicesouls** turns the player into **GOJO SATORU** in the Xbox Series build (1.0.2.1) of the game running on PC through
-**Vodka** or **larp**: his model in the scene, his techniques with their sounds and voice lines, and a small menu to drive them.
+**vicesouls** turns the player into **GOJO SATORU** or **RYOMEN SUKUNA** in the Xbox Series build (1.0.2.1) of the game running on PC through
+**Vodka** or **larp**: their models in the scene, their techniques with their sounds and voice lines, and a small menu to drive them.
 
 It is **universal**: the mod is a plugin loaded by [VISE](https://github.com/letilav0/VISE) beside **your own Vodka** (or
 larp, which Vodka derives from), as released. No patched emulator, nothing of yours replaced. Single player and offline only: no multiplayer, no online
@@ -18,7 +18,7 @@ service, no protection bypass. Saves are never modified, and everything is tempo
 
 ## Install and play
 
-1. Download **`vicesouls-universal-v1.5.0.zip`** from [Releases](../../releases) and extract it **anywhere** (for
+1. Download **`vicesouls-universal-v1.6.0.zip`** from [Releases](../../releases) and extract it **anywhere** (for
    example `D:\vicesouls`).
 2. Double-click **`vicesouls.exe`**, then click **INSTALL**. The launcher finds by itself, with a progress bar:
    - your Vodka folder (from its launcher's settings, else a look through your folders and drives, USB disks included);
@@ -91,6 +91,21 @@ technique with its key and its controller buttons.
 **GOJO LOOK** in the menu switches between his four looks; [docs/FEATURES.md](docs/FEATURES.md) lists every item. The
 GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 
+### RYOMEN SUKUNA (v1.6.0)
+
+**SUKUNA > SKIN SUKUNA** turns SUKUNA on (**SUKUNA LOOK**: uniform, shirt torn, Megumi black or white, kimono).
+
+| Key | Alone | Shift + | Ctrl + | Ctrl + Shift + |
+|---|---|---|---|---|
+| **W** | DISMANTLE | DASH CLEAVE | DISMANTLE, WIDE | MAHORAGA (buggy for now) |
+| **X** | CLEAVE | GROUND STOMP | GROUND SLAM | (none) |
+| **C** | FLAME ARROW | MALEVOLENT SHRINE | SHRINE, OPEN | WHEEL |
+| **V** | TELEPORT | LAUGH | BLACK FLASH | COMBO |
+
+On an Xbox controller: RB (or LB + RB) with the face buttons and the D-pad, as GOJO; the SUKUNA page of the menu lists
+every technique with its key and its buttons. A domain's key pressed again closes it. His effects take about 400 MB
+of RAM once his first technique is used.
+
 ## What is in the package
 
 - `vicesouls.exe`: the launcher ([launcher/vicesouls.cs](launcher/vicesouls.cs));
@@ -100,6 +115,8 @@ GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
   [docs/MODEL.md](docs/MODEL.md);
 - `characters\gojo\sounds\`: one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
   gestures with the sounds: [docs/SOUNDS.md](docs/SOUNDS.md);
+- `characters\sukuna\`: SUKUNA's looks (`models\`), animations (`anims\`, from the San Andreas Sukuna mod), effects
+  (`fx\sprites.vspr`), shrine and props (`props\`) and sounds; only in the release zip (too big for the repository);
 - `data\weapons.tsv`: the game's weapon list: the DOMAIN EXPANSION ends on a shotgun head burst, its shotgun taken
   from there.
 
