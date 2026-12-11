@@ -1308,6 +1308,10 @@ class MainWindow : Form
             ForeColor = Dim, Font = new Font("Segoe UI", 9.5f) };
         sub.SetBounds(27, 54, 500, 20);
         Controls.AddRange(new Control[] { title, sub });
+        // Bottom right: the author and this launcher's version (the player, 11/12: to see that an update took).
+        var credit = new Label { Text = "@kyoda   v" + Updater.Version, ForeColor = Dim, Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleRight };
+        credit.SetBounds(ClientSize.Width - 224, ClientSize.Height - 22, 210, 18);
+        Controls.Add(credit);
 
         // Characters.
         var list = new Panel { BackColor = Card };
