@@ -1,0 +1,186 @@
+//! Tests only: a D3D12 device on the card with the most memory, textures in enhanced-barrier layouts, a list to
+//! record into, and read-backs (every call waits for the card).
+
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+use windows::Win32::Graphics::Direct3D12::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1};
+use windows::core::Interface;
+
+pub struct Gpu {
+    pub device: ID3D12Device,
+    pub list: ID3D12GraphicsCommandList,
+    list7: ID3D12GraphicsCommandList7,
+    queue: ID3D12CommandQueue,
+    alloc: ID3D12CommandAllocator,
+    rtv: ID3D12DescriptorHeap,
+    dsv: ID3D12DescriptorHeap,
+}
+
+pub fn half(bits: u16) -> f32 {
+    let (sign, exp, man) = ((bits >> 15) as u32, ((bits >> 10) & 0x1F) as i32, (bits & 0x3FF) as f32);
+    let v = if exp == 0 { man / 1024.0 * 2f32.powi(-14) } else { (1.0 + man / 1024.0) * 2f32.powi(exp - 15) };
+    if sign == 1 { -v } else { v }
+}
+
+impl Gpu {
+    /// None when the card has no enhanced barriers.
+    pub fn new() -> Option<Gpu> {
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+            let mut best: Option<(u64, IDXGIAdapter1)> = None;
+            let mut i = 0;
+            while let Ok(a) = factory.EnumAdapters1(i) {
+                let mem = a.GetDesc1().ok()?.DedicatedVideoMemory as u64;
+                if best.as_ref().is_none_or(|(m, _)| mem > *m) {
+                    best = Some((mem, a));
+                }
+                i += 1;
+            }
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&best?.1, D3D_FEATURE_LEVEL_12_0, &mut device).ok()?;
+            let device = device?;
+            let mut o12 = D3D12_FEATURE_DATA_D3D12_OPTIONS12::default();
+            device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &mut o12 as *mut _ as *mut _, std::mem::size_of_val(&o12) as u32).ok()?;
+            if !o12.EnhancedBarriersSupported.as_bool() {
+                return None;
+            }
+            let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;
+            let alloc: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).ok()?;
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None).ok()?;
+            let list7 = list.cast().ok()?;
+            let rtv = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 1, ..Default::default() }).ok()?;
+            let dsv = device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV, NumDescriptors: 1, ..Default::default() }).ok()?;
+            Some(Gpu { device, list, list7, queue, alloc, rtv, dsv })
+        }
+    }
+
+    pub fn texture(&self, n: u32, format: DXGI_FORMAT, flags: D3D12_RESOURCE_FLAGS, layout: D3D12_BARRIER_LAYOUT) -> ID3D12Resource {
+        unsafe {
+            let d10: ID3D12Device10 = self.device.cast().unwrap();
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC1 {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(n),
+                Height: n,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: flags,
+                ..Default::default()
+            };
+            let mut r: Option<ID3D12Resource> = None;
+            d10.CreateCommittedResource3(&heap, D3D12_HEAP_FLAG_NONE, &desc, layout, None, None, None, &mut r).unwrap();
+            r.unwrap()
+        }
+    }
+
+    pub fn clear_colour(&self, r: &ID3D12Resource, format: DXGI_FORMAT, c: [f32; 4]) {
+        unsafe {
+            let h = self.rtv.GetCPUDescriptorHandleForHeapStart();
+            self.device.CreateRenderTargetView(r, Some(&D3D12_RENDER_TARGET_VIEW_DESC { Format: format, ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D, ..Default::default() }), h);
+            self.list.ClearRenderTargetView(h, &c, None);
+        }
+    }
+
+    /// Rectangles (left, top, right, bottom, depth) of a D32 depth texture cleared.
+    pub fn clear_depth(&self, r: &ID3D12Resource, rects: &[(i32, i32, i32, i32, f32)]) {
+        unsafe {
+            let h = self.dsv.GetCPUDescriptorHandleForHeapStart();
+            self.device.CreateDepthStencilView(r, Some(&D3D12_DEPTH_STENCIL_VIEW_DESC { Format: DXGI_FORMAT_D32_FLOAT, ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D, ..Default::default() }), h);
+            for &(left, top, right, bottom, d) in rects {
+                self.list.ClearDepthStencilView(h, D3D12_CLEAR_FLAG_DEPTH, d, 0, Some(&[RECT { left, top, right, bottom }]));
+            }
+        }
+    }
+
+    pub fn to_layout(&self, r: &ID3D12Resource, from: D3D12_BARRIER_LAYOUT, to: D3D12_BARRIER_LAYOUT) {
+        let b = [D3D12_TEXTURE_BARRIER {
+            SyncBefore: D3D12_BARRIER_SYNC_ALL,
+            SyncAfter: D3D12_BARRIER_SYNC_ALL,
+            AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
+            AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
+            LayoutBefore: from,
+            LayoutAfter: to,
+            pResource: unsafe { std::mem::transmute_copy(r) },
+            Subresources: D3D12_BARRIER_SUBRESOURCE_RANGE { IndexOrFirstMipLevel: 0xFFFF_FFFF, ..Default::default() },
+            Flags: D3D12_TEXTURE_BARRIER_FLAG_NONE,
+        }];
+        unsafe {
+            self.list7.Barrier(&[D3D12_BARRIER_GROUP { Type: D3D12_BARRIER_TYPE_TEXTURE, NumBarriers: 1, Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: b.as_ptr() } }]);
+        }
+    }
+
+    /// Runs what is recorded, waits, and opens the list again.
+    fn run(&self) {
+        unsafe {
+            self.list.Close().unwrap();
+            self.queue.ExecuteCommandLists(&[Some(self.list.cast().unwrap())]);
+            let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            self.queue.Signal(&fence, 1).unwrap();
+            let started = std::time::Instant::now();
+            while fence.GetCompletedValue() < 1 && started.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            self.alloc.Reset().unwrap();
+            self.list.Reset(&self.alloc, None).unwrap();
+        }
+    }
+
+    /// A texture's pixels (in COPY_SOURCE), `bytes` a pixel, as rows of u16.
+    fn read(&self, r: &ID3D12Resource, bytes: u32, format: DXGI_FORMAT) -> (Vec<u16>, usize) {
+        unsafe {
+            let d = r.GetDesc();
+            let (w, h) = (d.Width as u32, d.Height);
+            let pitch = (w * bytes).next_multiple_of(256);
+            let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: u64::from(pitch * h),
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            };
+            let mut buffer: Option<ID3D12Resource> = None;
+            self.device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut buffer).unwrap();
+            let buffer = buffer.unwrap();
+            let src = D3D12_TEXTURE_COPY_LOCATION { pResource: std::mem::transmute_copy(r), Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 } };
+            let dst = D3D12_TEXTURE_COPY_LOCATION {
+                pResource: std::mem::transmute_copy(&buffer),
+                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: 0, Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: w, Height: h, Depth: 1, RowPitch: pitch } } },
+            };
+            self.list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+            self.run();
+            let mut p = std::ptr::null_mut();
+            buffer.Map(0, None, Some(&mut p)).unwrap();
+            let all = std::slice::from_raw_parts(p as *const u16, (pitch * h / 2) as usize).to_vec();
+            buffer.Unmap(0, None);
+            (all, (pitch / 2) as usize)
+        }
+    }
+
+    pub fn read_rgba16f(&self, r: &ID3D12Resource) -> Vec<[f32; 4]> {
+        let w = unsafe { r.GetDesc() }.Width as usize;
+        let (raw, row) = self.read(r, 8, DXGI_FORMAT_R16G16B16A16_FLOAT);
+        let h = raw.len() / row;
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| [0, 1, 2, 3].map(|c| half(raw[y * row + x * 4 + c]))).collect()
+    }
+
+    /// How many pixels of an R16G16 texture are not zero.
+    pub fn read_rg16f_alpha_free(&self, r: &ID3D12Resource) -> usize {
+        let w = unsafe { r.GetDesc() }.Width as usize;
+        let (raw, row) = self.read(r, 4, DXGI_FORMAT_R16G16_FLOAT);
+        let h = raw.len() / row;
+        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| raw[y * row + x * 2] != 0 || raw[y * row + x * 2 + 1] != 0).count()
+    }
+
+    pub fn device_ok(&self) -> bool {
+        unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
+    }
+}

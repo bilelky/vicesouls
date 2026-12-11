@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["crates/vicesouls", "tools/hosttest"]
+# The mod's source tree (its own workspace), only read through path dependencies and `#[path]`.
+exclude = ["vodka"]
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+version = "0.1.0"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# Unwinding kept: every entry the game calls catches a panic instead of taking the game down.

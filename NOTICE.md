@@ -6,6 +6,11 @@ vicesouls is a modified version of GPL-3.0-or-later emulators:
   plus this mod.
 - **Darner** (https://github.com/tyr0nsur/Darner). Branch `darner`: Darner v2026.12.04.01 plus this mod.
 
+The universal plugin (`universal/`, GPL-3.0-or-later) builds the mod's own code from the `vodka` branch into a plugin
+for **VISE** by letilav0 (https://github.com/letilav0/VISE, MIT, commit 26157f7): universal packages carry VISE's
+loader and core built from its source, unchanged, with its license (`builds/universal/VISE-LICENSE.txt`). The plugin's
+Rust dependencies (windows, iced-x86, tracing…) are under their own MIT or Apache-2.0 licenses.
+
 Their own notices, licenses and third-party components (`third-party/`, `LICENSE`, `THIRD_PARTY*`) are kept unchanged in
 those branches. The mod's own code (mod menu, game adapter, GOJO's techniques and drawing, launcher, model
 importers) is released under the same GPL-3.0-or-later.

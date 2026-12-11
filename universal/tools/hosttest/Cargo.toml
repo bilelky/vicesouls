@@ -1,0 +1,7 @@
+[package]
+name = "hosttest"
+description = "Loads vicesouls.dll with a fake VISE host (no game): checks the export, the ABI and the tick offline"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+publish = false

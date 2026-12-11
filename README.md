@@ -103,6 +103,18 @@ For Darner: `git clone -b darner …`, then `cargo build --profile release -p da
 `crates/*-modmenu`, `crates/*-hle/src/modgame.rs` and `crates/*-gpu/src/{host/modmenu,models,skinned,inscene,preview}.rs`;
 its hooks into the emulator are marked `LOCAL`. The whole mod as a diff: [patches/](patches/README.md).
 
+The universal plugin (`universal/`, see [universal/README.md](universal/README.md)) builds from the `vodka` branch
+checked out inside it:
+
+```powershell
+cd universal
+git clone -b vodka https://github.com/bilelky/gojo-modmenu-vi vodka
+cargo build --release      # target\release\vicesouls.dll -> builds\universal\plugins\vicesouls.asi
+```
+
+VISE itself: https://github.com/letilav0/VISE at 26157f7, CMake with `-DVISE_BUILD_ADAPTERS=ON -DVISE_BUILD_CORE=ON
+-DVISE_ENABLE_IMGUI_OVERLAY=OFF` (`xinput1_4.dll` and `vise_core.dll`).
+
 The launcher builds with the C# compiler every Windows has:
 
 ```powershell
