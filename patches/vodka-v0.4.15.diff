@@ -486,7 +486,7 @@ index a069ddd..4c8163b 100644
              #[cfg(not(feature = "diagnostics"))]
 diff --git a/crates/larp-gpu/src/host/modmenu.rs b/crates/larp-gpu/src/host/modmenu.rs
 new file mode 100644
-index 0000000..20e0e5f
+index 0000000..bc8037f
 --- /dev/null
 +++ b/crates/larp-gpu/src/host/modmenu.rs
 @@ -0,0 +1,624 @@
@@ -985,7 +985,7 @@ index 0000000..20e0e5f
 +        let fps = (frames - *at) as f64 / span;
 +        *line = (fps > 0.0).then(|| match crate::dlssfg::generated_each() {
 +            0 => format!("FPS {fps:.1}"),
-+            each => format!("FPS {fps:.1}  AFFICHES {:.1}", fps * f64::from(each + 1)),
++            each => format!("FPS {fps:.1}  SHOWN {:.1}", fps * f64::from(each + 1)),
 +        });
 +        (*since, *at) = (now, frames);
 +    } else if span > 5.0 {
@@ -5474,7 +5474,7 @@ index dd219d0..06a2479 100644
  pub mod native_actions;
 diff --git a/crates/larp-hle/src/modgame.rs b/crates/larp-hle/src/modgame.rs
 new file mode 100644
-index 0000000..7d81f05
+index 0000000..36dd3e7
 --- /dev/null
 +++ b/crates/larp-hle/src/modgame.rs
 @@ -0,0 +1,14977 @@
@@ -7822,11 +7822,11 @@ index 0000000..7d81f05
 +    fn label(self) -> String {
 +        match self {
 +            Spawn::Cheat(n) => format!("CHEAT {n}"),
-+            Spawn::Model(h) => format!("MODELE {:08X}", h >> 32),
++            Spawn::Model(h) => format!("MODEL {:08X}", h >> 32),
 +            Spawn::PlayerModel(h) => format!("PERSONNAGE {:08X}", h >> 32),
 +            Spawn::Bodyguard(h) => format!("GARDE {}", larp_modmenu::peds::name_of(h)),
 +            Spawn::Plain(n) => format!("CHEAT {n}"),
-+            Spawn::GunCar => "TIR DE VEHICULE".to_owned(),
++            Spawn::GunCar => "VEHICLE GUN".to_owned(),
 +        }
 +    }
 +}
@@ -7946,7 +7946,7 @@ index 0000000..7d81f05
 +        .map(|n| (Spawn::Cheat(n), String::new()))
 +        .or_else(|| larp_modmenu::features::take_player_model().and_then(|m| if m == larp_modmenu::peds::JASON_MODEL { SWAP_BACK.store(true, Ordering::Relaxed); None } else { Some((Spawn::PlayerModel(m), format!("PERSONNAGE {:08X}", m >> 32))) }))
 +        .or_else(|| larp_modmenu::take_spawn_model().map(|(h, name)| (Spawn::Model(h), name)))
-+        .or_else(|| larp_modmenu::take_game_cheat().map(|n| (Spawn::Plain(n), format!("CHEAT DU JEU {n}"))))
++        .or_else(|| larp_modmenu::take_game_cheat().map(|n| (Spawn::Plain(n), format!("GAME CHEAT {n}"))))
 +        .or_else(|| (STAGE.load(Ordering::Relaxed) == IDLE && VGUN_SHOT.swap(false, Ordering::Relaxed)).then(|| (Spawn::GunCar, String::new())));
 +    let asked = larp_modmenu::catalogue::asked();
 +    let peds_asked = larp_modmenu::peds::asked();
@@ -8107,11 +8107,11 @@ index 0000000..7d81f05
 +        if asked && self.naming.is_none() && !self.named {
 +            // The layout is trusted only if the title's model lookup is this build's.
 +            if self.cheat_function(15).is_none() {
-+                larp_modmenu::set_spawn_status("CATALOGUE DU JEU : PAS RECONNU (AUTRE VERSION ?)");
++                larp_modmenu::set_spawn_status("GAME CATALOGUE : NOT FOUND (OTHER VERSION ?)");
 +                return;
 +            }
 +            let image = self.image;
-+            larp_modmenu::set_spawn_status("VEHICULES : LECTURE DES NOMS...");
++            larp_modmenu::set_spawn_status("VEHICLES : READING THE NAMES...");
 +            self.naming = std::thread::Builder::new()
 +                .name("darner-modgame-catalogue".into())
 +                .spawn(move || name_vehicles(image))
@@ -8130,7 +8130,7 @@ index 0000000..7d81f05
 +        if self.naming.as_ref().is_some_and(|n| n.is_finished()) {
 +            let list = self.naming.take().and_then(|n| n.join().ok()).unwrap_or_default();
 +            self.named = !list.is_empty();
-+            larp_modmenu::set_spawn_status(&format!("VEHICULES : {} DANS LE MENU", list.len()));
++            larp_modmenu::set_spawn_status(&format!("VEHICLES : {} IN THE MENU", list.len()));
 +            larp_modmenu::catalogue::set_vehicles(list);
 +        }
 +    }
@@ -8143,7 +8143,7 @@ index 0000000..7d81f05
 +            self.tries = 0;
 +            self.check_at = None;
 +            if !self.try_spawn(what) {
-+                larp_modmenu::set_spawn_status("CHEATS DU JEU : PAS RECONNUS (AUTRE VERSION ?)");
++                larp_modmenu::set_spawn_status("GAME CHEATS : NOT FOUND (OTHER VERSION ?)");
 +            }
 +        }
 +        let what = self.hook_what;
@@ -8155,13 +8155,13 @@ index 0000000..7d81f05
 +            let slot = self.last_vehicle();
 +            if slot & NO_VEHICLE != NO_VEHICLE && slot != self.slot_before {
 +                tracing::info!(what = %label, tries = self.tries, handle = format_args!("{slot:#x}"), "mod menu: vehicle created");
-+                larp_modmenu::set_spawn_status(&format!("{label} : VEHICULE CREE"));
++                larp_modmenu::set_spawn_status(&format!("{label} : VEHICLE CREATED"));
 +            } else if self.tries < SPAWN_TRIES {
-+                larp_modmenu::set_spawn_status(&format!("{label} : NOUVEL ESSAI ({})", self.tries + 1));
++                larp_modmenu::set_spawn_status(&format!("{label} : TRYING AGAIN ({})", self.tries + 1));
 +                self.try_spawn(what);
 +            } else {
 +                tracing::info!(what = %label, tries = self.tries, "mod menu: nothing created");
-+                larp_modmenu::set_spawn_status(&format!("{label} : PAS CREE"));
++                larp_modmenu::set_spawn_status(&format!("{label} : NOT CREATED"));
 +            }
 +        }
 +        let Some(since) = self.hook_since else { return };
@@ -8170,7 +8170,7 @@ index 0000000..7d81f05
 +            tracing::warn!(what = %label, stage, passes = LOAD_SEEN.load(Ordering::Relaxed), "mod menu: the model was not loaded");
 +            larp_modmenu::set_spawn_status(&format!(
 +                "{label} : {}",
-+                if stage == UNKNOWN_MODEL { "MODELE INCONNU DU JEU" } else { "MODELE PAS CHARGE (40 S)" }
++                if stage == UNKNOWN_MODEL { "MODEL UNKNOWN TO THE GAME" } else { "MODEL NOT LOADED (40 S)" }
 +            ));
 +            STAGE.store(IDLE, Ordering::Relaxed);
 +            PENDING_CHEAT.store(0, Ordering::Relaxed);
@@ -8180,21 +8180,21 @@ index 0000000..7d81f05
 +            return;
 +        }
 +        if stage == LOADING && self.ticks % 32 == 0 {
-+            larp_modmenu::set_spawn_status(&format!("{label} : CHARGEMENT DU MODELE"));
++            larp_modmenu::set_spawn_status(&format!("{label} : LOADING THE MODEL"));
 +        }
 +        if CHEATS_RUN.load(Ordering::Relaxed) != self.runs_seen {
 +            STAGE.store(IDLE, Ordering::Relaxed);
 +            tracing::info!(what = %label, try_ = self.tries, ms = since.elapsed().as_millis() as u64, "mod menu: run by the title's thread");
-+            larp_modmenu::set_spawn_status(&format!("{label} : LANCE PAR LE JEU"));
++            larp_modmenu::set_spawn_status(&format!("{label} : STARTED BY THE GAME"));
 +            self.hook_since = None;
 +            if VGUN_PENDING.swap(false, Ordering::Relaxed) {
 +                NATIVE_VGUN_THROW.store(true, Ordering::Relaxed);
 +            } else if matches!(what, Spawn::Bodyguard(_)) {
 +                tracing::info!(what = %label, "mod menu: bodyguard's model loaded, made at the next script pass");
-+                larp_modmenu::set_spawn_status(&format!("{label} : ARRIVE"));
++                larp_modmenu::set_spawn_status(&format!("{label} : ARRIVED"));
 +            } else if matches!(what, Spawn::PlayerModel(_)) {
 +                tracing::info!(what = %label, "mod menu: player model change queued");
-+                larp_modmenu::set_spawn_status(&format!("{label} : MODELE DEMANDE AU JEU"));
++                larp_modmenu::set_spawn_status(&format!("{label} : MODEL ASKED OF THE GAME"));
 +            } else if !matches!(what, Spawn::Plain(_)) {
 +                self.check_at = Some(Instant::now() + SPAWN_CHECK);
 +            }
@@ -8205,7 +8205,7 @@ index 0000000..7d81f05
 +            PENDING_CHEAT.store(0, Ordering::Relaxed);
 +            PENDING_ARG.store(0, Ordering::Relaxed);
 +            tracing::warn!(what = %label, "mod menu: the title did not pass through its cheat processing in 5 s");
-+            larp_modmenu::set_spawn_status(&format!("{label} : PAS LANCE (5 S)"));
++            larp_modmenu::set_spawn_status(&format!("{label} : NOT STARTED (5 S)"));
 +            self.hook_since = None;
 +            self.release_hook();
 +        } else if self.ticks % ARM_EVERY == 0 {
@@ -8281,7 +8281,7 @@ index 0000000..7d81f05
 +        self.hook_now();
 +        let label = if self.hook_label.is_empty() { what.label() } else { self.hook_label.clone() };
 +        tracing::info!(what = %label, try_ = self.tries, threads = self.hooked.len(), "mod menu: vehicle waiting for the title's pass");
-+        larp_modmenu::set_spawn_status(&format!("{label} : EN ATTENTE DU JEU"));
++        larp_modmenu::set_spawn_status(&format!("{label} : WAITING FOR THE GAME"));
 +        true
 +    }
 +
@@ -8413,9 +8413,9 @@ index 0000000..7d81f05
 +                tracing::info!(targets = ?self.targets, "mod menu: a health is gone, searching again");
 +                self.targets.clear();
 +                self.searched = None;
-+                self.say("VIE PERDUE : NOUVELLE RECHERCHE");
++                self.say("HEALTH LOST : SEARCHING AGAIN");
 +            } else {
-+                self.say(&format!("VIE : {}{}", shown.join(" ET "), if god { " GOD" } else { "" }));
++                self.say(&format!("HEALTH : {}{}", shown.join(" AND "), if god { " GOD" } else { "" }));
 +            }
 +        }
 +        if wanted && self.targets.is_empty() && self.candidates.is_empty() && self.searching.is_none()
@@ -8423,7 +8423,7 @@ index 0000000..7d81f05
 +        {
 +            let tags = self.tags;
 +            self.searched = Some(Instant::now());
-+            self.say("VIE : RECHERCHE...");
++            self.say("HEALTH : SEARCHING...");
 +            self.searching = std::thread::Builder::new()
 +                .name("darner-modgame-search".into())
 +                .spawn(move || search(tags.first, FIRST_BEFORE))
@@ -8677,7 +8677,7 @@ index 0000000..7d81f05
 +            let p: Vec<String> = SCRIPT_PROBE.iter().map(|a| format!("{:#x}", a.load(Ordering::Relaxed))).collect();
 +            let scripts: Vec<String> = SCRIPT_SEEN.iter().filter(|(s, _)| s.load(Ordering::Relaxed) != 0).map(|(s, n)| format!("{}:{}", s.load(Ordering::Relaxed), n.load(Ordering::Relaxed))).collect();
 +            tracing::warn!(probe = p.join(" "), scripts = scripts.join(" "), "mod menu: bodyguard given up (model not loaded or no usual script)");
-+            larp_modmenu::set_spawn_status("GARDE : MODELE PAS CHARGE (15 S)");
++            larp_modmenu::set_spawn_status("GUARD : MODEL NOT LOADED (15 S)");
 +        }
 +        let given = GUARD_GIVEN.swap(0, Ordering::Relaxed);
 +        if given >> 63 != 0 {
@@ -8766,7 +8766,7 @@ index 0000000..7d81f05
 +        }
 +        if GUARDS_FULL.swap(false, Ordering::Relaxed) {
 +            tracing::info!(max = GUARDS_MAX, "mod menu: bodyguards at their limit");
-+            larp_modmenu::set_spawn_status("GARDES : 5 AU MAXIMUM (RENVOYER POUR EN CHANGER)");
++            larp_modmenu::set_spawn_status("GUARDS : 5 AT MOST (DISMISS TO CHANGE)");
 +        }
 +        if features::take_guards_away() {
 +            NATIVE_GUARDS_AWAY.store(true, Ordering::Relaxed);
@@ -8847,7 +8847,7 @@ index 0000000..7d81f05
 +        // The breakpoint is the cheat processing's: its reader must be this build's.
 +        if known == 0 || self.cheat_function(15).is_none() {
 +            if self.ticks % REPORT_EVERY == 0 {
-+                larp_modmenu::set_spawn_status("NATIVES DU JEU : PAS RECONNUES (AUTRE VERSION ?)");
++                larp_modmenu::set_spawn_status("GAME NATIVES : NOT FOUND (OTHER VERSION ?)");
 +            }
 +            self.natives_applied = wanted;
 +            return;
@@ -8881,8 +8881,8 @@ index 0000000..7d81f05
 +            let step = ["outfit functions not this build's", "no own outfit", "own outfit unreadable", "garment not in the list", "no temporary outfit", "temporary outfit made", "character not there"];
 +            let who = (look >> 8 & 1) as usize;
 +            match look & 0xFF {
-+                6 => larp_modmenu::set_spawn_status(if who == 1 { "LUCIA : PAS LA (JOUEE OU A COTE DE VOUS)" } else { "JASON : PAS LA (JOUE OU A COTE DE VOUS)" }),
-+                1 | 2 => larp_modmenu::set_spawn_status(if who == 1 { "LUCIA : SA TENUE N EST PAS LISIBLE" } else { "JASON : SA TENUE N EST PAS LISIBLE" }),
++                6 => larp_modmenu::set_spawn_status(if who == 1 { "LUCIA : NOT HERE (PLAYED OR NEARBY)" } else { "JASON : NOT HERE (PLAYED OR NEARBY)" }),
++                1 | 2 => larp_modmenu::set_spawn_status(if who == 1 { "LUCIA : OUTFIT NOT READABLE" } else { "JASON : OUTFIT NOT READABLE" }),
 +                _ => {}
 +            }
 +            tracing::info!(
@@ -9014,7 +9014,7 @@ index 0000000..7d81f05
 +            let (x, y) = (f32::from_bits(xy as u32), f32::from_bits((xy >> 32) as u32));
 +            let what = match went & 0xFF { 1 => "no waypoint", 2 => "on the ground", _ => "no ground found: 150 m up" };
 +            tracing::info!(what, x, y, z = w(2), falls_caught_before = SETTLE_FALLS.load(Ordering::Relaxed), "mod menu: waypoint teleport");
-+            larp_modmenu::set_spawn_status(match went & 0xFF { 1 => "PAS DE POINT DE REPERE SUR LA CARTE", 2 => "TELEPORTE AU POINT DE REPERE", _ => "POINT DE REPERE : SOL INTROUVABLE (PARACHUTE)" });
++            larp_modmenu::set_spawn_status(match went & 0xFF { 1 => "NO WAYPOINT ON THE MAP", 2 => "TELEPORTED TO THE WAYPOINT", _ => "WAYPOINT : NO GROUND FOUND (PARACHUTE)" });
 +        }
 +        let dropped = DROP_SEEN[0].load(Ordering::Relaxed);
 +        if dropped >> 63 != 0 {
@@ -9224,7 +9224,7 @@ index 0000000..7d81f05
 +        match healths.len() {
 +            0 => {
 +                self.fill = false;
-+                self.say("VIE : PAS TROUVEE (NOUVEL ESSAI DANS 10 S)");
++                self.say("HEALTH : NOT FOUND (AGAIN IN 10 S)");
 +            }
 +            n if n <= SLOTS => {
 +                self.targets = healths.iter().map(|(a, _)| *a).collect();
@@ -9232,7 +9232,7 @@ index 0000000..7d81f05
 +            }
 +            n => {
 +                self.candidates = healths.iter().map(|(a, h)| (*a, h.now)).collect();
-+                self.say(&format!("VIE : {n} CANDIDATS, PRENDS UN COUP"));
++                self.say(&format!("HEALTH : {n} CANDIDATES, TAKE A HIT"));
 +            }
 +        }
 +    }
@@ -11213,7 +11213,7 @@ index 0000000..7d81f05
 +            None => {
 +                SWAP_FAILED.fetch_add(1, Ordering::Relaxed);
 +                tracing::warn!(model = format_args!("{model:#018x}"), "mod menu: character change: the character made was not found");
-+                larp_modmenu::set_spawn_status("PERSONNAGE : PAS TROUVE APRES SA CREATION");
++                larp_modmenu::set_spawn_status("CHARACTER : NOT FOUND AFTER CREATION");
 +            }
 +        }
 +        return;
@@ -11268,11 +11268,11 @@ index 0000000..7d81f05
 +            native(N_MISSION_ENTITY, &[c0, c1, 0, 0]);
 +        }
 +        SWAP_MADE.lock().unwrap_or_else(|e| e.into_inner()).push((g0, g1));
-+        larp_modmenu::set_spawn_status("PERSONNAGE : PRIS EN MAIN (REVENIR A JASON DANS LA LISTE)");
++        larp_modmenu::set_spawn_status("CHARACTER : TAKEN OVER (PICK JASON TO GO BACK)");
 +    } else {
 +        SWAP_FAILED.fetch_add(1, Ordering::Relaxed);
 +        native(N_MISSION_ENTITY, &[g0, g1, 0, 0]);
-+        larp_modmenu::set_spawn_status("PERSONNAGE : LE JEU A REFUSE LE CHANGEMENT");
++        larp_modmenu::set_spawn_status("CHARACTER : THE GAME REFUSED THE SWITCH");
 +    }
 +    tracing::info!(changed, player, made = format_args!("{:x}", g1), before = format_args!("{:x}", c1), after = ?now.map(|(_, b)| format!("{b:x}")), "mod menu: character change (CHANGE_PLAYER_PED)");
 +}
@@ -11281,7 +11281,7 @@ index 0000000..7d81f05
 +/// title. Nothing when none was changed.
 +fn player_swap_back(c0: u64, c1: u64) {
 +    let Some((o0, o1)) = *SWAP_ORIGINAL.lock().unwrap_or_else(|e| e.into_inner()) else {
-+        larp_modmenu::set_spawn_status("JASON : DEJA JOUE");
++        larp_modmenu::set_spawn_status("JASON : ALREADY PLAYED");
 +        return;
 +    };
 +    if (o0, o1) == (c0, c1) {
@@ -11298,10 +11298,10 @@ index 0000000..7d81f05
 +        native(N_INVINCIBLE, &[o0, o1, 0]);
 +        native(N_MISSION_ENTITY, &[c0, c1, 0, 0]);
 +        SWAP_MADE.lock().unwrap_or_else(|e| e.into_inner()).clear();
-+        larp_modmenu::set_spawn_status("JASON : DE RETOUR");
++        larp_modmenu::set_spawn_status("JASON : BACK");
 +    } else {
 +        SWAP_FAILED.fetch_add(1, Ordering::Relaxed);
-+        larp_modmenu::set_spawn_status("JASON : LE JEU A REFUSE LE RETOUR");
++        larp_modmenu::set_spawn_status("JASON : THE GAME REFUSED THE SWITCH");
 +    }
 +    tracing::info!(changed, jason = format_args!("{o1:x}"), played = format_args!("{c1:x}"), "mod menu: character change back to the story's character");
 +}
@@ -19377,10 +19377,10 @@ index 0000000..7d81f05
 +    let (names, _) = read_names(image);
 +    let out: Vec<larp_modmenu::peds::Ped> = found
 +        .iter()
-+        .map(|&(model, h)| larp_modmenu::peds::Ped { model, name: names.get(&h).cloned().unwrap_or_else(|| format!("MODELE {:08X}", model >> 32)) })
++        .map(|&(model, h)| larp_modmenu::peds::Ped { model, name: names.get(&h).cloned().unwrap_or_else(|| format!("MODEL {:08X}", model >> 32)) })
 +        .collect();
 +    let sample: Vec<&str> = out.iter().take(12).map(|p| p.name.as_str()).collect();
-+    tracing::info!(peds = out.len(), named = out.iter().filter(|p| !p.name.starts_with("MODELE ")).count(), ms = began.elapsed().as_millis() as u64, sample = ?sample, "mod menu: the running game's character models");
++    tracing::info!(peds = out.len(), named = out.iter().filter(|p| !p.name.starts_with("MODEL ")).count(), ms = began.elapsed().as_millis() as u64, sample = ?sample, "mod menu: the running game's character models");
 +    out
 +}
 +
@@ -19428,7 +19428,7 @@ index 0000000..7d81f05
 +        let name = match display {
 +            Some(d) => d.clone(),
 +            None if !internal.is_empty() => internal.to_ascii_uppercase(),
-+            None => format!("MODELE {:08X}", v.model >> 32),
++            None => format!("MODEL {:08X}", v.model >> 32),
 +        };
 +        out.push(larp_modmenu::Vehicle { category, name, model: v.model });
 +    }
@@ -20119,7 +20119,7 @@ index 0000000..7d81f05
 +        ];
 +        let list = compose(&catalogue, &names, &texts);
 +        let shown: Vec<(&str, u64)> = list.iter().map(|v| (v.name.as_str(), v.model)).collect();
-+        assert_eq!(shown, vec![("Sanchez", 0x10), ("MODELE 12345678", 0x1234_5678_0000_0030)]);
++        assert_eq!(shown, vec![("Sanchez", 0x10), ("MODEL 12345678", 0x1234_5678_0000_0030)]);
 +        assert_eq!(list[0].category, larp_modmenu::Category::Motorbikes);
 +        assert_eq!(list[1].category, larp_modmenu::Category::Helicopters);
 +        // SAFETY: the block allocated above.
@@ -20457,10 +20457,10 @@ index 0000000..7d81f05
 +}
 \ No newline at end of file
 diff --git a/crates/larp-hle/src/modules/gameinput.rs b/crates/larp-hle/src/modules/gameinput.rs
-index 04827d1..e136d40 100644
+index 04827d1..efa8764 100644
 --- a/crates/larp-hle/src/modules/gameinput.rs
 +++ b/crates/larp-hle/src/modules/gameinput.rs
-@@ -365,6 +365,84 @@ fn merged(pads: &[Option<PadState>; PADS]) -> PadState {
+@@ -365,6 +365,88 @@ fn merged(pads: &[Option<PadState>; PADS]) -> PadState {
      all
  }
  
@@ -20480,12 +20480,16 @@ index 04827d1..e136d40 100644
 +        b: B,
 +        lb: LEFT_SHOULDER,
 +        rb: RIGHT_SHOULDER,
++        x: X,
++        y: Y,
 +        l3: LEFT_STICK,
 +        r3: RIGHT_STICK,
 +    };
 +    let (shown, open) = match larp_modmenu::pad(pad.buttons, &bits) {
 +        larp_modmenu::PadUse::Title => (pad, false),
 +        larp_modmenu::PadUse::Idle => (PadState::default(), true),
++        // The menu open: its buttons only are taken; the sticks still move the character (11/12).
++        larp_modmenu::PadUse::Open(mask) => (PadState { buttons: pad.buttons & !mask, ..pad }, true),
 +        larp_modmenu::PadUse::Strip(mask) => (PadState { buttons: pad.buttons & !mask, ..pad }, false),
 +        larp_modmenu::PadUse::Adjust { strip, add } => (PadState { buttons: (pad.buttons & !strip) | add, ..pad }, false),
 +    };
@@ -20545,7 +20549,7 @@ index 04827d1..e136d40 100644
  /// A pad with the keyboard's stand-in state on top: its buttons added, and
  /// a trigger or stick the keys drive taking the keys' value while held.
  fn with_keys(pad: PadState, keys: &PadState) -> PadState {
-@@ -736,6 +814,8 @@ impl Hub {
+@@ -736,6 +818,8 @@ impl Hub {
      /// A hub over the host's input, polled from now on.
      fn start(source: Box<dyn Source>) -> &'static Hub {
          let hub = Hub::new(source);
@@ -20554,7 +20558,7 @@ index 04827d1..e136d40 100644
          larp_gpu::on_every_report(stats::report);
          larp_gpu::queue::on_present(stats::presented);
          hub.poll();
-@@ -829,10 +909,16 @@ impl Hub {
+@@ -829,10 +913,16 @@ impl Hub {
          if let Some(ps) = hid_ps_pad {
              host_pad = with_keys(host_pad, &ps);
          }
@@ -20571,7 +20575,7 @@ index 04827d1..e136d40 100644
      }
  
      /// Runs callbacks, never under our lock: they call back into us. One
-@@ -1689,11 +1775,15 @@ mod host {
+@@ -1689,11 +1779,15 @@ mod host {
              return Vec::new();
          }
          // Left/right modifier keys only, as devices report them; no mouse buttons (below 0x08).
@@ -22620,7 +22624,7 @@ index 0000000..b0623a2
 +}
 diff --git a/crates/larp-modmenu/src/catalogue.rs b/crates/larp-modmenu/src/catalogue.rs
 new file mode 100644
-index 0000000..f4b1943
+index 0000000..6f43b48
 --- /dev/null
 +++ b/crates/larp-modmenu/src/catalogue.rs
 @@ -0,0 +1,257 @@
@@ -22685,27 +22689,27 @@ index 0000000..f4b1943
 +
 +    pub fn label(self) -> &'static str {
 +        match self {
-+            Category::SuperSports => "SUPER SPORTIVES",
-+            Category::Sports => "SPORTIVES",
++            Category::SuperSports => "SUPERCARS",
++            Category::Sports => "SPORTS CARS",
 +            Category::Muscle => "MUSCLE CARS",
-+            Category::Coupes => "COUPES ET CABRIOLETS",
-+            Category::Sedans => "BERLINES ET COMPACTES",
-+            Category::Suvs => "SUV",
-+            Category::Pickups => "PICK-UP",
-+            Category::OffRoad => "TOUT-TERRAIN",
-+            Category::Vans => "UTILITAIRES",
-+            Category::Trucks => "CAMIONS",
-+            Category::Buses => "BUS",
-+            Category::Emergency => "URGENCES",
-+            Category::Industrial => "INDUSTRIELS",
-+            Category::Military => "MILITAIRES",
-+            Category::Others => "AUTRES",
-+            Category::Motorbikes => "MOTOS",
-+            Category::Bicycles => "VELOS",
++            Category::Coupes => "COUPES AND CONVERTIBLES",
++            Category::Sedans => "SEDANS AND COMPACTS",
++            Category::Suvs => "SUVS",
++            Category::Pickups => "PICKUPS",
++            Category::OffRoad => "OFF-ROAD",
++            Category::Vans => "VANS",
++            Category::Trucks => "TRUCKS",
++            Category::Buses => "BUSES",
++            Category::Emergency => "EMERGENCY",
++            Category::Industrial => "INDUSTRIAL",
++            Category::Military => "MILITARY",
++            Category::Others => "OTHERS",
++            Category::Motorbikes => "MOTORBIKES",
++            Category::Bicycles => "BICYCLES",
 +            Category::Quads => "QUADS",
-+            Category::Helicopters => "HELICOPTERES",
-+            Category::Planes => "AVIONS (IL FAUT DE LA PLACE)",
-+            Category::Boats => "BATEAUX",
++            Category::Helicopters => "HELICOPTERS",
++            Category::Planes => "PLANES (NEED ROOM)",
++            Category::Boats => "BOATS",
 +        }
 +    }
 +
@@ -23341,12 +23345,12 @@ index 0000000..aa6c01e
 +}
 diff --git a/crates/larp-modmenu/src/config.rs b/crates/larp-modmenu/src/config.rs
 new file mode 100644
-index 0000000..873355c
+index 0000000..eb73a0c
 --- /dev/null
 +++ b/crates/larp-modmenu/src/config.rs
 @@ -0,0 +1,117 @@
 +//! The menu's settings (`mod-menu.toml`, the file `LARP_MOD_MENU_CONFIG` names; the launcher keeps it in
-+//! `D:\jeu\VIctory-NVIDIA-data\launcher`, outside the repository). Only the menu's own look is kept: a gameplay
++//! its own data folder, outside the repository). Only the menu's own look is kept: a gameplay
 +//! change is never switched on again by a file.
 +//!
 +//! ```toml
@@ -23374,9 +23378,9 @@ index 0000000..873355c
 +
 +    pub(crate) fn label(self) -> &'static str {
 +        match self {
-+            Anchor::Left => "GAUCHE",
-+            Anchor::Center => "CENTRE",
-+            Anchor::Right => "DROITE",
++            Anchor::Left => "LEFT",
++            Anchor::Center => "CENTER",
++            Anchor::Right => "RIGHT",
 +        }
 +    }
 +
@@ -23464,7 +23468,7 @@ index 0000000..873355c
 +}
 diff --git a/crates/larp-modmenu/src/features.rs b/crates/larp-modmenu/src/features.rs
 new file mode 100644
-index 0000000..ca9180e
+index 0000000..e70eeba
 --- /dev/null
 +++ b/crates/larp-modmenu/src/features.rs
 @@ -0,0 +1,1437 @@
@@ -23536,7 +23540,7 @@ index 0000000..ca9180e
 +    VehicleGun,
 +    /// SKIN GOJO (04/12): the player's character hidden and our own model (`LARP_MOD_MODEL`, Gojo Satoru made by
 +    /// scripts/import-gta5-ped.py) drawn on its skeleton; needs `LARP_MOD_MODELS=1` at launch. Also arms the powers'
-+    /// keys (W BLEU, X ROUGE, C VIOLET; LB+RB with left, right, down on a pad).
++    /// keys (W BLEU, X ROUGE, C VIOLET; RB with the D-pad and face buttons on a pad, LB + RB the stronger ones).
 +    GojoSkin,
 +    /// INFINI GOJO (after the GTA V mod's video, 04/12): the player untouchable (invincible, never falling), the bullets
 +    /// and blows stopped at it in a flash of blue and orange sparks, whoever comes within reach pushed back.
@@ -23619,47 +23623,47 @@ index 0000000..ca9180e
 +    /// What a notice calls it.
 +    pub fn label(self) -> &'static str {
 +        match self {
-+            Feature::NeverWanted => "JAMAIS RECHERCHE",
++            Feature::NeverWanted => "NEVER WANTED",
 +            Feature::Invisible => "INVISIBLE",
-+            Feature::Stamina => "ENDURANCE INFINIE",
-+            Feature::PoliceIgnore => "LA POLICE M IGNORE",
-+            Feature::EveryoneIgnore => "TOUT LE MONDE M IGNORE",
-+            Feature::InfiniteAmmo => "MUNITIONS INFINIES",
-+            Feature::InfiniteClip => "CHARGEUR INFINI",
-+            Feature::EmptyStreets => "RUES VIDES",
-+            Feature::FreezeTime => "HEURE FIGEE",
-+            Feature::NoCollision => "SANS COLLISION",
-+            Feature::VehicleInvisible => "VEHICULE INVISIBLE",
-+            Feature::VehicleGod => "GOD MODE VEHICULE",
-+            Feature::SlowMotion => "RALENTI",
-+            Feature::NoRagdoll => "PAS DE RAGDOLL",
-+            Feature::InfiniteBreath => "RESPIRATION INFINIE",
-+            Feature::SuperRun => "SUPER COURSE",
-+            Feature::InfiniteFocus => "FOCUS INFINI",
-+            Feature::FrozenWeather => "METEO FIGEE",
-+            Feature::BulletproofTyres => "PNEUS INCREVABLES",
-+            Feature::NoVisibleDamage => "PAS DE DEGATS VISIBLES",
-+            Feature::SuperJump => "SUPER SAUT",
++            Feature::Stamina => "INFINITE STAMINA",
++            Feature::PoliceIgnore => "POLICE IGNORE ME",
++            Feature::EveryoneIgnore => "EVERYONE IGNORES ME",
++            Feature::InfiniteAmmo => "INFINITE AMMO",
++            Feature::InfiniteClip => "INFINITE CLIP",
++            Feature::EmptyStreets => "EMPTY STREETS",
++            Feature::FreezeTime => "TIME FROZEN",
++            Feature::NoCollision => "NO COLLISION",
++            Feature::VehicleInvisible => "INVISIBLE VEHICLE",
++            Feature::VehicleGod => "VEHICLE GOD MODE",
++            Feature::SlowMotion => "SLOW MOTION",
++            Feature::NoRagdoll => "NO RAGDOLL",
++            Feature::InfiniteBreath => "INFINITE BREATH",
++            Feature::SuperRun => "SUPER RUN",
++            Feature::InfiniteFocus => "INFINITE FOCUS",
++            Feature::FrozenWeather => "WEATHER FROZEN",
++            Feature::BulletproofTyres => "BULLETPROOF TYRES",
++            Feature::NoVisibleDamage => "NO VISIBLE DAMAGE",
++            Feature::SuperJump => "SUPER JUMP",
 +            Feature::NoClip => "NO-CLIP",
-+            Feature::VehiclePower => "PUISSANCE",
-+            Feature::ExplosiveBullets => "BALLES EXPLOSIVES",
-+            Feature::FireBullets => "BALLES INCENDIAIRES",
-+            Feature::VehicleGun => "TIR DE VEHICULES",
++            Feature::VehiclePower => "POWER",
++            Feature::ExplosiveBullets => "EXPLOSIVE BULLETS",
++            Feature::FireBullets => "INCENDIARY BULLETS",
++            Feature::VehicleGun => "VEHICLE GUN",
 +            Feature::GojoSkin => "SKIN GOJO",
-+            Feature::GojoInfinity => "INFINI GOJO",
-+            Feature::GojoWaterWalk => "MARCHE SUR L EAU",
-+            Feature::AutoRepair => "REPARATION AUTO",
-+            Feature::InfiniteFuel => "ESSENCE INFINIE",
-+            Feature::PedsFlee => "LES PIETONS FUIENT",
-+            Feature::NoRandomCops => "PAS DE POLICE AU HASARD",
-+            Feature::OneHitKill => "UN TIR, UN MORT",
-+            Feature::FreezePlayer => "FIGER LE JOUEUR",
-+            Feature::KeepAreaClear => "ZONE NETTOYEE EN CONTINU",
-+            Feature::CrowdedStreets => "RUES BONDEES",
-+            Feature::WantedLock => "RECHERCHE VERROUILLEE",
-+            Feature::DeleteGun => "TIR QUI EFFACE",
-+            Feature::ForceGun => "TIR DE FORCE",
-+            Feature::Riot => "EMEUTE",
++            Feature::GojoInfinity => "INFINITY",
++            Feature::GojoWaterWalk => "WALK ON WATER",
++            Feature::AutoRepair => "AUTO REPAIR",
++            Feature::InfiniteFuel => "INFINITE FUEL",
++            Feature::PedsFlee => "PEDESTRIANS FLEE",
++            Feature::NoRandomCops => "NO RANDOM COPS",
++            Feature::OneHitKill => "ONE HIT KILL",
++            Feature::FreezePlayer => "FREEZE PLAYER",
++            Feature::KeepAreaClear => "KEEP AREA CLEAR",
++            Feature::CrowdedStreets => "CROWDED STREETS",
++            Feature::WantedLock => "WANTED LEVEL LOCKED",
++            Feature::DeleteGun => "DELETE GUN",
++            Feature::ForceGun => "FORCE GUN",
++            Feature::Riot => "RIOT",
 +        }
 +    }
 +}
@@ -23725,26 +23729,26 @@ index 0000000..ca9180e
 +
 +    pub fn label(self) -> &'static str {
 +        match self {
-+            VehicleAction::Repair => "REPARATION",
-+            VehicleAction::Clean => "NETTOYAGE",
++            VehicleAction::Repair => "REPAIR",
++            VehicleAction::Clean => "CLEAN",
 +            VehicleAction::Boost => "BOOST",
-+            VehicleAction::EnterLast => "RETOUR AU VOLANT",
-+            VehicleAction::Upright => "REMISE SUR ROUES",
-+            VehicleAction::Spin => "TOURNOIEMENT",
-+            VehicleAction::OpenDoors => "PORTES OUVERTES",
-+            VehicleAction::ShutDoors => "PORTES FERMEES",
-+            VehicleAction::Lock => "VERROUILLAGE",
-+            VehicleAction::Unlock => "DEVERROUILLAGE",
-+            VehicleAction::EngineOff => "MOTEUR COUPE",
-+            VehicleAction::EngineOn => "MOTEUR ALLUME",
-+            VehicleAction::BurstTyres => "PNEUS CREVES",
-+            VehicleAction::Explode => "EXPLOSION DU VEHICULE",
-+            VehicleAction::EnterNearest => "AU VOLANT DU PLUS PROCHE",
-+            VehicleAction::PowerX2 => "PUISSANCE FORTE",
-+            VehicleAction::PowerX5 => "PUISSANCE EXTREME",
-+            VehicleAction::PowerNormal => "PUISSANCE NORMALE",
-+            VehicleAction::Refuel => "PLEIN FAIT",
-+            VehicleAction::NoKey => "SANS CLE : DEVERROUILLE, IMMOBILISEUR COUPE",
++            VehicleAction::EnterLast => "BACK AT THE WHEEL",
++            VehicleAction::Upright => "FLIP UPRIGHT",
++            VehicleAction::Spin => "SPIN",
++            VehicleAction::OpenDoors => "OPEN DOORS",
++            VehicleAction::ShutDoors => "SHUT DOORS",
++            VehicleAction::Lock => "LOCK",
++            VehicleAction::Unlock => "UNLOCK",
++            VehicleAction::EngineOff => "ENGINE OFF",
++            VehicleAction::EngineOn => "ENGINE ON",
++            VehicleAction::BurstTyres => "BURST TYRES",
++            VehicleAction::Explode => "VEHICLE EXPLOSION",
++            VehicleAction::EnterNearest => "AT THE WHEEL OF THE NEAREST",
++            VehicleAction::PowerX2 => "STRONG POWER",
++            VehicleAction::PowerX5 => "EXTREME POWER",
++            VehicleAction::PowerNormal => "NORMAL POWER",
++            VehicleAction::Refuel => "REFUEL",
++            VehicleAction::NoKey => "NO KEY : UNLOCKED, IMMOBILIZER OFF",
 +        }
 +    }
 +}
@@ -23805,22 +23809,22 @@ index 0000000..ca9180e
 +
 +    pub fn label(self) -> &'static str {
 +        match self {
-+            FunAction::Explosion => "EXPLOSION DEVANT",
-+            FunAction::Meteors => "PLUIE DE METEORES",
-+            FunAction::ClearPeds => "PIETONS SUPPRIMES",
-+            FunAction::GojoBlue => "BLEU",
-+            FunAction::GojoRed => "ROUGE",
-+            FunAction::GojoPurple => "VIOLET",
-+            FunAction::GojoBlueBlast => "BLEU RAPIDE",
-+            FunAction::GojoBlueMax => "BLEU MAX",
-+            FunAction::GojoRedPistol => "ROUGE PISTOLET",
-+            FunAction::GojoRedSmash => "ROUGE FRAPPE",
-+            FunAction::GojoRedMax => "ROUGE MAX",
-+            FunAction::GojoTeleport => "TELEPORTATION",
-+            FunAction::GojoTaunt => "PROVOCATION",
++            FunAction::Explosion => "EXPLOSION AHEAD",
++            FunAction::Meteors => "METEOR SHOWER",
++            FunAction::ClearPeds => "PEDESTRIANS CLEARED",
++            FunAction::GojoBlue => "BLUE",
++            FunAction::GojoRed => "RED",
++            FunAction::GojoPurple => "HOLLOW PURPLE",
++            FunAction::GojoBlueBlast => "QUICK BLUE",
++            FunAction::GojoBlueMax => "MAX BLUE",
++            FunAction::GojoRedPistol => "RED PISTOL",
++            FunAction::GojoRedSmash => "RED SMASH",
++            FunAction::GojoRedMax => "MAX RED",
++            FunAction::GojoTeleport => "TELEPORT",
++            FunAction::GojoTaunt => "TAUNT",
 +            FunAction::GojoTakedown => "TAKE-DOWN",
-+            FunAction::GojoDomain => "EXTENSION DU TERRITOIRE",
-+            FunAction::GojoDomainFlash => "DOMAINE 0.2 SECONDE",
++            FunAction::GojoDomain => "DOMAIN EXPANSION",
++            FunAction::GojoDomainFlash => "0.2-SECOND DOMAIN",
 +        }
 +    }
 +}
@@ -24193,8 +24197,8 @@ index 0000000..ca9180e
 +
 +pub(crate) fn guard_weapon_label() -> String {
 +    match GUARD_WEAPON.load(Ordering::Relaxed) {
-+        0 => "AUCUNE".to_owned(),
-+        i => guard_weapons().get(i as usize - 1).map_or_else(|| "AUCUNE".to_owned(), |w| w.label.clone()),
++        0 => "NONE".to_owned(),
++        i => guard_weapons().get(i as usize - 1).map_or_else(|| "NONE".to_owned(), |w| w.label.clone()),
 +    }
 +}
 +
@@ -24212,10 +24216,10 @@ index 0000000..ca9180e
 +/// from the San Andreas mod's Gojo.dff for the black T-shirt and wide white trousers of the player's image,
 +/// docs/custom/GOJO_VISAGES.md). A look whose variable is unset is skipped. Cosmetic: Reset All leaves it.
 +pub const GOJO_LOOKS: [(&str, &str); 4] = [
-+    ("BANDEAU", "LARP_MOD_MODEL"),
-+    ("YEUX, CHEVEUX TOMBANTS", "LARP_MOD_MODEL_EYES"),
-+    ("REALISTE (KNIVESOUT)", "LARP_MOD_MODEL_REAL"),
-+    ("T-SHIRT NOIR, PANTALON BLANC", "LARP_MOD_MODEL_TSHIRT"),
++    ("BLINDFOLD", "LARP_MOD_MODEL"),
++    ("EYES, HAIR DOWN", "LARP_MOD_MODEL_EYES"),
++    ("REALISTIC (KNIVESOUT)", "LARP_MOD_MODEL_REAL"),
++    ("BLACK T-SHIRT, WHITE PANTS", "LARP_MOD_MODEL_TSHIRT"),
 +];
 +
 +/// The look chosen; `u32::MAX` until first read, then `LARP_MOD_MODEL_LOOK` (0 to 3; or bandeau, yeux, realiste,
@@ -24274,7 +24278,7 @@ index 0000000..ca9180e
 +pub(crate) fn gojo_look_label() -> String {
 +    let at = gojo_look();
 +    if (0..GOJO_LOOKS.len()).filter(|&i| gojo_look_there(i)).count() <= 1 {
-+        return format!("{} (SEUL MODELE PREPARE)", GOJO_LOOKS[at].0);
++        return format!("{} (ONLY MODEL READY)", GOJO_LOOKS[at].0);
 +    }
 +    GOJO_LOOKS[at].0.to_owned()
 +}
@@ -24907,7 +24911,7 @@ index 0000000..ca9180e
 +}
 diff --git a/crates/larp-modmenu/src/garments.rs b/crates/larp-modmenu/src/garments.rs
 new file mode 100644
-index 0000000..954c9fe
+index 0000000..ee45096
 --- /dev/null
 +++ b/crates/larp-modmenu/src/garments.rs
 @@ -0,0 +1,136 @@
@@ -24926,22 +24930,22 @@ index 0000000..954c9fe
 +
 +/// The page's categories: the file's key, the label shown.
 +pub const CATEGORIES: [(&str, &str); 13] = [
-+    ("hauts", "T-SHIRTS ET DEBARDEURS"),
-+    ("chemises", "CHEMISES"),
-+    ("sweats", "SWEATS"),
-+    ("vestes", "VESTES"),
-+    ("bas", "PANTALONS ET SHORTS"),
++    ("hauts", "T-SHIRTS AND TANK TOPS"),
++    ("chemises", "SHIRTS"),
++    ("sweats", "SWEATSHIRTS"),
++    ("vestes", "JACKETS"),
++    ("bas", "PANTS AND SHORTS"),
 +    // Lucia's dresses, skirts and one-piece garments (in the lower layer's slot).
-+    ("robes", "ROBES ET JUPES"),
-+    ("chaussures", "CHAUSSURES"),
-+    ("chapeaux", "CHAPEAUX ET MASQUES"),
-+    ("lunettes", "LUNETTES"),
-+    ("bijoux", "MONTRES ET BIJOUX"),
-+    ("gilets", "GILETS"),
++    ("robes", "DRESSES AND SKIRTS"),
++    ("chaussures", "SHOES"),
++    ("chapeaux", "HATS AND MASKS"),
++    ("lunettes", "GLASSES"),
++    ("bijoux", "WATCHES AND JEWELLERY"),
++    ("gilets", "VESTS"),
 +    // Hair styles: of Jason's body layer, the one of his hair's type in place (his own: LA SIENNE).
-+    ("coiffures", "COIFFURES"),
++    ("coiffures", "HAIRSTYLES"),
 +    // Beards, the same way; RASE (variant 0) takes the beard's place and puts nothing on.
-+    ("barbes", "BARBES"),
++    ("barbes", "BEARDS"),
 +];
 +
 +/// A garment of the file.
@@ -25049,10 +25053,10 @@ index 0000000..954c9fe
 +}
 diff --git a/crates/larp-modmenu/src/lib.rs b/crates/larp-modmenu/src/lib.rs
 new file mode 100644
-index 0000000..631f00c
+index 0000000..a51b94c
 --- /dev/null
 +++ b/crates/larp-modmenu/src/lib.rs
-@@ -0,0 +1,1287 @@
+@@ -0,0 +1,1399 @@
 +//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY: PERSONAL MOD MENU, the player's in-game menu.
 +//!
 +//! This crate is the menu's model: its pages, the cursor, the settings, the notices and what is drawn
@@ -25282,9 +25286,9 @@ index 0000000..631f00c
 +        match id {
 +            ActionId::Save => {
 +                let said = match config::save(&self.config) {
-+                    Ok(Some(_)) => "REGLAGES ENREGISTRES",
-+                    Ok(None) => "PAS DE FICHIER DE REGLAGES (LANCEUR)",
-+                    Err(_) => "ENREGISTREMENT IMPOSSIBLE",
++                    Ok(Some(_)) => "SETTINGS SAVED",
++                    Ok(None) => "NO SETTINGS FILE (LAUNCHER)",
++                    Err(_) => "COULD NOT SAVE",
 +                };
 +                self.say(said);
 +            }
@@ -25298,65 +25302,65 @@ index 0000000..631f00c
 +                GAME_CHEAT.store(0, Ordering::Relaxed);
 +                features::reset();
 +                self.config = Config::default();
-+                self.say("RESET ALL : TOUT EST DESACTIVE");
++                self.say("RESET ALL : EVERYTHING OFF");
 +            }
 +            ActionId::Close => return Some(false),
 +            ActionId::FillHealth => {
 +                FILL_HEALTH.store(true, Ordering::Relaxed);
-+                self.say("VIE AU MAXIMUM DEMANDEE");
++                self.say("FULL HEALTH REQUESTED");
 +            }
 +            ActionId::Spawn(n) => {
 +                SPAWN.store(n, Ordering::Relaxed);
 +                tracing::info!(cheat = n, "mod menu: vehicle asked for");
-+                self.say(format!("VEHICULE DU CHEAT {n} DEMANDE"));
++                self.say(format!("CHEAT {n} VEHICLE REQUESTED"));
 +            }
 +            ActionId::GameCheat(n) => {
 +                GAME_CHEAT.store(n + 1, Ordering::Relaxed);
 +                tracing::info!(cheat = n, "mod menu: game cheat asked for");
-+                self.say(format!("CHEAT DU JEU {n} DEMANDE"));
++                self.say(format!("GAME CHEAT {n} REQUESTED"));
 +            }
 +            ActionId::Weather(h) => {
 +                features::ask_weather(h);
 +                tracing::info!(weather = format_args!("{h:#x}"), "mod menu: weather asked for");
-+                self.say(if h == features::WEATHER_NORMAL { "METEO NORMALE DEMANDEE".to_owned() } else { format!("METEO {h:08X} DEMANDEE") });
++                self.say(if h == features::WEATHER_NORMAL { "NORMAL WEATHER REQUESTED".to_owned() } else { format!("WEATHER {h:08X} REQUESTED") });
 +            }
 +            ActionId::Hour(h) => {
 +                features::ask_hour(h);
 +                tracing::info!(hour = h, "mod menu: hour asked for");
-+                self.say(format!("HEURE : {h:02} H DEMANDEE"));
++                self.say(format!("TIME : {h:02}:00 REQUESTED"));
 +            }
 +            ActionId::Revive => {
 +                features::ask_revive();
-+                self.say("REANIMATION DEMANDEE");
++                self.say("REVIVE REQUESTED");
 +            }
 +            ActionId::Armour => {
 +                features::ask_armour();
-+                self.say("ARMURE AU MAXIMUM DEMANDEE");
++                self.say("FULL ARMOUR REQUESTED");
 +            }
 +            ActionId::Up => {
 +                features::ask_up();
-+                self.say("TELEPORT : +50 M DEMANDE");
++                self.say("TELEPORT : +50 M REQUESTED");
 +            }
 +            ActionId::GiveCollection(h) => {
 +                features::ask_collection(h);
 +                tracing::info!(collection = format_args!("{h:#010x}"), name = label, "mod menu: weapon collection asked for");
-+                self.say(format!("{label} : DEMANDE"));
++                self.say(format!("{label} : REQUESTED"));
 +            }
 +            ActionId::Equip(h) => {
 +                features::ask_equip(h);
 +                tracing::info!(weapon = format_args!("{h:#010x}"), name = label, "mod menu: weapon asked for");
-+                self.say(format!("{label} : EQUIPEE SI TU L AS"));
++                self.say(format!("{label} : EQUIPPED IF YOU HAVE IT"));
 +            }
 +            ActionId::Give(c) => {
 +                features::ask_give(c);
 +                tracing::info!(collection = format_args!("{c:#010x}"), name = label, "mod menu: weapon give asked for");
 +                // The weapon of its kind the character carried goes to the car's trunk.
-+                self.say(format!("{label} : DONNEE, L ANCIENNE AU COFFRE"));
++                self.say(format!("{label} : GIVEN, OLD ONE TO THE TRUNK"));
 +            }
 +            ActionId::Drop(t) => {
 +                features::ask_drop(t);
 +                tracing::info!(pickup = format_args!("{t:#010x}"), name = label, "mod menu: weapon pickup asked for");
-+                self.say(format!("{label} : POSEE DEVANT TOI"));
++                self.say(format!("{label} : DROPPED IN FRONT OF YOU"));
 +            }
 +            ActionId::Teleport(g, i) => match places::place(g, i) {
 +                Some(p) => {
@@ -25364,109 +25368,109 @@ index 0000000..631f00c
 +                    tracing::info!(name = label, x = p.x, y = p.y, z = p.z, "mod menu: teleport to a place asked for");
 +                    self.say(format!("TELEPORT : {label}"));
 +                }
-+                None => self.say("LIEU INTROUVABLE"),
++                None => self.say("PLACE NOT FOUND"),
 +            },
 +            ActionId::Waypoint => {
 +                features::ask_waypoint();
-+                self.say("TELEPORT : VERS LE POINT DE REPERE");
++                self.say("TELEPORT : TO THE WAYPOINT");
 +            }
 +            ActionId::Forward => {
 +                features::ask_forward();
-+                self.say("TELEPORT : 5 M DEVANT");
++                self.say("TELEPORT : 5 M FORWARD");
 +            }
 +            ActionId::Wear(h) => {
 +                let off = features::ask_wear(h);
 +                tracing::info!(garment = format_args!("{h:#010x}"), name = label, off, "mod menu: garment asked for");
-+                let label = label.trim_end_matches(" (PORTE)");
-+                self.say(if off { format!("{label} : RETIRE") } else { format!("{label} : PORTE (TEMPORAIRE)") });
++                let label = label.trim_end_matches(" (WORN)");
++                self.say(if off { format!("{label} : TAKEN OFF") } else { format!("{label} : WORN (TEMPORARY)") });
 +            }
 +            ActionId::PlayerModel(m) => {
 +                features::ask_player_model(m);
 +                tracing::info!(model = format_args!("{m:#018x}"), name = label, "mod menu: player model asked for");
-+                self.say(if m == crate::peds::JASON_MODEL { "RETOUR A JASON DEMANDE".to_string() } else { format!("{label} : CREATION PUIS PRISE EN MAIN") });
++                self.say(if m == crate::peds::JASON_MODEL { "BACK TO JASON REQUESTED".to_string() } else { format!("{label} : CREATED, THEN TAKEN OVER") });
 +            }
 +            ActionId::Unwear(who, c) => {
 +                features::ask_unwear(who, c);
 +                tracing::info!(who, category = c, "mod menu: category taken off");
-+                self.say(format!("{} : {} RETIRE", crate::garments::CHARACTERS[who as usize & 1], crate::garments::CATEGORIES.get(c as usize).map_or("", |(_, l)| *l)));
++                self.say(format!("{} : {} TAKEN OFF", crate::garments::CHARACTERS[who as usize & 1], crate::garments::CATEGORIES.get(c as usize).map_or("", |(_, l)| *l)));
 +            }
 +            ActionId::Bodyguard(model) => {
 +                features::ask_bodyguard(model);
 +                tracing::info!(model = format_args!("{model:016x}"), name = label, "mod menu: bodyguard asked for");
-+                self.say(format!("GARDE : {label} DEMANDE"));
++                self.say(format!("GUARD : {label} REQUESTED"));
 +            }
 +            ActionId::Recruit => {
 +                features::ask_recruit();
 +                tracing::info!("mod menu: nearest pedestrian asked as a bodyguard");
-+                self.say("GARDE : PIETON LE PLUS PROCHE DEMANDE");
++                self.say("GUARD : NEAREST PEDESTRIAN REQUESTED");
 +            }
 +            ActionId::GuardsAway => {
 +                features::ask_guards_away();
 +                tracing::info!("mod menu: bodyguards sent away");
-+                self.say("GARDES DU CORPS RENVOYES");
++                self.say("BODYGUARDS DISMISSED");
 +            }
 +            ActionId::GuardOrder(order) => {
 +                features::ask_guard_order(order);
 +                self.say(match order {
-+                    1 => "GARDES : ILS VOUS SUIVENT",
-+                    2 => "GARDES : ILS ATTENDENT ICI",
-+                    3 => "GARDES : LE PLUS PROCHE RENVOYE",
-+                    5 => "GARDES : COMPORTEMENT DE LUCIA COPIE",
-+                    _ => "GARDES : LE DERNIER RENVOYE",
++                    1 => "GUARDS : FOLLOWING YOU",
++                    2 => "GUARDS : WAITING HERE",
++                    3 => "GUARDS : NEAREST DISMISSED",
++                    5 => "GUARDS : LUCIA BEHAVIOUR COPIED",
++                    _ => "GUARDS : LAST ONE DISMISSED",
 +                });
 +            }
 +            ActionId::KeepOutfit => match { let (who, elements) = features::look_elements(); outfits::keep(crate::garments::CHARACTERS[who as usize & 1], elements) } {
 +                Some(name) => {
 +                    tracing::info!(name, "mod menu: outfit kept");
-+                    self.say(format!("{name} ENREGISTREE"));
++                    self.say(format!("{name} SAVED"));
 +                }
-+                None => self.say("RIEN A ENREGISTRER (CHANGER UNE PIECE D ABORD)"),
++                None => self.say("NOTHING TO SAVE (CHANGE A PIECE FIRST)"),
 +            },
 +            ActionId::WearSaved(i) => match outfits::list().into_iter().nth(i as usize) {
 +                Some(o) => {
 +                    tracing::info!(name = o.name, elements = o.elements.len(), "mod menu: kept outfit asked for");
 +                    let who = features::ask_look_set(o.elements);
-+                    self.say(format!("{} : DEMANDEE ({})", o.name, crate::garments::CHARACTERS[who as usize & 1]));
++                    self.say(format!("{} : REQUESTED ({})", o.name, crate::garments::CHARACTERS[who as usize & 1]));
 +                }
-+                None => self.say("TENUE INTROUVABLE"),
++                None => self.say("OUTFIT NOT FOUND"),
 +            },
 +            ActionId::DeleteSaved(i) => match outfits::delete(i as usize) {
 +                Some(name) => {
 +                    tracing::info!(name, "mod menu: kept outfit deleted");
-+                    self.say(format!("{name} SUPPRIMEE"));
++                    self.say(format!("{name} DELETED"));
 +                }
-+                None => self.say("PAS SUPPRIMEE"),
++                None => self.say("NOT DELETED"),
 +            },
 +            ActionId::LookReset(who) => {
 +                features::ask_look_reset(who);
 +                tracing::info!(who, "mod menu: own outfit asked for");
-+                self.say(format!("{} : TENUE D ORIGINE REMISE", crate::garments::CHARACTERS[who as usize & 1]));
++                self.say(format!("{} : OWN OUTFIT BACK ON", crate::garments::CHARACTERS[who as usize & 1]));
 +            }
 +            ActionId::Outfit(h) => {
 +                features::ask_outfit(h);
 +                tracing::info!(outfit = format_args!("{h:#010x}"), name = label, "mod menu: outfit asked for");
-+                self.say(format!("{label} : DEMANDEE"));
++                self.say(format!("{label} : REQUESTED"));
 +            }
 +            ActionId::World(a) => {
 +                features::ask_world(a);
 +                tracing::info!(action = ?a, "mod menu: world action asked for");
-+                self.say(format!("{label} : DEMANDE"));
++                self.say(format!("{label} : REQUESTED"));
 +            }
 +            ActionId::Fun(a) => {
 +                features::ask_fun(a);
 +                tracing::info!(action = ?a, "mod menu: fun action asked for");
-+                self.say(format!("{} DEMANDE", a.label()));
++                self.say(format!("{} REQUESTED", a.label()));
 +            }
 +            ActionId::Vehicle(a) => {
 +                features::ask_vehicle(a);
 +                tracing::info!(action = ?a, "mod menu: vehicle action asked for");
-+                self.say(format!("{} DEMANDE", a.label()));
++                self.say(format!("{} REQUESTED", a.label()));
 +            }
 +            ActionId::SpawnModel(model) => {
 +                SPAWN_NAME.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&label.to_owned());
 +                SPAWN_MODEL.store(model, Ordering::Relaxed);
 +                tracing::info!(name = label, "mod menu: catalogue vehicle asked for");
-+                self.say(format!("{label} DEMANDE"));
++                self.say(format!("{label} REQUESTED"));
 +            }
 +        }
 +        None
@@ -25478,18 +25482,18 @@ index 0000000..631f00c
 +                let on = !INFINITE_HEALTH.load(Ordering::Relaxed);
 +                INFINITE_HEALTH.store(on, Ordering::Relaxed);
 +                tracing::info!(on, "mod menu: infinite health");
-+                self.say(if on { "VIE INFINIE : OUI (EXPLOSIONS : NON)" } else { "VIE INFINIE : NON" });
++                self.say(if on { "INFINITE HEALTH : YES (EXPLOSIONS : NO)" } else { "INFINITE HEALTH : NO" });
 +            }
 +            ToggleId::GodMode => {
 +                let on = !GOD_MODE.load(Ordering::Relaxed);
 +                GOD_MODE.store(on, Ordering::Relaxed);
 +                tracing::info!(on, "mod menu: god mode");
-+                self.say(if on { "GOD MODE : OUI (INVINCIBLE DU JEU)" } else { "GOD MODE : NON" });
++                self.say(if on { "GOD MODE : YES (GAME INVINCIBILITY)" } else { "GOD MODE : NO" });
 +            }
 +            ToggleId::Feature(f) => {
 +                let on = features::flip(f);
 +                tracing::info!(feature = ?f, on, "mod menu: native function");
-+                self.say(format!("{} : {}", f.label(), if on { "OUI" } else { "NON" }));
++                self.say(format!("{} : {}", f.label(), if on { "YES" } else { "NO" }));
 +            }
 +        }
 +    }
@@ -25497,30 +25501,30 @@ index 0000000..631f00c
 +    fn info(&self, id: InfoId) -> String {
 +        match id {
 +            InfoId::Version => format!("VERSION {VERSION} (PHASE 2 : INTERFACE)"),
-+            InfoId::Keys => "CLAVIER : F4, FLECHES, ENTREE, RETOUR, ECHAP".to_owned(),
-+            InfoId::Pad => "MANETTE : L3+R3, CROIX, A, B".to_owned(),
++            InfoId::Keys => "KEYS : F4, ARROWS, ENTER, BACKSPACE, ESC".to_owned(),
++            InfoId::Pad => "PAD : L3+R3, D-PAD, A, B".to_owned(),
 +            InfoId::Status => {
 +                if self.status.is_empty() {
-+                    "MESURES : -".to_owned()
++                    "STATS : -".to_owned()
 +                } else {
-+                    format!("MESURES : {}", self.status)
++                    format!("STATS : {}", self.status)
 +                }
 +            }
 +            InfoId::Config => match config::path() {
-+                Some(_) => "REGLAGES : MOD-MENU.TOML (LANCEUR)".to_owned(),
-+                None => "REGLAGES : AUCUN FICHIER".to_owned(),
++                Some(_) => "SETTINGS : MOD-MENU.TOML (LAUNCHER)".to_owned(),
++                None => "SETTINGS : NO FILE".to_owned(),
 +            },
-+            InfoId::NoFavourite => "AUCUN FAVORI POUR L INSTANT".to_owned(),
-+            InfoId::Catalogue => "VEHICULES : LECTURE DU CATALOGUE DU JEU...".to_owned(),
++            InfoId::NoFavourite => "NO FAVORITES YET".to_owned(),
++            InfoId::Catalogue => "VEHICLES : READING THE GAME CATALOGUE...".to_owned(),
 +            InfoId::Spawn => {
 +                let s = SPAWN_STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-+                if s.is_empty() { "CHEATS DU JEU : VEHICULES (MODELES A VOIR)".to_owned() } else { s }
++                if s.is_empty() { "GAME CHEATS : VEHICLES (MODELS TO CHECK)".to_owned() } else { s }
 +            }
-+            InfoId::Weapons => "LISTE DES ARMES ABSENTE (FICHIER LOCAL)".to_owned(),
-+            InfoId::Collections => "UN LOT REMPLACE TES ARMES ACTUELLES".to_owned(),
++            InfoId::Weapons => "NO WEAPON LIST (LOCAL FILE)".to_owned(),
++            InfoId::Collections => "A SET REPLACES YOUR CURRENT WEAPONS".to_owned(),
 +            InfoId::Game => {
 +                let s = GAME_STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-+                if s.is_empty() { "VIE : PAS ENCORE CHERCHEE".to_owned() } else { s }
++                if s.is_empty() { "HEALTH : NOT SEARCHED YET".to_owned() } else { s }
 +            }
 +        }
 +    }
@@ -25541,7 +25545,7 @@ index 0000000..631f00c
 +            let cursor = if row == at { '>' } else { ' ' };
 +            let (value, style) = match item.kind {
 +                Kind::Page(_) => (">".to_owned(), Style::Normal),
-+                Kind::Unavailable(_) => ("A ETUDIER".to_owned(), Style::Disabled),
++                Kind::Unavailable(_) => ("NOT YET".to_owned(), Style::Disabled),
 +                Kind::Setting(id) => (format!("< {} >", self.setting_text(id)), Style::Normal),
 +                Kind::Action(_) => (String::new(), Style::Normal),
 +                Kind::Info(_) => (String::new(), Style::Footer),
@@ -25565,7 +25569,7 @@ index 0000000..631f00c
 +        lines.push((String::new(), Style::Normal));
 +        match &self.notice {
 +            Some((text, _)) => lines.push((text.clone(), Style::Notice)),
-+            None => lines.push((fit("HAUT/BAS  ENTREE  RETOUR  F4 FERME"), Style::Footer)),
++            None => lines.push((fit("UP/DOWN  ENTER  BACK  F4 CLOSE"), Style::Footer)),
 +        }
 +        View { lines, scale: self.config.scale, anchor: self.config.anchor, generation: self.generation }
 +    }
@@ -25719,10 +25723,7 @@ index 0000000..631f00c
 +        }
 +        if vk & 0xFF == 0x71 {
 +            let f = if vk & KEY_SHIFT != 0 { features::Feature::GojoWaterWalk } else { features::Feature::GojoInfinity };
-+            let now = features::flip(f);
-+            let mut m = menu();
-+            m.say(format!("{} {}", f.label(), if now { "ON" } else { "OFF" }));
-+            m.generation += 1;
++            flip_gojo(f);
 +            return true;
 +        }
 +    }
@@ -25754,6 +25755,9 @@ index 0000000..631f00c
 +    pub b: u32,
 +    pub lb: u32,
 +    pub rb: u32,
++    /// The other two face buttons (GOJO's techniques under RB).
++    pub x: u32,
++    pub y: u32,
 +    /// The sticks' clicks (L3, R3): both together open and close the menu.
 +    pub l3: u32,
 +    pub r3: u32,
@@ -25822,6 +25826,79 @@ index 0000000..631f00c
 +    Strip(u32),
 +    /// The pads without `strip` and with `add` (a stick's click held back by the combination, then given late).
 +    Adjust { strip: u32, add: u32 },
++    /// The menu is open: the pads without these buttons (the menu's own), the sticks and triggers as they are, so
++    /// the character still moves (11/12, the player).
++    Open(u32),
++}
++
++/// What a GOJO combination on the pad does.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum GojoPad {
++    Technique(features::FunAction),
++    Switch(features::Feature),
++}
++
++/// GOJO SATORU's techniques on the pad (11/12, the player: "maintenir R1 avec les flèches"): RB held, then a D-pad
++/// direction or a face button; LB held too gives the stronger layer, as Shift and Ctrl do on the keyboard.
++pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> [(u32, GojoPad); 8] {
++    use features::{Feature as F, FunAction as T};
++    use GojoPad::{Switch, Technique};
++    if strong {
++        [
++            (bits.left, Technique(T::GojoBlueMax)),
++            (bits.right, Technique(T::GojoRedMax)),
++            (bits.down, Technique(T::GojoDomain)),
++            (bits.up, Technique(T::GojoDomainFlash)),
++            (bits.y, Switch(F::GojoWaterWalk)),
++            (bits.x, Technique(T::GojoRedSmash)),
++            (bits.b, Technique(T::GojoBlueBlast)),
++            (bits.a, Technique(T::GojoTaunt)),
++        ]
++    } else {
++        [
++            (bits.left, Technique(T::GojoBlue)),
++            (bits.right, Technique(T::GojoRed)),
++            (bits.down, Technique(T::GojoPurple)),
++            (bits.up, Technique(T::GojoTeleport)),
++            (bits.y, Switch(F::GojoInfinity)),
++            (bits.x, Technique(T::GojoRedPistol)),
++            (bits.b, Technique(T::GojoTakedown)),
++            (bits.a, Technique(T::GojoTaunt)),
++        ]
++    }
++}
++
++/// One pad poll of GOJO's combinations: what the presses ask for, and the buttons kept from the title. `kept` carries
++/// the buttons pressed under RB from poll to poll: each stays away from the title until it is let go, even once RB
++/// is (else letting RB go first would give the title a jump or a punch). RB itself always reaches the title.
++pub fn gojo_pad_step(buttons: u32, pressed: u32, bits: &PadBits, kept: &mut u32) -> (Vec<GojoPad>, u32) {
++    let rb = buttons & bits.rb == bits.rb && bits.rb != 0;
++    let combo = bits.left | bits.right | bits.down | bits.up | bits.y | bits.x | bits.b | bits.a;
++    let mut asked = Vec::new();
++    if rb {
++        let strong = buttons & bits.lb == bits.lb && bits.lb != 0;
++        for (bit, what) in gojo_pad_layout(bits, strong) {
++            if bit != 0 && pressed & bit != 0 {
++                asked.push(what);
++            }
++        }
++        *kept |= buttons & combo;
++    }
++    *kept &= buttons;
++    (asked, *kept)
++}
++
++/// The buttons the open menu takes from the title: its own (D-pad, A, B) and the sticks' clicks of its combination.
++pub fn menu_buttons(bits: &PadBits) -> u32 {
++    bits.up | bits.down | bits.left | bits.right | bits.a | bits.b | bits.l3 | bits.r3
++}
++
++/// SKIN GOJO's switches (INFINITY, WALK ON WATER), from a key or the pad: flipped, said in the menu's notice.
++fn flip_gojo(f: features::Feature) {
++    let now = features::flip(f);
++    let mut m = menu();
++    m.say(format!("{} {}", f.label(), if now { "ON" } else { "OFF" }));
++    m.generation += 1;
 +}
 +
 +static PAD_WAS_OPEN: AtomicBool = AtomicBool::new(false);
@@ -25838,36 +25915,34 @@ index 0000000..631f00c
 +    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 +    let before = BEFORE.swap(buttons, Ordering::Relaxed);
 +    let pressed = buttons & !before;
-+    let held = |b: u32| buttons & b == b;
 +    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
 +    let (toggle, hide, add) = chord_step(&mut CHORD.lock().unwrap_or_else(|e| e.into_inner()), buttons, pressed, bits.l3 | bits.r3, now, is_open());
 +    if toggle {
 +        handle(Event::Toggle);
-+        return pad_after(buttons);
++        return pad_after(buttons, bits);
 +    }
-+    // GOJO SATORU's techniques: LB+RB with left (BLEU), right (ROUGE), down (VIOLET), A (TELEPORTATION), B (EXTENSION
-+    // DU TERRITOIRE), menu closed, SKIN GOJO on.
-+    if !is_open() && held(bits.lb | bits.rb) && features::on(features::Feature::GojoSkin) {
-+        for (bit, t) in [
-+            (bits.left, features::FunAction::GojoBlue),
-+            (bits.right, features::FunAction::GojoRed),
-+            (bits.down, features::FunAction::GojoPurple),
-+            (bits.a, features::FunAction::GojoTeleport),
-+            (bits.b, features::FunAction::GojoDomain),
-+        ] {
-+            if pressed & bit != 0 {
-+                features::ask_fun(t);
-+            }
++    // GOJO SATORU's techniques on the pad: RB held with the D-pad or a face button (LB too: the stronger ones), menu
++    // closed, SKIN GOJO on (`gojo_pad_step`).
++    static GOJO_KEPT: AtomicU32 = AtomicU32::new(0);
++    let mut kept = GOJO_KEPT.load(Ordering::Relaxed);
++    let gojo = !is_open() && features::on(features::Feature::GojoSkin);
++    let (asked, gojo_strip) = gojo_pad_step(if gojo { buttons } else { buttons & !bits.rb }, pressed, bits, &mut kept);
++    GOJO_KEPT.store(kept, Ordering::Relaxed);
++    for what in asked {
++        match what {
++            GojoPad::Technique(t) => features::ask_fun(t),
++            GojoPad::Switch(f) => flip_gojo(f),
 +        }
 +    }
 +    if !is_open() {
-+        let after = pad_after(buttons);
-+        if hide | add == 0 {
++        let after = pad_after(buttons, bits);
++        let strip = hide | gojo_strip;
++        if strip | add == 0 {
 +            return after;
 +        }
 +        return match after {
-+            PadUse::Strip(s) => PadUse::Adjust { strip: s | hide, add },
-+            _ => PadUse::Adjust { strip: hide, add },
++            PadUse::Strip(s) => PadUse::Adjust { strip: s | strip, add },
++            _ => PadUse::Adjust { strip, add },
 +        };
 +    }
 +    for (bit, event) in [
@@ -25882,14 +25957,14 @@ index 0000000..631f00c
 +            handle(event);
 +        }
 +    }
-+    pad_after(buttons)
++    pad_after(buttons, bits)
 +}
 +
 +/// What the title may see once this poll's events are applied.
-+fn pad_after(buttons: u32) -> PadUse {
++fn pad_after(buttons: u32, bits: &PadBits) -> PadUse {
 +    if is_open() {
 +        PAD_WAS_OPEN.store(true, Ordering::Relaxed);
-+        return PadUse::Idle;
++        return PadUse::Open(menu_buttons(bits));
 +    }
 +    if PAD_WAS_OPEN.swap(false, Ordering::Relaxed) {
 +        PAD_STRIP.store(buttons, Ordering::Relaxed);
@@ -26231,7 +26306,7 @@ index 0000000..631f00c
 +    #[test]
 +    fn every_line_of_every_page_fits_and_can_be_drawn() {
 +        let mut m = Menu::new(Config::default());
-+        m.status = "FPS 24.8  RAM LIBRE 6100 MO".to_owned();
++        m.status = "FPS 24.8  RAM FREE 6100 MB".to_owned();
 +        for page in pages::ALL {
 +            let n = pages::items(page).len().max(1);
 +            for at in 0..n {
@@ -26256,10 +26331,51 @@ index 0000000..631f00c
 +    #[test]
 +    fn pad_combination_opens_and_the_title_sees_idle_pads() {
 +        // (the global menu: enabled() is false in tests, so pad() and handle() do nothing)
-+        let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 16, b: 32, lb: 64, rb: 128, l3: 256, r3: 512 };
++        let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 16, b: 32, lb: 64, rb: 128, x: 1024, y: 2048, l3: 256, r3: 512 };
 +        assert_eq!(pad(256 | 512, &bits), PadUse::Title, "without LARP_MOD_MENU nothing happens");
 +        assert_eq!(keys_for_title(vec![0x1B]), vec![0x1B]);
 +        assert!(!is_open());
++        assert_eq!(menu_buttons(&bits), 1 | 2 | 4 | 8 | 16 | 32 | 256 | 512, "the open menu leaves LB, RB, X, Y to the title");
++    }
++
++    #[test]
++    fn gojo_pad_rb_and_lb_rb_layers_keep_their_buttons_from_the_title() {
++        use features::{Feature as F, FunAction as T};
++        let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 16, b: 32, lb: 64, rb: 128, x: 1024, y: 2048, l3: 256, r3: 512 };
++        let mut kept = 0;
++        // Left alone: nothing, nothing kept.
++        assert_eq!(gojo_pad_step(4, 4, &bits, &mut kept), (vec![], 0));
++        // RB, then RB + left: BLUE; left kept from the title, RB not.
++        assert_eq!(gojo_pad_step(128, 128, &bits, &mut kept), (vec![], 0));
++        assert_eq!(gojo_pad_step(128 | 4, 4, &bits, &mut kept), (vec![GojoPad::Technique(T::GojoBlue)], 4));
++        // RB let go first: left stays away until it is let go too.
++        assert_eq!(gojo_pad_step(4, 0, &bits, &mut kept), (vec![], 4));
++        assert_eq!(gojo_pad_step(0, 0, &bits, &mut kept), (vec![], 0));
++        // Each direction and face button, alone and with LB.
++        let one = |b: u32, strong: bool| {
++            let mut k = 0;
++            let held = 128 | if strong { 64 } else { 0 };
++            gojo_pad_step(held | b, b, &bits, &mut k).0
++        };
++        assert_eq!(one(8, false), vec![GojoPad::Technique(T::GojoRed)]);
++        assert_eq!(one(2, false), vec![GojoPad::Technique(T::GojoPurple)]);
++        assert_eq!(one(1, false), vec![GojoPad::Technique(T::GojoTeleport)]);
++        assert_eq!(one(2048, false), vec![GojoPad::Switch(F::GojoInfinity)]);
++        assert_eq!(one(1024, false), vec![GojoPad::Technique(T::GojoRedPistol)]);
++        assert_eq!(one(32, false), vec![GojoPad::Technique(T::GojoTakedown)]);
++        assert_eq!(one(16, false), vec![GojoPad::Technique(T::GojoTaunt)]);
++        assert_eq!(one(4, true), vec![GojoPad::Technique(T::GojoBlueMax)]);
++        assert_eq!(one(8, true), vec![GojoPad::Technique(T::GojoRedMax)]);
++        assert_eq!(one(2, true), vec![GojoPad::Technique(T::GojoDomain)]);
++        assert_eq!(one(1, true), vec![GojoPad::Technique(T::GojoDomainFlash)]);
++        assert_eq!(one(2048, true), vec![GojoPad::Switch(F::GojoWaterWalk)]);
++        assert_eq!(one(1024, true), vec![GojoPad::Technique(T::GojoRedSmash)]);
++        assert_eq!(one(32, true), vec![GojoPad::Technique(T::GojoBlueBlast)]);
++        // Every technique and switch of the keyboard is on the pad.
++        let mut all: Vec<GojoPad> = [false, true].iter().flat_map(|&s| gojo_pad_layout(&bits, s).map(|(_, w)| w)).collect();
++        all.sort_by_key(|w| format!("{w:?}"));
++        all.dedup();
++        assert_eq!(all.len(), 15);
 +    }
 +
 +    #[test]
@@ -28537,7 +28653,7 @@ index 0000000..a634eff
 +}
 diff --git a/crates/larp-modmenu/src/pages.rs b/crates/larp-modmenu/src/pages.rs
 new file mode 100644
-index 0000000..53a6a80
+index 0000000..d982ac4
 --- /dev/null
 +++ b/crates/larp-modmenu/src/pages.rs
 @@ -0,0 +1,775 @@
@@ -28755,17 +28871,17 @@ index 0000000..53a6a80
 +
 +/// Why a player function is not there yet.
 +/// Why the vehicle and weapon functions are not there yet.
-+const SPAWN: &str = "A ETUDIER : FONCTIONS DU JEU NON TROUVEES";
-+const WORLD: &str = "A ETUDIER : NATIVE PAS ENCORE NOMMEE";
++const SPAWN: &str = "NOT YET : GAME FUNCTIONS NOT FOUND";
++const WORLD: &str = "NOT YET : NATIVE NOT NAMED YET";
 +/// Tried in game (session natives): nothing seen.
-+const NO_EFFECT: &str = "A ETUDIER : SANS EFFET EN JEU";
++const NO_EFFECT: &str = "NOT YET : NO EFFECT IN GAME";
 +
 +/// The main page as the mod ships (10/12/2026 night, the player: "dans le menu F4, tu dois mettre que Gojo Satoru ...
 +/// je vais faire d'autres personnages, juste en dessous de Gojo ... tu m'enlèves tout ce qu'il y a d'autre"): the
 +/// characters, then FERMER. The other pages stay in the code, behind `LARP_MOD_MENU_FULL=1` ([`MAIN`]).
 +const MAIN_CHARACTERS: &[Item] = &[
 +    page("GOJO SATORU", PageId::Gojo),
-+    Item { label: "FERMER", kind: Kind::Action(ActionId::Close) },
++    Item { label: "CLOSE", kind: Kind::Action(ActionId::Close) },
 +];
 +
 +/// Whether the whole menu shows (`LARP_MOD_MENU_FULL=1`), read once; the characters alone otherwise. The tests walk the
@@ -28795,73 +28911,73 @@ index 0000000..53a6a80
 +    page("FAVORITES", PageId::Favourites),
 +    page("SETTINGS", PageId::Settings),
 +    page("DIAGNOSTICS", PageId::Diagnostics),
-+    Item { label: "FERMER", kind: Kind::Action(ActionId::Close) },
++    Item { label: "CLOSE", kind: Kind::Action(ActionId::Close) },
 +];
 +
 +const PLAYER_ITEMS: &[Item] = &[
 +    info(InfoId::Game),
-+    Item { label: "GOD MODE (INVINCIBLE DU JEU)", kind: Kind::Toggle(ToggleId::GodMode) },
-+    Item { label: "VIE INFINIE (EXPERIMENTAL)", kind: Kind::Toggle(ToggleId::InfiniteHealth) },
-+    Item { label: "VIE AU MAXIMUM", kind: Kind::Action(ActionId::FillHealth) },
-+    Item { label: "REANIMER", kind: Kind::Action(ActionId::Revive) },
-+    Item { label: "ARMURE AU MAXIMUM", kind: Kind::Action(ActionId::Armour) },
-+    Item { label: "ENDURANCE INFINIE", kind: Kind::Toggle(ToggleId::Feature(Feature::Stamina)) },
-+    Item { label: "JAMAIS RECHERCHE", kind: Kind::Toggle(ToggleId::Feature(Feature::NeverWanted)) },
-+    Item { label: "LA POLICE M IGNORE", kind: Kind::Toggle(ToggleId::Feature(Feature::PoliceIgnore)) },
-+    Item { label: "TOUT LE MONDE M IGNORE", kind: Kind::Toggle(ToggleId::Feature(Feature::EveryoneIgnore)) },
++    Item { label: "GOD MODE (GAME INVINCIBILITY)", kind: Kind::Toggle(ToggleId::GodMode) },
++    Item { label: "INFINITE HEALTH (EXPERIMENTAL)", kind: Kind::Toggle(ToggleId::InfiniteHealth) },
++    Item { label: "FULL HEALTH", kind: Kind::Action(ActionId::FillHealth) },
++    Item { label: "REVIVE", kind: Kind::Action(ActionId::Revive) },
++    Item { label: "FULL ARMOUR", kind: Kind::Action(ActionId::Armour) },
++    Item { label: "INFINITE STAMINA", kind: Kind::Toggle(ToggleId::Feature(Feature::Stamina)) },
++    Item { label: "NEVER WANTED", kind: Kind::Toggle(ToggleId::Feature(Feature::NeverWanted)) },
++    Item { label: "POLICE IGNORE ME", kind: Kind::Toggle(ToggleId::Feature(Feature::PoliceIgnore)) },
++    Item { label: "EVERYONE IGNORES ME", kind: Kind::Toggle(ToggleId::Feature(Feature::EveryoneIgnore)) },
 +    Item { label: "INVISIBLE", kind: Kind::Toggle(ToggleId::Feature(Feature::Invisible)) },
 +    // The title's cheats 2, 3 and 4 (seen by the player: full health, one wanted star more, one less).
-+    Item { label: "SOIN COMPLET (CHEAT DU JEU)", kind: Kind::Action(ActionId::GameCheat(2)) },
-+    Item { label: "RECHERCHE : +1 ETOILE", kind: Kind::Action(ActionId::GameCheat(3)) },
-+    Item { label: "RECHERCHE : -1 ETOILE", kind: Kind::Action(ActionId::GameCheat(4)) },
-+    Item { label: "PAS DE RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
-+    Item { label: "RESPIRATION INFINIE", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteBreath)) },
-+    Item { label: "SUPER COURSE", kind: Kind::Toggle(ToggleId::Feature(Feature::SuperRun)) },
-+    Item { label: "  MULTIPLICATEUR COURSE", kind: Kind::Setting(SettingId::Multiplier(0)) },
-+    Item { label: "FOCUS INFINI (SI DEBLOQUE)", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteFocus)) },
-+    Item { label: "NETTOYER LE PERSO (SANG, EAU)", kind: Kind::Action(ActionId::World(WorldAction::CleanPlayer)) },
++    Item { label: "FULL HEAL (GAME CHEAT)", kind: Kind::Action(ActionId::GameCheat(2)) },
++    Item { label: "WANTED : +1 STAR", kind: Kind::Action(ActionId::GameCheat(3)) },
++    Item { label: "WANTED : -1 STAR", kind: Kind::Action(ActionId::GameCheat(4)) },
++    Item { label: "NO RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
++    Item { label: "INFINITE BREATH", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteBreath)) },
++    Item { label: "SUPER RUN", kind: Kind::Toggle(ToggleId::Feature(Feature::SuperRun)) },
++    Item { label: "  RUN MULTIPLIER", kind: Kind::Setting(SettingId::Multiplier(0)) },
++    Item { label: "INFINITE FOCUS (IF UNLOCKED)", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteFocus)) },
++    Item { label: "CLEAN CHARACTER (BLOOD, WATER)", kind: Kind::Action(ActionId::World(WorldAction::CleanPlayer)) },
 +    // Not TENUES (the active outfit slot made another: an autosave took it, session 2026-11-30_02-56-59_auto).
-+    page("GARDE-ROBE", PageId::Wardrobe),
-+    page("GARDES DU CORPS", PageId::Bodyguards),
++    page("WARDROBE", PageId::Wardrobe),
++    page("BODYGUARDS", PageId::Bodyguards),
 +    // The title's CHANGE_PLAYER_PED on a character made beside the player's (SET_PLAYER_MODEL only queued into a list
 +    // nothing of this build reads: session 2026-11-30_14-24-20_auto); REVENIR A JASON first in the list.
-+    page("CHANGER DE PERSONNAGE (EXPERIMENTAL)", PageId::PlayerModels),
-+    Item { label: "SUPER SAUT", kind: Kind::Toggle(ToggleId::Feature(Feature::SuperJump)) },
-+    Item { label: "  MULTIPLICATEUR SAUT", kind: Kind::Setting(SettingId::Multiplier(1)) },
++    page("CHANGE CHARACTER (EXPERIMENTAL)", PageId::PlayerModels),
++    Item { label: "SUPER JUMP", kind: Kind::Toggle(ToggleId::Feature(Feature::SuperJump)) },
++    Item { label: "  JUMP MULTIPLIER", kind: Kind::Setting(SettingId::Multiplier(1)) },
 +    // Left stick along the camera, triggers up and down; the right stick still turns the camera.
-+    Item { label: "NO-CLIP (STICK, GACHETTES)", kind: Kind::Toggle(ToggleId::Feature(Feature::NoClip)) },
-+    Item { label: "FIGER LE JOUEUR", kind: Kind::Toggle(ToggleId::Feature(Feature::FreezePlayer)) },
-+    Item { label: "AMENER L AUTRE PERSONNAGE", kind: Kind::Action(ActionId::World(WorldAction::BringOther)) },
-+    Item { label: "RETOUR AVANT LA TELEPORTATION", kind: Kind::Action(ActionId::World(WorldAction::TeleportBack)) },
++    Item { label: "NO-CLIP (STICK, TRIGGERS)", kind: Kind::Toggle(ToggleId::Feature(Feature::NoClip)) },
++    Item { label: "FREEZE PLAYER", kind: Kind::Toggle(ToggleId::Feature(Feature::FreezePlayer)) },
++    Item { label: "BRING THE OTHER CHARACTER", kind: Kind::Action(ActionId::World(WorldAction::BringOther)) },
++    Item { label: "BACK TO BEFORE THE TELEPORT", kind: Kind::Action(ActionId::World(WorldAction::TeleportBack)) },
 +];
 +
 +/// The vehicle the character is in, else the last one it was in (the title's native).
 +const VEHICLE_ITEMS: &[Item] = &[
-+    Item { label: "REPARER LE VEHICULE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Repair)) },
-+    Item { label: "NETTOYER LE VEHICULE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Clean)) },
-+    Item { label: "BOOST AVANT (30 M/S)", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Boost)) },
-+    Item { label: "MONTER DANS LE PLUS PROCHE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EnterNearest)) },
-+    Item { label: "OUVRIR LES PORTES", kind: Kind::Action(ActionId::Vehicle(VehicleAction::OpenDoors)) },
-+    Item { label: "FERMER LES PORTES", kind: Kind::Action(ActionId::Vehicle(VehicleAction::ShutDoors)) },
-+    Item { label: "VERROUILLER", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Lock)) },
-+    Item { label: "DEVERROUILLER", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Unlock)) },
-+    Item { label: "COUPER LE MOTEUR", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EngineOff)) },
-+    Item { label: "ALLUMER LE MOTEUR", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EngineOn)) },
-+    Item { label: "CREVER LES PNEUS", kind: Kind::Action(ActionId::Vehicle(VehicleAction::BurstTyres)) },
-+    Item { label: "PNEUS INCREVABLES", kind: Kind::Toggle(ToggleId::Feature(Feature::BulletproofTyres)) },
-+    Item { label: "PAS DE DEGATS VISIBLES", kind: Kind::Toggle(ToggleId::Feature(Feature::NoVisibleDamage)) },
-+    Item { label: "PUISSANCE (RT)", kind: Kind::Toggle(ToggleId::Feature(Feature::VehiclePower)) },
-+    Item { label: "  MULTIPLICATEUR PUISSANCE", kind: Kind::Setting(SettingId::Multiplier(2)) },
-+    Item { label: "FAIRE EXPLOSER LE VEHICULE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Explode)) },
-+    Item { label: "REMONTER DANS LE DERNIER", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EnterLast)) },
-+    Item { label: "REMETTRE SUR SES ROUES", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Upright)) },
-+    Item { label: "GOD MODE VEHICULE", kind: Kind::Toggle(ToggleId::Feature(Feature::VehicleGod)) },
-+    Item { label: "SANS COLLISION", kind: Kind::Toggle(ToggleId::Feature(Feature::NoCollision)) },
-+    Item { label: "VEHICULE INVISIBLE", kind: Kind::Toggle(ToggleId::Feature(Feature::VehicleInvisible)) },
-+    Item { label: "REPARATION AUTO", kind: Kind::Toggle(ToggleId::Feature(Feature::AutoRepair)) },
-+    Item { label: "ESSENCE INFINIE", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteFuel)) },
-+    Item { label: "FAIRE LE PLEIN", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Refuel)) },
-+    Item { label: "SANS CLE (IMMOBILISEUR COUPE)", kind: Kind::Action(ActionId::Vehicle(VehicleAction::NoKey)) },
++    Item { label: "REPAIR VEHICLE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Repair)) },
++    Item { label: "CLEAN VEHICLE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Clean)) },
++    Item { label: "FORWARD BOOST (30 M/S)", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Boost)) },
++    Item { label: "ENTER THE NEAREST", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EnterNearest)) },
++    Item { label: "OPEN DOORS", kind: Kind::Action(ActionId::Vehicle(VehicleAction::OpenDoors)) },
++    Item { label: "SHUT DOORS", kind: Kind::Action(ActionId::Vehicle(VehicleAction::ShutDoors)) },
++    Item { label: "LOCK", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Lock)) },
++    Item { label: "UNLOCK", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Unlock)) },
++    Item { label: "ENGINE OFF", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EngineOff)) },
++    Item { label: "ENGINE ON", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EngineOn)) },
++    Item { label: "BURST TYRES", kind: Kind::Action(ActionId::Vehicle(VehicleAction::BurstTyres)) },
++    Item { label: "BULLETPROOF TYRES", kind: Kind::Toggle(ToggleId::Feature(Feature::BulletproofTyres)) },
++    Item { label: "NO VISIBLE DAMAGE", kind: Kind::Toggle(ToggleId::Feature(Feature::NoVisibleDamage)) },
++    Item { label: "POWER (RT)", kind: Kind::Toggle(ToggleId::Feature(Feature::VehiclePower)) },
++    Item { label: "  POWER MULTIPLIER", kind: Kind::Setting(SettingId::Multiplier(2)) },
++    Item { label: "BLOW UP VEHICLE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Explode)) },
++    Item { label: "BACK IN THE LAST ONE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::EnterLast)) },
++    Item { label: "FLIP UPRIGHT", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Upright)) },
++    Item { label: "VEHICLE GOD MODE", kind: Kind::Toggle(ToggleId::Feature(Feature::VehicleGod)) },
++    Item { label: "NO COLLISION", kind: Kind::Toggle(ToggleId::Feature(Feature::NoCollision)) },
++    Item { label: "INVISIBLE VEHICLE", kind: Kind::Toggle(ToggleId::Feature(Feature::VehicleInvisible)) },
++    Item { label: "AUTO REPAIR", kind: Kind::Toggle(ToggleId::Feature(Feature::AutoRepair)) },
++    Item { label: "INFINITE FUEL", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteFuel)) },
++    Item { label: "REFUEL", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Refuel)) },
++    Item { label: "NO KEY (IMMOBILIZER OFF)", kind: Kind::Action(ActionId::Vehicle(VehicleAction::NoKey)) },
 +];
 +
 +/// The title's cheats that create a vehicle (each its own model; 12 is 7's model again), in its cheat table.
@@ -28872,184 +28988,184 @@ index 0000000..53a6a80
 +/// game's vehicles (`rows`), named as the game names them.
 +const SPAWNER_ITEMS: &[Item] = &[
 +    Item { label: "SANCHEZ (CHEAT 15)", kind: Kind::Action(ActionId::Spawn(15)) },
-+    todo("CHEATS 7 A 14", "MODELES ABSENTS DE CETTE VERSION"),
-+    todo("TRAINS ET REMORQUES", "LAISSES DE COTE"),
-+    todo("SUPPRIMER LE DERNIER CREE", SPAWN),
++    todo("CHEATS 7 TO 14", "MODELS MISSING IN THIS VERSION"),
++    todo("TRAINS AND TRAILERS", "LEFT OUT"),
++    todo("DELETE THE LAST ONE MADE", SPAWN),
 +];
 +
 +const WEAPON_ITEMS: &[Item] = &[
-+    page("DONNER UNE ARME", PageId::Give),
-+    page("POSER UNE ARME DEVANT", PageId::Drop),
-+    page("LOTS D ARMES", PageId::Collections),
-+    page("EQUIPER UNE ARME", PageId::Equip),
-+    Item { label: "MUNITIONS INFINIES", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteAmmo)) },
-+    Item { label: "CHARGEUR INFINI", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteClip)) },
-+    Item { label: "UN TIR, UN MORT", kind: Kind::Toggle(ToggleId::Feature(Feature::OneHitKill)) },
-+    Item { label: "TIR QUI EFFACE", kind: Kind::Toggle(ToggleId::Feature(Feature::DeleteGun)) },
-+    Item { label: "TIR DE FORCE", kind: Kind::Toggle(ToggleId::Feature(Feature::ForceGun)) },
-+    todo("CHEATS DU JEU 0 ET 1", NO_EFFECT),
++    page("GIVE A WEAPON", PageId::Give),
++    page("DROP A WEAPON AHEAD", PageId::Drop),
++    page("WEAPON SETS", PageId::Collections),
++    page("EQUIP A WEAPON", PageId::Equip),
++    Item { label: "INFINITE AMMO", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteAmmo)) },
++    Item { label: "INFINITE CLIP", kind: Kind::Toggle(ToggleId::Feature(Feature::InfiniteClip)) },
++    Item { label: "ONE HIT KILL", kind: Kind::Toggle(ToggleId::Feature(Feature::OneHitKill)) },
++    Item { label: "DELETE GUN", kind: Kind::Toggle(ToggleId::Feature(Feature::DeleteGun)) },
++    Item { label: "FORCE GUN", kind: Kind::Toggle(ToggleId::Feature(Feature::ForceGun)) },
++    todo("GAME CHEATS 0 AND 1", NO_EFFECT),
 +];
 +
 +const TELEPORT_ITEMS: &[Item] = &[
-+    Item { label: "MONTER DE 50 M (PARACHUTE !)", kind: Kind::Action(ActionId::Up) },
-+    Item { label: "5 M DEVANT", kind: Kind::Action(ActionId::Forward) },
-+    Item { label: "VERS LE POINT DE REPERE", kind: Kind::Action(ActionId::Waypoint) },
-+    Item { label: "LIEUX (PAR CATEGORIE)", kind: Kind::Page(PageId::Places(0)) },
-+    Item { label: "SECRETS ET COLLECTIBLES", kind: Kind::Page(PageId::Places(1)) },
-+    Item { label: "ENREGISTRER LA POSITION", kind: Kind::Action(ActionId::World(WorldAction::SavePosition)) },
-+    Item { label: "ALLER A LA POSITION ENREGISTREE", kind: Kind::Action(ActionId::World(WorldAction::GotoSaved)) },
++    Item { label: "UP 50 M (PARACHUTE !)", kind: Kind::Action(ActionId::Up) },
++    Item { label: "5 M FORWARD", kind: Kind::Action(ActionId::Forward) },
++    Item { label: "TO THE WAYPOINT", kind: Kind::Action(ActionId::Waypoint) },
++    Item { label: "PLACES (BY CATEGORY)", kind: Kind::Page(PageId::Places(0)) },
++    Item { label: "SECRETS AND COLLECTIBLES", kind: Kind::Page(PageId::Places(1)) },
++    Item { label: "SAVE POSITION", kind: Kind::Action(ActionId::World(WorldAction::SavePosition)) },
++    Item { label: "GO TO SAVED POSITION", kind: Kind::Action(ActionId::World(WorldAction::GotoSaved)) },
 +];
 +
 +const WORLD_ITEMS: &[Item] = &[
-+    Item { label: "HEURE : 08 H", kind: Kind::Action(ActionId::Hour(8)) },
-+    Item { label: "HEURE : 12 H", kind: Kind::Action(ActionId::Hour(12)) },
-+    Item { label: "HEURE : 19 H", kind: Kind::Action(ActionId::Hour(19)) },
-+    Item { label: "HEURE : 00 H", kind: Kind::Action(ActionId::Hour(0)) },
-+    Item { label: "HEURE : +1 H", kind: Kind::Action(ActionId::World(WorldAction::HourPlus)) },
-+    Item { label: "HEURE : -1 H", kind: Kind::Action(ActionId::World(WorldAction::HourMinus)) },
-+    Item { label: "FIGER L HEURE", kind: Kind::Toggle(ToggleId::Feature(Feature::FreezeTime)) },
-+    Item { label: "RUES VIDES (PIETONS, VOITURES)", kind: Kind::Toggle(ToggleId::Feature(Feature::EmptyStreets)) },
-+    Item { label: "LES PIETONS FUIENT", kind: Kind::Toggle(ToggleId::Feature(Feature::PedsFlee)) },
-+    Item { label: "PAS DE POLICE AU HASARD", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRandomCops)) },
-+    Item { label: "ZONE NETTOYEE EN CONTINU", kind: Kind::Toggle(ToggleId::Feature(Feature::KeepAreaClear)) },
-+    Item { label: "RUES BONDEES (X2, EXPERIMENTAL)", kind: Kind::Toggle(ToggleId::Feature(Feature::CrowdedStreets)) },
-+    Item { label: "EMEUTE (60 M)", kind: Kind::Toggle(ToggleId::Feature(Feature::Riot)) },
-+    Item { label: "MAINS EN L AIR : LE PLUS PROCHE", kind: Kind::Action(ActionId::World(WorldAction::HandsUpNearest)) },
-+    Item { label: "MAINS EN L AIR : TOUS (40 M)", kind: Kind::Action(ActionId::World(WorldAction::HandsUpAll)) },
-+    Item { label: "REVELER LA CARTE", kind: Kind::Action(ActionId::World(WorldAction::RevealMap)) },
-+    Item { label: "ECLAIR", kind: Kind::Action(ActionId::World(WorldAction::Lightning)) },
-+    Item { label: "GRAVITE : NORMALE", kind: Kind::Action(ActionId::World(WorldAction::GravityNormal)) },
-+    Item { label: "GRAVITE : FAIBLE", kind: Kind::Action(ActionId::World(WorldAction::GravityLow)) },
-+    Item { label: "GRAVITE : TRES FAIBLE", kind: Kind::Action(ActionId::World(WorldAction::GravityVeryLow)) },
-+    Item { label: "GRAVITE : AUCUNE", kind: Kind::Action(ActionId::World(WorldAction::GravityNone)) },
++    Item { label: "TIME : 08:00", kind: Kind::Action(ActionId::Hour(8)) },
++    Item { label: "TIME : 12:00", kind: Kind::Action(ActionId::Hour(12)) },
++    Item { label: "TIME : 19:00", kind: Kind::Action(ActionId::Hour(19)) },
++    Item { label: "TIME : 00:00", kind: Kind::Action(ActionId::Hour(0)) },
++    Item { label: "TIME : +1 H", kind: Kind::Action(ActionId::World(WorldAction::HourPlus)) },
++    Item { label: "TIME : -1 H", kind: Kind::Action(ActionId::World(WorldAction::HourMinus)) },
++    Item { label: "FREEZE TIME", kind: Kind::Toggle(ToggleId::Feature(Feature::FreezeTime)) },
++    Item { label: "EMPTY STREETS (PEDS, CARS)", kind: Kind::Toggle(ToggleId::Feature(Feature::EmptyStreets)) },
++    Item { label: "PEDESTRIANS FLEE", kind: Kind::Toggle(ToggleId::Feature(Feature::PedsFlee)) },
++    Item { label: "NO RANDOM COPS", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRandomCops)) },
++    Item { label: "KEEP AREA CLEAR", kind: Kind::Toggle(ToggleId::Feature(Feature::KeepAreaClear)) },
++    Item { label: "CROWDED STREETS (X2, EXPERIMENTAL)", kind: Kind::Toggle(ToggleId::Feature(Feature::CrowdedStreets)) },
++    Item { label: "RIOT (60 M)", kind: Kind::Toggle(ToggleId::Feature(Feature::Riot)) },
++    Item { label: "HANDS UP : NEAREST", kind: Kind::Action(ActionId::World(WorldAction::HandsUpNearest)) },
++    Item { label: "HANDS UP : ALL (40 M)", kind: Kind::Action(ActionId::World(WorldAction::HandsUpAll)) },
++    Item { label: "REVEAL MAP", kind: Kind::Action(ActionId::World(WorldAction::RevealMap)) },
++    Item { label: "LIGHTNING", kind: Kind::Action(ActionId::World(WorldAction::Lightning)) },
++    Item { label: "GRAVITY : NORMAL", kind: Kind::Action(ActionId::World(WorldAction::GravityNormal)) },
++    Item { label: "GRAVITY : LOW", kind: Kind::Action(ActionId::World(WorldAction::GravityLow)) },
++    Item { label: "GRAVITY : VERY LOW", kind: Kind::Action(ActionId::World(WorldAction::GravityVeryLow)) },
++    Item { label: "GRAVITY : NONE", kind: Kind::Action(ActionId::World(WorldAction::GravityNone)) },
 +    // The title's cheat 6 (seen by the player: the weather changes).
-+    Item { label: "METEO SUIVANTE (CHEAT DU JEU)", kind: Kind::Action(ActionId::GameCheat(6)) },
-+    Item { label: "METEO FIGEE", kind: Kind::Toggle(ToggleId::Feature(Feature::FrozenWeather)) },
-+    Item { label: "PLUIE : FORTE", kind: Kind::Action(ActionId::World(WorldAction::RainHeavy)) },
-+    Item { label: "PLUIE : AUCUNE", kind: Kind::Action(ActionId::World(WorldAction::RainNone)) },
-+    Item { label: "PLUIE : COMME LA METEO", kind: Kind::Action(ActionId::World(WorldAction::RainWeather)) },
-+    Item { label: "VENT : FORT", kind: Kind::Action(ActionId::World(WorldAction::WindStrong)) },
-+    Item { label: "VENT : AUCUN", kind: Kind::Action(ActionId::World(WorldAction::WindNone)) },
-+    Item { label: "VENT : COMME LA METEO", kind: Kind::Action(ActionId::World(WorldAction::WindWeather)) },
-+    Item { label: "RECHERCHE : 1 ETOILE", kind: Kind::Action(ActionId::World(WorldAction::Wanted1)) },
-+    Item { label: "RECHERCHE : 2 ETOILES", kind: Kind::Action(ActionId::World(WorldAction::Wanted2)) },
-+    Item { label: "RECHERCHE : 3 ETOILES", kind: Kind::Action(ActionId::World(WorldAction::Wanted3)) },
-+    Item { label: "RECHERCHE : 4 ETOILES", kind: Kind::Action(ActionId::World(WorldAction::Wanted4)) },
-+    Item { label: "RECHERCHE : 5 ETOILES", kind: Kind::Action(ActionId::World(WorldAction::Wanted5)) },
-+    Item { label: "RECHERCHE : EFFACER", kind: Kind::Action(ActionId::World(WorldAction::WantedClear)) },
-+    Item { label: "RECHERCHE : 6 ETOILES (EXPERIMENTAL)", kind: Kind::Action(ActionId::World(WorldAction::Wanted6)) },
-+    Item { label: "RECHERCHE VERROUILLEE", kind: Kind::Toggle(ToggleId::Feature(Feature::WantedLock)) },
-+    Item { label: "VAGUES : CALMES", kind: Kind::Action(ActionId::World(WorldAction::WavesCalm)) },
-+    Item { label: "VAGUES : FORTES", kind: Kind::Action(ActionId::World(WorldAction::WavesStrong)) },
-+    Item { label: "VAGUES : NORMALES", kind: Kind::Action(ActionId::World(WorldAction::WavesNormal)) },
-+    page("METEO", PageId::Weather),
++    Item { label: "NEXT WEATHER (GAME CHEAT)", kind: Kind::Action(ActionId::GameCheat(6)) },
++    Item { label: "FREEZE WEATHER", kind: Kind::Toggle(ToggleId::Feature(Feature::FrozenWeather)) },
++    Item { label: "RAIN : HEAVY", kind: Kind::Action(ActionId::World(WorldAction::RainHeavy)) },
++    Item { label: "RAIN : NONE", kind: Kind::Action(ActionId::World(WorldAction::RainNone)) },
++    Item { label: "RAIN : FROM WEATHER", kind: Kind::Action(ActionId::World(WorldAction::RainWeather)) },
++    Item { label: "WIND : STRONG", kind: Kind::Action(ActionId::World(WorldAction::WindStrong)) },
++    Item { label: "WIND : NONE", kind: Kind::Action(ActionId::World(WorldAction::WindNone)) },
++    Item { label: "WIND : FROM WEATHER", kind: Kind::Action(ActionId::World(WorldAction::WindWeather)) },
++    Item { label: "WANTED : 1 STAR", kind: Kind::Action(ActionId::World(WorldAction::Wanted1)) },
++    Item { label: "WANTED : 2 STARS", kind: Kind::Action(ActionId::World(WorldAction::Wanted2)) },
++    Item { label: "WANTED : 3 STARS", kind: Kind::Action(ActionId::World(WorldAction::Wanted3)) },
++    Item { label: "WANTED : 4 STARS", kind: Kind::Action(ActionId::World(WorldAction::Wanted4)) },
++    Item { label: "WANTED : 5 STARS", kind: Kind::Action(ActionId::World(WorldAction::Wanted5)) },
++    Item { label: "WANTED : CLEAR", kind: Kind::Action(ActionId::World(WorldAction::WantedClear)) },
++    Item { label: "WANTED : 6 STARS (EXPERIMENTAL)", kind: Kind::Action(ActionId::World(WorldAction::Wanted6)) },
++    Item { label: "LOCK WANTED LEVEL", kind: Kind::Toggle(ToggleId::Feature(Feature::WantedLock)) },
++    Item { label: "WAVES : CALM", kind: Kind::Action(ActionId::World(WorldAction::WavesCalm)) },
++    Item { label: "WAVES : STRONG", kind: Kind::Action(ActionId::World(WorldAction::WavesStrong)) },
++    Item { label: "WAVES : NORMAL", kind: Kind::Action(ActionId::World(WorldAction::WavesNormal)) },
++    page("WEATHER", PageId::Weather),
 +];
 +
 +/// The weather types: the hashes of their names (joaat), the 14 types Leonida lists, found in its data; the title
 +/// ignores a hash its weather table does not hold (an index past its count).
 +const WEATHER_ITEMS: &[Item] = &[
-+    Item { label: "METEO NORMALE (DU JEU)", kind: Kind::Action(ActionId::Weather(crate::features::WEATHER_NORMAL)) },
-+    Item { label: "ENSOLEILLE", kind: Kind::Action(ActionId::Weather(0x614A_1F91)) },
-+    Item { label: "DEGAGE", kind: Kind::Action(ActionId::Weather(0x36A8_3D84)) },
-+    Item { label: "NUAGEUX", kind: Kind::Action(ActionId::Weather(0x30FD_AF5C)) },
-+    Item { label: "COUVERT", kind: Kind::Action(ActionId::Weather(0xBB89_8D2D)) },
-+    Item { label: "TRES COUVERT", kind: Kind::Action(ActionId::Weather(0x19D4_F1D9)) },
-+    Item { label: "BRUMEUX", kind: Kind::Action(ActionId::Weather(0x5974_E8E5)) },
-+    Item { label: "BROUILLARD", kind: Kind::Action(ActionId::Weather(0xD61B_DE01)) },
-+    Item { label: "BRUINE", kind: Kind::Action(ActionId::Weather(0x995C_7F44)) },
-+    Item { label: "AVERSES", kind: Kind::Action(ActionId::Weather(0xE726_79D5)) },
-+    Item { label: "PLUIE", kind: Kind::Action(ActionId::Weather(0x54A6_9840)) },
-+    Item { label: "TONNERRE", kind: Kind::Action(ActionId::Weather(0xB677_829F)) },
-+    Item { label: "ORAGE", kind: Kind::Action(ActionId::Weather(0x7C1C_4A13)) },
-+    Item { label: "OURAGAN", kind: Kind::Action(ActionId::Weather(0x320D_0951)) },
-+    Item { label: "TEMPETE DE SABLE", kind: Kind::Action(ActionId::Weather(0xB17F_6111)) },
++    Item { label: "NORMAL WEATHER (GAME)", kind: Kind::Action(ActionId::Weather(crate::features::WEATHER_NORMAL)) },
++    Item { label: "SUNNY", kind: Kind::Action(ActionId::Weather(0x614A_1F91)) },
++    Item { label: "CLEAR SKIES", kind: Kind::Action(ActionId::Weather(0x36A8_3D84)) },
++    Item { label: "CLOUDY", kind: Kind::Action(ActionId::Weather(0x30FD_AF5C)) },
++    Item { label: "OVERCAST", kind: Kind::Action(ActionId::Weather(0xBB89_8D2D)) },
++    Item { label: "VERY OVERCAST", kind: Kind::Action(ActionId::Weather(0x19D4_F1D9)) },
++    Item { label: "HAZY", kind: Kind::Action(ActionId::Weather(0x5974_E8E5)) },
++    Item { label: "FOG", kind: Kind::Action(ActionId::Weather(0xD61B_DE01)) },
++    Item { label: "DRIZZLE", kind: Kind::Action(ActionId::Weather(0x995C_7F44)) },
++    Item { label: "SHOWERS", kind: Kind::Action(ActionId::Weather(0xE726_79D5)) },
++    Item { label: "RAIN", kind: Kind::Action(ActionId::Weather(0x54A6_9840)) },
++    Item { label: "THUNDER", kind: Kind::Action(ActionId::Weather(0xB677_829F)) },
++    Item { label: "STORM", kind: Kind::Action(ActionId::Weather(0x7C1C_4A13)) },
++    Item { label: "HURRICANE", kind: Kind::Action(ActionId::Weather(0x320D_0951)) },
++    Item { label: "SANDSTORM", kind: Kind::Action(ActionId::Weather(0xB17F_6111)) },
 +    // Kerosene 0.10.1's list (10/12): the joaat of its names, which its author checked in game on 1.0.2.1.
-+    Item { label: "HAUTE PRESSION", kind: Kind::Action(ActionId::Weather(0x631A_746F)) }, // am_highpressure
-+    Item { label: "HAUTE PRESSION, FRAIS", kind: Kind::Action(ActionId::Weather(0x6014_DE95)) }, // am_highpressure_cool
-+    Item { label: "CLAIR", kind: Kind::Action(ActionId::Weather(0xCF3A_0F21)) }, // am_clear
-+    Item { label: "CLAIR, FRAIS", kind: Kind::Action(ActionId::Weather(0x8063_D721)) }, // am_clear_cool
-+    Item { label: "GRAND SOLEIL", kind: Kind::Action(ActionId::Weather(0x57F5_3C65)) }, // am_sunny
-+    Item { label: "NUAGES EPARS", kind: Kind::Action(ActionId::Weather(0x4C62_4F34)) }, // am_scattered_clouds
-+    Item { label: "NUAGES", kind: Kind::Action(ActionId::Weather(0x7447_68B7)) }, // am_clouds
-+    Item { label: "NUAGES MELES", kind: Kind::Action(ActionId::Weather(0xE606_165B)) }, // am_mixed
-+    Item { label: "NUAGES MELES EPAIS", kind: Kind::Action(ActionId::Weather(0xA3B4_9346)) }, // am_mixed_heavy
-+    Item { label: "LEGEREMENT COUVERT", kind: Kind::Action(ActionId::Weather(0xCD48_9A71)) }, // am_overcast_light
-+    Item { label: "COUVERT LUMINEUX", kind: Kind::Action(ActionId::Weather(0xBCA2_F75C)) }, // am_overcast_bright
-+    Item { label: "COUVERT SOMBRE", kind: Kind::Action(ActionId::Weather(0x5EBC_0DF0)) }, // am_overcast
-+    Item { label: "BRUME SECHE", kind: Kind::Action(ActionId::Weather(0x1FE6_D881)) }, // am_haze
-+    Item { label: "BRUME SECHE, FRAIS", kind: Kind::Action(ActionId::Weather(0x379A_9462)) }, // am_haze_cool
-+    Item { label: "TRES BRUMEUX", kind: Kind::Action(ActionId::Weather(0x5299_CDA2)) }, // am_veryhaze
-+    Item { label: "HUMIDE ET BRUMEUX", kind: Kind::Action(ActionId::Weather(0x600E_B461)) }, // am_misty
-+    Item { label: "BRUME PAR ENDROITS", kind: Kind::Action(ActionId::Weather(0x9B48_E592)) }, // am_patchymist
-+    Item { label: "BROUILLARD (2)", kind: Kind::Action(ActionId::Weather(0x9033_FF87)) }, // am_fog
-+    Item { label: "BROUILLARD EPAIS", kind: Kind::Action(ActionId::Weather(0x6563_BA05)) }, // am_veryfoggy
-+    Item { label: "BROUILLARD DE MER", kind: Kind::Action(ActionId::Weather(0xAEB5_CE91)) }, // am_seafog
-+    Item { label: "BRUINE (2)", kind: Kind::Action(ActionId::Weather(0x1A53_7E25)) }, // am_drizzle
-+    Item { label: "AVERSE", kind: Kind::Action(ActionId::Weather(0x45FE_30AC)) }, // am_shower
-+    Item { label: "FORTES AVERSES", kind: Kind::Action(ActionId::Weather(0x4C70_F697)) }, // am_heavyshowera
-+    Item { label: "FORTES AVERSES 2", kind: Kind::Action(ActionId::Weather(0x5F16_1BE1)) }, // am_heavyshowerb
-+    Item { label: "PLUIE (2)", kind: Kind::Action(ActionId::Weather(0x2F55_E2BE)) }, // am_rain
-+    Item { label: "PLUIE FORTE", kind: Kind::Action(ActionId::Weather(0xC989_B7CA)) }, // am_heavyrain
-+    Item { label: "ORAGEUX", kind: Kind::Action(ActionId::Weather(0xF54C_62EE)) }, // am_convection
-+    Item { label: "TONNERRE (2)", kind: Kind::Action(ActionId::Weather(0x6557_9A43)) }, // am_thunder
-+    Item { label: "TONNERRE ET ECLAIRS", kind: Kind::Action(ActionId::Weather(0xD321_9601)) }, // am_thunder_lightning
-+    Item { label: "GROS ORAGE", kind: Kind::Action(ActionId::Weather(0xFA4D_667F)) }, // am_thunder_storm
-+    Item { label: "TEMPETE TROPICALE", kind: Kind::Action(ActionId::Weather(0x0669_5AA4)) }, // am_tropical_storm
-+    Item { label: "OURAGAN (2)", kind: Kind::Action(ActionId::Weather(0x0365_3F47)) }, // am_hurricane
++    Item { label: "HIGH PRESSURE", kind: Kind::Action(ActionId::Weather(0x631A_746F)) }, // am_highpressure
++    Item { label: "HIGH PRESSURE, COOL", kind: Kind::Action(ActionId::Weather(0x6014_DE95)) }, // am_highpressure_cool
++    Item { label: "CLEAR", kind: Kind::Action(ActionId::Weather(0xCF3A_0F21)) }, // am_clear
++    Item { label: "CLEAR, COOL", kind: Kind::Action(ActionId::Weather(0x8063_D721)) }, // am_clear_cool
++    Item { label: "BRIGHT SUN", kind: Kind::Action(ActionId::Weather(0x57F5_3C65)) }, // am_sunny
++    Item { label: "SCATTERED CLOUDS", kind: Kind::Action(ActionId::Weather(0x4C62_4F34)) }, // am_scattered_clouds
++    Item { label: "CLOUDS", kind: Kind::Action(ActionId::Weather(0x7447_68B7)) }, // am_clouds
++    Item { label: "MIXED CLOUDS", kind: Kind::Action(ActionId::Weather(0xE606_165B)) }, // am_mixed
++    Item { label: "HEAVY MIXED CLOUDS", kind: Kind::Action(ActionId::Weather(0xA3B4_9346)) }, // am_mixed_heavy
++    Item { label: "LIGHT OVERCAST", kind: Kind::Action(ActionId::Weather(0xCD48_9A71)) }, // am_overcast_light
++    Item { label: "BRIGHT OVERCAST", kind: Kind::Action(ActionId::Weather(0xBCA2_F75C)) }, // am_overcast_bright
++    Item { label: "DARK OVERCAST", kind: Kind::Action(ActionId::Weather(0x5EBC_0DF0)) }, // am_overcast
++    Item { label: "HAZE", kind: Kind::Action(ActionId::Weather(0x1FE6_D881)) }, // am_haze
++    Item { label: "HAZE, COOL", kind: Kind::Action(ActionId::Weather(0x379A_9462)) }, // am_haze_cool
++    Item { label: "VERY HAZY", kind: Kind::Action(ActionId::Weather(0x5299_CDA2)) }, // am_veryhaze
++    Item { label: "MISTY", kind: Kind::Action(ActionId::Weather(0x600E_B461)) }, // am_misty
++    Item { label: "PATCHY MIST", kind: Kind::Action(ActionId::Weather(0x9B48_E592)) }, // am_patchymist
++    Item { label: "FOG (2)", kind: Kind::Action(ActionId::Weather(0x9033_FF87)) }, // am_fog
++    Item { label: "THICK FOG", kind: Kind::Action(ActionId::Weather(0x6563_BA05)) }, // am_veryfoggy
++    Item { label: "SEA FOG", kind: Kind::Action(ActionId::Weather(0xAEB5_CE91)) }, // am_seafog
++    Item { label: "DRIZZLE (2)", kind: Kind::Action(ActionId::Weather(0x1A53_7E25)) }, // am_drizzle
++    Item { label: "SHOWER", kind: Kind::Action(ActionId::Weather(0x45FE_30AC)) }, // am_shower
++    Item { label: "HEAVY SHOWERS", kind: Kind::Action(ActionId::Weather(0x4C70_F697)) }, // am_heavyshowera
++    Item { label: "HEAVY SHOWERS 2", kind: Kind::Action(ActionId::Weather(0x5F16_1BE1)) }, // am_heavyshowerb
++    Item { label: "RAIN (2)", kind: Kind::Action(ActionId::Weather(0x2F55_E2BE)) }, // am_rain
++    Item { label: "HEAVY RAIN", kind: Kind::Action(ActionId::Weather(0xC989_B7CA)) }, // am_heavyrain
++    Item { label: "STORMY", kind: Kind::Action(ActionId::Weather(0xF54C_62EE)) }, // am_convection
++    Item { label: "THUNDER (2)", kind: Kind::Action(ActionId::Weather(0x6557_9A43)) }, // am_thunder
++    Item { label: "THUNDER AND LIGHTNING", kind: Kind::Action(ActionId::Weather(0xD321_9601)) }, // am_thunder_lightning
++    Item { label: "THUNDERSTORM", kind: Kind::Action(ActionId::Weather(0xFA4D_667F)) }, // am_thunder_storm
++    Item { label: "TROPICAL STORM", kind: Kind::Action(ActionId::Weather(0x0669_5AA4)) }, // am_tropical_storm
++    Item { label: "HURRICANE (2)", kind: Kind::Action(ActionId::Weather(0x0365_3F47)) }, // am_hurricane
 +];
 +
 +/// The Americas menu's Fun page: what our natives can do of it (explosions, meteors, the black hole, the clone and
 +/// clearing the area use its own addresses in the PS5 game).
 +const FUN_ITEMS: &[Item] = &[
-+    Item { label: "FAIRE TOURNER LA VOITURE", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Spin)) },
-+    Item { label: "MONTER DE 50 M (PARACHUTE !)", kind: Kind::Action(ActionId::Up) },
-+    Item { label: "EXPLOSION DEVANT (20 M)", kind: Kind::Action(ActionId::Fun(FunAction::Explosion)) },
-+    Item { label: "BALLES EXPLOSIVES", kind: Kind::Toggle(ToggleId::Feature(Feature::ExplosiveBullets)) },
-+    Item { label: "  TAILLE DES EXPLOSIONS (X2 NORMALE)", kind: Kind::Setting(SettingId::Multiplier(3)) },
-+    Item { label: "BALLES INCENDIAIRES", kind: Kind::Toggle(ToggleId::Feature(Feature::FireBullets)) },
++    Item { label: "SPIN THE CAR", kind: Kind::Action(ActionId::Vehicle(VehicleAction::Spin)) },
++    Item { label: "UP 50 M (PARACHUTE !)", kind: Kind::Action(ActionId::Up) },
++    Item { label: "EXPLOSION AHEAD (20 M)", kind: Kind::Action(ActionId::Fun(FunAction::Explosion)) },
++    Item { label: "EXPLOSIVE BULLETS", kind: Kind::Toggle(ToggleId::Feature(Feature::ExplosiveBullets)) },
++    Item { label: "  EXPLOSION SIZE (X2 NORMAL)", kind: Kind::Setting(SettingId::Multiplier(3)) },
++    Item { label: "INCENDIARY BULLETS", kind: Kind::Toggle(ToggleId::Feature(Feature::FireBullets)) },
 +    // The last vehicle of the VEHICLE SPAWNER, else the title's cheat motorbike; one shot about every second.
-+    Item { label: "TIR DE VEHICULES", kind: Kind::Toggle(ToggleId::Feature(Feature::VehicleGun)) },
-+    Item { label: "PLUIE DE METEORES", kind: Kind::Action(ActionId::Fun(FunAction::Meteors)) },
-+    Item { label: "RALENTI", kind: Kind::Toggle(ToggleId::Feature(Feature::SlowMotion)) },
-+    Item { label: "SUPPRIMER LES PIETONS AUTOUR", kind: Kind::Action(ActionId::Fun(FunAction::ClearPeds)) },
-+    todo("CLONE DE MOI", "A ETUDIER : PLANTE LE JEU (CLONE_PED)"),
-+    todo("TROU NOIR, SUPPRIMER LES VEHICULES", WORLD),
++    Item { label: "VEHICLE GUN", kind: Kind::Toggle(ToggleId::Feature(Feature::VehicleGun)) },
++    Item { label: "METEOR SHOWER", kind: Kind::Action(ActionId::Fun(FunAction::Meteors)) },
++    Item { label: "SLOW MOTION", kind: Kind::Toggle(ToggleId::Feature(Feature::SlowMotion)) },
++    Item { label: "CLEAR NEARBY PEDESTRIANS", kind: Kind::Action(ActionId::Fun(FunAction::ClearPeds)) },
++    todo("CLONE ME", "NOT YET : CRASHES THE GAME (CLONE_PED)"),
++    todo("BLACK HOLE, DELETE VEHICLES", WORLD),
 +];
 +
 +/// GOJO SATORU (04/12): the look needs our models on at launch (LARP_MOD_MODELS=1, LARP_MOD_MODEL=gojo.vmdl);
-+/// the techniques work without it. Keys while SKIN GOJO is on ([`crate::gojo_key`]; pad: LB+RB with left, right,
-+/// down, A, B). All the powers of the GTA V Gojo mod's video (04/12).
++/// the techniques work without it. Keys while SKIN GOJO is on ([`crate::gojo_key`]; pad: RB with the D-pad and the
++/// face buttons, LB + RB the stronger ones, [`crate::gojo_pad_layout`]). All the powers of the GTA V Gojo mod's video (04/12).
 +const GOJO_ITEMS: &[Item] = &[
 +    Item { label: "SKIN GOJO", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoSkin)) },
-+    Item { label: "  VISAGE GOJO", kind: Kind::Setting(SettingId::GojoLook) },
-+    Item { label: "BLEU (ATTIRE TOUT)  W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlue)) },
-+    Item { label: "BLEU RAPIDE  MAJ+W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueBlast)) },
-+    Item { label: "BLEU MAX  CTRL+W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueMax)) },
-+    Item { label: "ROUGE (REPOUSSE TOUT)  X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRed)) },
-+    Item { label: "ROUGE PISTOLET  MAJ+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedPistol)) },
-+    Item { label: "ROUGE FRAPPE  CTRL+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedSmash)) },
-+    Item { label: "ROUGE MAX  CTRL+MAJ+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedMax)) },
-+    Item { label: "VIOLET (ANEANTIT TOUT)  C", kind: Kind::Action(ActionId::Fun(FunAction::GojoPurple)) },
-+    Item { label: "EXTENSION DU TERRITOIRE  MAJ+C", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomain)) },
-+    Item { label: "DOMAINE 0.2 SECONDE  CTRL+C", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomainFlash)) },
-+    Item { label: "TELEPORTATION  V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTeleport)) },
-+    Item { label: "PROVOCATION  MAJ+V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTaunt)) },
++    Item { label: "  GOJO LOOK", kind: Kind::Setting(SettingId::GojoLook) },
++    Item { label: "BLUE (PULLS ALL IN)  W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlue)) },
++    Item { label: "QUICK BLUE  SHIFT+W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueBlast)) },
++    Item { label: "MAX BLUE  CTRL+W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueMax)) },
++    Item { label: "RED (PUSHES ALL AWAY)  X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRed)) },
++    Item { label: "RED PISTOL  SHIFT+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedPistol)) },
++    Item { label: "RED SMASH  CTRL+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedSmash)) },
++    Item { label: "MAX RED  CTRL+SHIFT+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedMax)) },
++    Item { label: "HOLLOW PURPLE (WIPES ALL OUT)  C", kind: Kind::Action(ActionId::Fun(FunAction::GojoPurple)) },
++    Item { label: "DOMAIN EXPANSION  SHIFT+C", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomain)) },
++    Item { label: "0.2-SECOND DOMAIN  CTRL+C", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomainFlash)) },
++    Item { label: "TELEPORT  V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTeleport)) },
++    Item { label: "TAUNT  SHIFT+V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTaunt)) },
 +    Item { label: "TAKE-DOWN  CTRL+V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTakedown)) },
-+    Item { label: "INFINI GOJO (CHAMP DE FORCE)  F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoInfinity)) },
-+    Item { label: "MARCHE SUR L EAU  MAJ+F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoWaterWalk)) },
++    Item { label: "INFINITY (FORCE FIELD)  F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoInfinity)) },
++    Item { label: "WALK ON WATER  SHIFT+F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoWaterWalk)) },
 +    Item { label: "GOD MODE", kind: Kind::Toggle(ToggleId::GodMode) },
-+    Item { label: "PAS DE RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
++    Item { label: "NO RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
 +    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
 +];
 +
 +const FAVOURITE_ITEMS: &[Item] = &[info(InfoId::NoFavourite)];
 +
 +const SETTINGS_ITEMS: &[Item] = &[
-+    Item { label: "TAILLE", kind: Kind::Setting(SettingId::Scale) },
++    Item { label: "SIZE", kind: Kind::Setting(SettingId::Scale) },
 +    Item { label: "POSITION", kind: Kind::Setting(SettingId::Anchor) },
 +    info(InfoId::Keys),
 +    info(InfoId::Pad),
-+    Item { label: "ENREGISTRER LES REGLAGES", kind: Kind::Action(ActionId::Save) },
++    Item { label: "SAVE SETTINGS", kind: Kind::Action(ActionId::Save) },
 +    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
 +];
 +
@@ -29089,29 +29205,29 @@ index 0000000..53a6a80
 +        PageId::Spawner => "VEHICLE SPAWNER",
 +        PageId::Category(i) => crate::catalogue::Category::from_index(i).label(),
 +        PageId::Weapons => "WEAPONS",
-+        PageId::Collections => "LOTS D ARMES",
-+        PageId::Equip => "EQUIPER UNE ARME",
-+        PageId::Outfits => "TENUES",
-+        PageId::Wardrobe => "GARDE-ROBE",
-+        PageId::SavedOutfits => "MES TENUES",
-+        PageId::Bodyguards => "GARDES DU CORPS",
-+        PageId::BodyguardGroup(_) => "GARDES DU CORPS",
-+        PageId::PlayerModels | PageId::PlayerModelGroup(_) => "CHANGER DE PERSONNAGE",
-+        PageId::WardrobeOf(who) => crate::garments::CHARACTERS.get(who as usize).copied().unwrap_or("GARDE-ROBE"),
-+        PageId::WardrobeCat(_, c) => crate::garments::CATEGORIES.get(c as usize).map_or("GARDE-ROBE", |(_, l)| *l),
-+        PageId::WardrobeKind(_, c, u16::MAX) => crate::garments::CATEGORIES.get(c as usize).map_or("GARDE-ROBE", |(_, l)| *l),
-+        PageId::WardrobeKind(who, c, k) => crate::garments::kinds(who, c).get(k as usize).map_or("GARDE-ROBE", |(l, _)| *l),
-+        PageId::Give => "DONNER UNE ARME",
-+        PageId::Drop => "POSER UNE ARME DEVANT",
-+        PageId::DropKind(k) => crate::weapons::KINDS.get(k as usize).map_or("ARMES", |(_, l)| *l),
-+        PageId::Places(0) => "LIEUX",
-+        PageId::Places(_) => "SECRETS ET COLLECTIBLES",
-+        PageId::PlaceGroup(i) => crate::places::groups().get(i as usize).map_or("LIEUX", |g| g.label.as_str()),
++        PageId::Collections => "WEAPON SETS",
++        PageId::Equip => "EQUIP A WEAPON",
++        PageId::Outfits => "OUTFITS",
++        PageId::Wardrobe => "WARDROBE",
++        PageId::SavedOutfits => "MY OUTFITS",
++        PageId::Bodyguards => "BODYGUARDS",
++        PageId::BodyguardGroup(_) => "BODYGUARDS",
++        PageId::PlayerModels | PageId::PlayerModelGroup(_) => "CHANGE CHARACTER",
++        PageId::WardrobeOf(who) => crate::garments::CHARACTERS.get(who as usize).copied().unwrap_or("WARDROBE"),
++        PageId::WardrobeCat(_, c) => crate::garments::CATEGORIES.get(c as usize).map_or("WARDROBE", |(_, l)| *l),
++        PageId::WardrobeKind(_, c, u16::MAX) => crate::garments::CATEGORIES.get(c as usize).map_or("WARDROBE", |(_, l)| *l),
++        PageId::WardrobeKind(who, c, k) => crate::garments::kinds(who, c).get(k as usize).map_or("WARDROBE", |(l, _)| *l),
++        PageId::Give => "GIVE A WEAPON",
++        PageId::Drop => "DROP A WEAPON AHEAD",
++        PageId::DropKind(k) => crate::weapons::KINDS.get(k as usize).map_or("WEAPONS", |(_, l)| *l),
++        PageId::Places(0) => "PLACES",
++        PageId::Places(_) => "SECRETS AND COLLECTIBLES",
++        PageId::PlaceGroup(i) => crate::places::groups().get(i as usize).map_or("PLACES", |g| g.label.as_str()),
 +        PageId::Fun => "FUN",
 +        PageId::Gojo => "GOJO SATORU",
 +        PageId::Teleport => "TELEPORT",
 +        PageId::World => "WORLD",
-+        PageId::Weather => "METEO",
++        PageId::Weather => "WEATHER",
 +        PageId::Favourites => "FAVORITES",
 +        PageId::Settings => "SETTINGS",
 +        PageId::Diagnostics => "DIAGNOSTICS",
@@ -29163,7 +29279,7 @@ index 0000000..53a6a80
 +            // A given weapon takes the place of the one of its kind the character carries, which goes to the car's
 +            // trunk (owner 0xC0000001: the player found the weapons there); a full trunk (some 16 weapons) takes no more
 +            // gives. Every weapon at once filled it (session 2026-11-29_23-18-12_auto): not offered.
-+            let mut rows = vec![Row { label: "TOUTES LES ARMES".into(), kind: Kind::Unavailable("COFFRE DE LA VOITURE LIMITE : UNE PAR UNE") }];
++            let mut rows = vec![Row { label: "ALL WEAPONS".into(), kind: Kind::Unavailable("CAR TRUNK IS LIMITED : ONE BY ONE") }];
 +            rows.extend(list.iter().filter(|e| e.give != 0).map(|e| Row { label: e.label.clone(), kind: Kind::Action(ActionId::Give(e.give)) }));
 +            rows
 +        }
@@ -29196,7 +29312,7 @@ index 0000000..53a6a80
 +                .map(|(i, g)| Row { label: format!("{} ({})", g.label, g.places.len()), kind: Kind::Page(PageId::PlaceGroup(i as u16)) })
 +                .collect();
 +            if rows.is_empty() {
-+                return vec![Row { label: String::new(), kind: Kind::Unavailable("PAS DE FICHIER DE LIEUX (LARP_MOD_MENU_PLACES)") }];
++                return vec![Row { label: String::new(), kind: Kind::Unavailable("NO PLACES FILE (LARP_MOD_MENU_PLACES)") }];
 +            }
 +            rows
 +        }
@@ -29206,10 +29322,10 @@ index 0000000..53a6a80
 +            .unwrap_or_default(),
 +        PageId::PlayerModels => {
 +            // The game's own models (read once from its catalogue); Jason first, to come back.
-+            let mut rows = vec![Row { label: "REVENIR A JASON".into(), kind: Kind::Action(ActionId::PlayerModel(crate::peds::JASON_MODEL)) }];
++            let mut rows = vec![Row { label: "BACK TO JASON".into(), kind: Kind::Action(ActionId::PlayerModel(crate::peds::JASON_MODEL)) }];
 +            if !crate::peds::ready() {
 +                crate::peds::ask();
-+                rows.push(Row { label: String::new(), kind: Kind::Unavailable("LECTURE DES MODELES DU JEU (ROUVRIR LA PAGE)") });
++                rows.push(Row { label: String::new(), kind: Kind::Unavailable("READING GAME MODELS (REOPEN THE PAGE)") });
 +                return rows;
 +            }
 +            rows.extend(crate::peds::groups().into_iter().enumerate().map(|(i, (g, n))| Row { label: format!("{g} ({n})"), kind: Kind::Page(PageId::PlayerModelGroup(i as u16)) }));
@@ -29221,7 +29337,7 @@ index 0000000..53a6a80
 +            // and inventory left alone (docs/custom/MOD_MENU_WARDROBE.md). Each character their own pieces: Jason the
 +            // men's (mr1), Lucia the women's (fr1); Lucia is dressed when she is played or near.
 +            if crate::garments::garments().is_empty() {
-+                return vec![Row { label: String::new(), kind: Kind::Unavailable("PAS DE FICHIER DE VETEMENTS (LARP_MOD_MENU_GARMENTS)") }];
++                return vec![Row { label: String::new(), kind: Kind::Unavailable("NO GARMENTS FILE (LARP_MOD_MENU_GARMENTS)") }];
 +            }
 +            let mut rows: Vec<Row> = crate::garments::CHARACTERS
 +                .iter()
@@ -29231,8 +29347,8 @@ index 0000000..53a6a80
 +                    (n != 0).then(|| Row { label: format!("{name} ({n})"), kind: Kind::Page(PageId::WardrobeOf(who as u8)) })
 +                })
 +                .collect();
-+            rows.push(Row { label: format!("MES TENUES ({})", crate::outfits::list().len()), kind: Kind::Page(PageId::SavedOutfits) });
-+            rows.push(Row { label: "ENREGISTRER LA DERNIERE TENUE".into(), kind: Kind::Action(ActionId::KeepOutfit) });
++            rows.push(Row { label: format!("MY OUTFITS ({})", crate::outfits::list().len()), kind: Kind::Page(PageId::SavedOutfits) });
++            rows.push(Row { label: "SAVE THE LAST OUTFIT".into(), kind: Kind::Action(ActionId::KeepOutfit) });
 +            rows
 +        }
 +        PageId::WardrobeOf(who) => {
@@ -29245,7 +29361,7 @@ index 0000000..53a6a80
 +                    (n != 0).then(|| Row { label: format!("{label} ({n})"), kind: Kind::Page(PageId::WardrobeCat(who, c as u8)) })
 +                })
 +                .collect();
-+            rows.push(Row { label: "TENUE D ORIGINE".into(), kind: Kind::Action(ActionId::LookReset(who)) });
++            rows.push(Row { label: "OWN OUTFIT".into(), kind: Kind::Action(ActionId::LookReset(who)) });
 +            rows
 +        }
 +        PageId::Bodyguards => {
@@ -29253,16 +29369,16 @@ index 0000000..53a6a80
 +            // A model of the list made beside the character (5 at most); RECRUTER left out (the player, 01/12; `recruit`
 +            // stays for tests).
 +            let mut rows = vec![
-+                Row { label: "ARME DES GARDES".into(), kind: Kind::Setting(SettingId::GuardWeapon) },
-+                Row { label: "SUIVRE".into(), kind: Kind::Action(ActionId::GuardOrder(1)) },
-+                Row { label: "ATTENDRE ICI".into(), kind: Kind::Action(ActionId::GuardOrder(2)) },
-+                Row { label: "RENVOYER LE PLUS PROCHE".into(), kind: Kind::Action(ActionId::GuardOrder(3)) },
-+                Row { label: "RENVOYER LE DERNIER".into(), kind: Kind::Action(ActionId::GuardOrder(4)) },
-+                Row { label: "COPIER LE COMPORTEMENT DE LUCIA".into(), kind: Kind::Action(ActionId::GuardOrder(5)) },
-+                Row { label: "RENVOYER LES GARDES DU CORPS".into(), kind: Kind::Action(ActionId::GuardsAway) },
++                Row { label: "GUARDS WEAPON".into(), kind: Kind::Setting(SettingId::GuardWeapon) },
++                Row { label: "FOLLOW".into(), kind: Kind::Action(ActionId::GuardOrder(1)) },
++                Row { label: "WAIT HERE".into(), kind: Kind::Action(ActionId::GuardOrder(2)) },
++                Row { label: "DISMISS THE NEAREST".into(), kind: Kind::Action(ActionId::GuardOrder(3)) },
++                Row { label: "DISMISS THE LAST ONE".into(), kind: Kind::Action(ActionId::GuardOrder(4)) },
++                Row { label: "COPY LUCIA BEHAVIOUR".into(), kind: Kind::Action(ActionId::GuardOrder(5)) },
++                Row { label: "DISMISS ALL BODYGUARDS".into(), kind: Kind::Action(ActionId::GuardsAway) },
 +            ];
 +            if !crate::peds::ready() {
-+                rows.push(Row { label: String::new(), kind: Kind::Unavailable("PAS DE LISTE DES PIETONS (PEDS.TSV)") });
++                rows.push(Row { label: String::new(), kind: Kind::Unavailable("NO PEDESTRIAN LIST (PEDS.TSV)") });
 +                return rows;
 +            }
 +            rows.extend(crate::peds::groups().into_iter().enumerate().map(|(i, (g, n))| Row { label: format!("{g} ({n})"), kind: Kind::Page(PageId::BodyguardGroup(i as u16)) }));
@@ -29273,18 +29389,18 @@ index 0000000..53a6a80
 +            // Kept in the player's file, never in the game's save; put on like a look of the wardrobe.
 +            let list = crate::outfits::list();
 +            if list.is_empty() {
-+                return vec![Row { label: String::new(), kind: Kind::Unavailable("AUCUNE : GARDE-ROBE > ENREGISTRER LA DERNIERE TENUE") }];
++                return vec![Row { label: String::new(), kind: Kind::Unavailable("NONE : WARDROBE > SAVE THE LAST OUTFIT") }];
 +            }
 +            let mut rows: Vec<Row> = list.iter().enumerate().map(|(i, o)| Row { label: o.name.clone(), kind: Kind::Action(ActionId::WearSaved(i as u16)) }).collect();
-+            rows.extend(list.iter().enumerate().map(|(i, o)| Row { label: format!("SUPPRIMER : {}", o.name), kind: Kind::Action(ActionId::DeleteSaved(i as u16)) }));
++            rows.extend(list.iter().enumerate().map(|(i, o)| Row { label: format!("DELETE : {}", o.name), kind: Kind::Action(ActionId::DeleteSaved(i as u16)) }));
 +            rows
 +        }
 +        PageId::WardrobeCat(who, c) => {
 +            let own = crate::garments::of(who).filter(|g| g.category == c && g.owned).count();
 +            let label = crate::garments::CATEGORIES.get(c as usize).map_or("", |(_, l)| *l);
-+            let mut rows = vec![Row { label: format!("RETIRER : {label}"), kind: Kind::Action(ActionId::Unwear(who, c)) }];
++            let mut rows = vec![Row { label: format!("TAKE OFF : {label}"), kind: Kind::Action(ActionId::Unwear(who, c)) }];
 +            if own != 0 {
-+                rows.push(Row { label: format!("LES SIENNES * ({own})"), kind: Kind::Page(PageId::WardrobeKind(who, c, u16::MAX)) });
++                rows.push(Row { label: format!("OWN PIECES * ({own})"), kind: Kind::Page(PageId::WardrobeKind(who, c, u16::MAX)) });
 +            }
 +            rows.extend(crate::garments::kinds(who, c).into_iter().enumerate().map(|(k, (label, n))| Row { label: format!("{label} ({n})"), kind: Kind::Page(PageId::WardrobeKind(who, c, k as u16)) }));
 +            rows
@@ -29296,7 +29412,7 @@ index 0000000..53a6a80
 +                .map(|g| {
 +                    let mut label = if g.owned { format!("{} *", g.label) } else { g.label.clone() };
 +                    if crate::features::is_worn(g.hash) {
-+                        label.push_str(" (PORTE)");
++                        label.push_str(" (WORN)");
 +                    }
 +                    Row { label, kind: Kind::Action(ActionId::Wear(g.hash)) }
 +                })
@@ -29465,7 +29581,7 @@ index 0000000..5fd613a
 +}
 diff --git a/crates/larp-modmenu/src/places.rs b/crates/larp-modmenu/src/places.rs
 new file mode 100644
-index 0000000..5b8d7e8
+index 0000000..d4f4e17
 --- /dev/null
 +++ b/crates/larp-modmenu/src/places.rs
 @@ -0,0 +1,97 @@
@@ -29502,7 +29618,7 @@ index 0000000..5b8d7e8
 +}
 +
 +fn label(text: &str) -> String {
-+    crate::fit(&text.replace('&', "ET"))
++    crate::fit(&text.replace('&', "AND"))
 +}
 +
 +fn parse(text: &str) -> Vec<Group> {
@@ -29559,7 +29675,7 @@ index 0000000..5b8d7e8
 +        assert_eq!(g[0].label, "BANKS");
 +        assert_eq!(g[0].places.len(), 2);
 +        assert_eq!(g[0].places[0].label, "FLEECA - KEY LENTO");
-+        assert_eq!(g[1].label, "BARS ET CLUBS");
++        assert_eq!(g[1].label, "BARS AND CLUBS");
 +        assert_eq!(g[2].kind, PlaceKind::Secret);
 +        assert_eq!(g[2].places[0].label, "SHIPWRECKS 1");
 +        assert_eq!(g[2].places[1].label, "SHIPWRECKS 2");
@@ -31378,7 +31494,7 @@ index 0000000..b5dc930
 +}
 diff --git a/crates/larp-modmenu/src/weapons.rs b/crates/larp-modmenu/src/weapons.rs
 new file mode 100644
-index 0000000..45a6391
+index 0000000..3cb8da3
 --- /dev/null
 +++ b/crates/larp-modmenu/src/weapons.rs
 @@ -0,0 +1,112 @@
@@ -31409,18 +31525,18 @@ index 0000000..45a6391
 +
 +/// The weapon categories, in the order the pages show them: the file's key, the label.
 +pub const KINDS: [(&str, &str); 12] = [
-+    ("pistol", "PISTOLETS"),
++    ("pistol", "PISTOLS"),
 +    ("revolver", "REVOLVERS"),
-+    ("smg", "MITRAILLETTES"),
-+    ("autorifle", "FUSILS D ASSAUT"),
-+    ("tacrifle", "FUSILS TACTIQUES"),
-+    ("shotgun", "FUSILS A POMPE"),
-+    ("sniper", "FUSILS DE PRECISION"),
-+    ("heavy", "ARMES LOURDES"),
-+    ("thrown", "EXPLOSIFS ET LANCERS"),
-+    ("melee", "CORPS A CORPS"),
-+    ("tool", "OUTILS"),
-+    ("other", "AUTRES"),
++    ("smg", "SMGS"),
++    ("autorifle", "ASSAULT RIFLES"),
++    ("tacrifle", "TACTICAL RIFLES"),
++    ("shotgun", "SHOTGUNS"),
++    ("sniper", "SNIPER RIFLES"),
++    ("heavy", "HEAVY WEAPONS"),
++    ("thrown", "EXPLOSIVES AND THROWN"),
++    ("melee", "MELEE"),
++    ("tool", "TOOLS"),
++    ("other", "OTHERS"),
 +];
 +
 +struct Lists {
@@ -31487,8 +31603,8 @@ index 0000000..45a6391
 +        assert_eq!(l.weapons.len(), 3);
 +        assert_eq!(l.weapons[1].pickup, 0x027F_94DC);
 +        assert_eq!((l.weapons[2].give, l.weapons[2].pickup), (0, 0x0A0D_255D));
-+        assert_eq!(KINDS[l.weapons[2].kind as usize].1, "FUSILS A POMPE");
-+        assert_eq!(KINDS[l.weapons[1].kind as usize].1, "AUTRES");
++        assert_eq!(KINDS[l.weapons[2].kind as usize].1, "SHOTGUNS");
++        assert_eq!(KINDS[l.weapons[1].kind as usize].1, "OTHERS");
 +        assert_eq!(l.weapons[0].hash, 0x1234_5678);
 +        assert_eq!(l.weapons[0].give, 0);
 +        assert_eq!(l.weapons[1].give, 0x052A_9DFF);

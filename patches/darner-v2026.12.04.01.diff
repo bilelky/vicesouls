@@ -4882,7 +4882,7 @@ index be1f099..2f93e11 100644
  #[cfg(all(windows, feature = "diagnostics"))]
 diff --git a/crates/darner-hle/src/modgame.rs b/crates/darner-hle/src/modgame.rs
 new file mode 100644
-index 0000000..36d6994
+index 0000000..9541c73
 --- /dev/null
 +++ b/crates/darner-hle/src/modgame.rs
 @@ -0,0 +1,14870 @@
@@ -24292,7 +24292,7 @@ index 0000000..097ffd1
 +}
 diff --git a/crates/darner-modmenu/src/lib.rs b/crates/darner-modmenu/src/lib.rs
 new file mode 100644
-index 0000000..82e29c8
+index 0000000..e16a16b
 --- /dev/null
 +++ b/crates/darner-modmenu/src/lib.rs
 @@ -0,0 +1,1287 @@

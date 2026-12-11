@@ -43,6 +43,7 @@ const RIGHT_SHOULDER: u32 = 0x0200;
 const A: u32 = 0x1000;
 const B: u32 = 0x2000;
 const X: u32 = 0x4000;
+const Y: u32 = 0x8000;
 
 type GetStateFn = unsafe extern "system" fn(u32, *mut State) -> u32;
 
@@ -60,6 +61,8 @@ pub fn apply(used: larp_modmenu::PadUse, pad: Gamepad) -> Gamepad {
     match used {
         larp_modmenu::PadUse::Title => pad,
         larp_modmenu::PadUse::Idle => Gamepad::default(),
+        // The menu open: its buttons only are taken; the sticks and triggers still move the character (11/12).
+        larp_modmenu::PadUse::Open(mask) => Gamepad { buttons: pad.buttons & !(mask as u16), ..pad },
         larp_modmenu::PadUse::Strip(mask) => Gamepad { buttons: pad.buttons & !(mask as u16), ..pad },
         larp_modmenu::PadUse::Adjust { strip, add } => Gamepad { buttons: (pad.buttons & !(strip as u16)) | add as u16, ..pad },
     }
@@ -76,6 +79,8 @@ fn filter(pad: Gamepad) -> Gamepad {
         b: B,
         lb: LEFT_SHOULDER,
         rb: RIGHT_SHOULDER,
+        x: X,
+        y: Y,
         l3: LEFT_THUMB,
         r3: RIGHT_THUMB,
     };
@@ -138,6 +143,8 @@ mod tests {
         let pad = Gamepad { buttons: (A | B | DPAD_UP | X) as u16, left_trigger: 9, thumb_lx: 1000, ..Default::default() };
         assert_eq!(apply(PadUse::Title, pad), pad);
         assert_eq!(apply(PadUse::Idle, pad), Gamepad::default());
+        let open = apply(PadUse::Open(B | DPAD_UP), pad);
+        assert_eq!((open.buttons, open.thumb_lx), ((A | X) as u16, 1000), "the menu's buttons taken, the stick kept");
         assert_eq!(apply(PadUse::Strip(B), pad).buttons, (A | DPAD_UP | X) as u16);
         assert_eq!(apply(PadUse::Strip(B), pad).thumb_lx, 1000);
         assert_eq!(apply(PadUse::Adjust { strip: A, add: LEFT_THUMB }, pad).buttons, (B | DPAD_UP | X | LEFT_THUMB) as u16);

@@ -1082,7 +1082,7 @@ class MainWindow : Form
         var name = new Label { Text = "GOJO SATORU", Font = new Font("Segoe UI", 18f, FontStyle.Bold), ForeColor = Fg };
         name.SetBounds(14, 10, 300, 36);
         right.Controls.Add(name);
-        var pick = new Label { Text = "Click a look to start with it (VISAGE GOJO in the menu switches in game)", ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) };
+        var pick = new Label { Text = "Click a look to start with it (GOJO LOOK in the menu switches in game)", ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) };
         pick.SetBounds(16, 46, 494, 18);
         right.Controls.Add(pick);
         int x = 16;

@@ -1,7 +1,7 @@
 # GOJO's model
 
 When **SKIN GOJO** is on, the mod draws its own model in place of the player's character: a `.vmdl` file (the mod's
-format: skeleton, skin, texture atlas) read from `characters\gojo\models\gojo.vmdl`. Optional variants that **VISAGE GOJO**
+format: skeleton, skin, texture atlas) read from `characters\gojo\models\gojo.vmdl`. Optional variants that **GOJO LOOK**
 cycles through: `gojo-yeux.vmdl`, `gojo-realiste.vmdl`, `gojo-tshirt.vmdl` (the launcher picks the one at the start).
 All four are included. This page explains how to make others.
 

@@ -51,8 +51,8 @@ would run twice). Uninstall deletes the folder.
 
 ## In game
 
-- **F4** (or **L3 + R3** on an Xbox controller) opens and closes the menu: arrows, Enter, Backspace, Esc (D-pad, A, B,
-  LB, RB on the controller).
+- **F4** (or **L3 + R3** on an Xbox controller) opens and closes the menu: arrows, Enter, Backspace, Esc (D-pad, A, B
+  on the controller). With the menu open, the sticks and triggers still move the character.
 - **GOJO SATORU > SKIN GOJO** turns GOJO on: his model, a small white dot crosshair at the centre of the screen (where
   the techniques go), and the keys below.
 
@@ -64,9 +64,21 @@ would run twice). Uninstall deletes the folder.
 | **V** | TELEPORT | TAUNT | TAKE-DOWN |
 | **F2** | INFINITY (force field) | WALK ON WATER | (none) |
 
-**VISAGE GOJO** in the menu switches between his four looks. The menu's own labels are in French (BLEU, ROUGE,
-VIOLET…); [docs/FEATURES.md](docs/FEATURES.md) lists them with their meaning. The GOJO SATORU page also has GOD MODE,
-NO RAGDOLL and RESET ALL. The keys still reach the game while the menu is open: move in the menu without walking.
+On an Xbox controller, hold **RB** (or **LB + RB** for the stronger layer) and press:
+
+| Button | RB | LB + RB |
+|---|---|---|
+| **Left** | BLUE | MAX BLUE |
+| **Right** | RED | MAX RED |
+| **Down** | HOLLOW PURPLE | DOMAIN EXPANSION |
+| **Up** | TELEPORT | 0.2-SECOND DOMAIN |
+| **Y** | INFINITY | WALK ON WATER |
+| **X** | RED PISTOL | RED SMASH |
+| **B** | TAKE-DOWN | QUICK BLUE |
+| **A** | TAUNT | TAUNT |
+
+**GOJO LOOK** in the menu switches between his four looks; [docs/FEATURES.md](docs/FEATURES.md) lists every item. The
+GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 
 ## What is in the package
 
