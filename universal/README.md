@@ -3,10 +3,10 @@
 GOJO SATORU's powers and models for the 1.0.2.1 Xbox build of the game under any larp-family emulator (Vodka first),
 as a [VISE](https://github.com/letilav0/VISE) plugin instead of a patched emulator. Offline and single player only.
 
-The patched-emulator mod (bilelky/gojo-modmenu-vi, its launcher `vicesouls.exe`) stays the way to play until this one
-does everything it does. The launcher's universal mode (its commit 9f9c6f0, 11/12) already installs this plugin: a package
-with `builds\universal\` (VISE + `plugins\vicesouls.asi`) makes `vicesouls-universal\` beside the player's own `vodka.exe`
-(a copy of it and its D3D12 runtime, VISE, the plugin) and plays from there with the mod's `LARP_MOD_*` variables.
+This is vicesouls itself: the launcher (`launcher/vicesouls.cs` of the repository) installs it beside the player's own
+`vodka.exe` (a folder `vicesouls-universal\` with a copy of the exe and its D3D12 runtime, VISE and
+`plugins\vicesouls.asi`) and plays from there with the mod's `LARP_MOD_*` variables. GOJO's model needs DLSS (NVIDIA):
+it is drawn at the upscaler's call; without it the menu and the techniques work without the model.
 
 ## State (11/12/2026)
 
