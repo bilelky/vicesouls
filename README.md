@@ -68,14 +68,17 @@ On an Xbox controller, hold **RB** (or **LB + RB** for the stronger layer) and p
 
 | Button | RB | LB + RB |
 |---|---|---|
-| **Left** | BLUE | MAX BLUE |
-| **Right** | RED | MAX RED |
-| **Down** | HOLLOW PURPLE | DOMAIN EXPANSION |
+| **X** | BLUE | MAX BLUE |
+| **B** | RED | MAX RED |
+| **Y** | HOLLOW PURPLE | DOMAIN EXPANSION |
+| **A** | TAKE-DOWN | TAKE-DOWN |
 | **Up** | TELEPORT | 0.2-SECOND DOMAIN |
-| **Y** | INFINITY | WALK ON WATER |
-| **X** | RED PISTOL | RED SMASH |
-| **B** | TAKE-DOWN | QUICK BLUE |
-| **A** | TAUNT | TAUNT |
+| **Left** | QUICK BLUE | (free) |
+| **Right** | RED PISTOL | RED SMASH |
+| **Down** | TAUNT | (free) |
+
+INFINITY and WALK ON WATER stay on the keyboard (F2, Shift+F2) and in the menu. The GOJO SATORU page lists every
+technique with its key and its controller buttons.
 
 **GOJO LOOK** in the menu switches between his four looks; [docs/FEATURES.md](docs/FEATURES.md) lists every item. The
 GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.

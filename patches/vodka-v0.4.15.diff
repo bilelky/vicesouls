@@ -25053,10 +25053,10 @@ index 0000000..ee45096
 +}
 diff --git a/crates/larp-modmenu/src/lib.rs b/crates/larp-modmenu/src/lib.rs
 new file mode 100644
-index 0000000..a51b94c
+index 0000000..2c1b63b
 --- /dev/null
 +++ b/crates/larp-modmenu/src/lib.rs
-@@ -0,0 +1,1399 @@
+@@ -0,0 +1,1446 @@
 +//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY: PERSONAL MOD MENU, the player's in-game menu.
 +//!
 +//! This crate is the menu's model: its pages, the cursor, the settings, the notices and what is drawn
@@ -25502,6 +25502,7 @@ index 0000000..a51b94c
 +        match id {
 +            InfoId::Version => format!("VERSION {VERSION} (PHASE 2 : INTERFACE)"),
 +            InfoId::Keys => "KEYS : F4, ARROWS, ENTER, BACKSPACE, ESC".to_owned(),
++            InfoId::GojoColumns => columns("TECHNIQUE", "KEYBOARD", "PAD"),
 +            InfoId::Pad => "PAD : L3+R3, D-PAD, A, B".to_owned(),
 +            InfoId::Status => {
 +                if self.status.is_empty() {
@@ -25554,6 +25555,14 @@ index 0000000..a51b94c
 +            };
 +            let text = match item.kind {
 +                Kind::Info(id) => format!("{cursor} {}", self.info(id)),
++                // `NAME\tKEY\tPAD`: in columns, under the page's heading (the GOJO page).
++                _ if item.label.contains('\t') => {
++                    let mut parts = item.label.split('\t');
++                    let (name, key, pad) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
++                    let label = format!("{cursor} {}", columns(name, key, pad)).trim_end().to_owned();
++                    let pad = COLUMNS.saturating_sub(label.len() + value.len()).max(1);
++                    format!("{label}{}{value}", " ".repeat(pad))
++                }
 +                _ => {
 +                    let label = format!("{cursor} {}", item.label);
 +                    let pad = COLUMNS.saturating_sub(label.len() + value.len()).max(1);
@@ -25595,6 +25604,11 @@ index 0000000..a51b94c
 +    fn path(&self) -> String {
 +        self.stack.iter().map(|(p, _)| pages::title(*p)).collect::<Vec<_>>().join(" > ")
 +    }
++}
++
++/// A row's three columns (technique, keyboard key, pad buttons), each at its place so the page reads as a table.
++fn columns(name: &str, key: &str, pad: &str) -> String {
++    format!("{name:<17} {key:<12} {pad}")
 +}
 +
 +/// A line made drawable: capitals, no character the font lacks, no longer than a line.
@@ -25831,58 +25845,51 @@ index 0000000..a51b94c
 +    Open(u32),
 +}
 +
-+/// What a GOJO combination on the pad does.
-+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-+pub enum GojoPad {
-+    Technique(features::FunAction),
-+    Switch(features::Feature),
-+}
-+
-+/// GOJO SATORU's techniques on the pad (11/12, the player: "maintenir R1 avec les flèches"): RB held, then a D-pad
-+/// direction or a face button; LB held too gives the stronger layer, as Shift and Ctrl do on the keyboard.
-+pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> [(u32, GojoPad); 8] {
-+    use features::{Feature as F, FunAction as T};
-+    use GojoPad::{Switch, Technique};
++/// GOJO SATORU's techniques on the pad (11/12, the player): RB held, then a face button for the main attacks (X BLUE,
++/// B RED, Y HOLLOW PURPLE, A kept for the TAKE-DOWN) or the D-pad for the others; LB held too gives the stronger
++/// layer, as Shift and Ctrl do on the keyboard. INFINITY and WALK ON WATER are not on the pad (the menu and F2).
++pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunAction)> {
++    use features::FunAction as T;
 +    if strong {
-+        [
-+            (bits.left, Technique(T::GojoBlueMax)),
-+            (bits.right, Technique(T::GojoRedMax)),
-+            (bits.down, Technique(T::GojoDomain)),
-+            (bits.up, Technique(T::GojoDomainFlash)),
-+            (bits.y, Switch(F::GojoWaterWalk)),
-+            (bits.x, Technique(T::GojoRedSmash)),
-+            (bits.b, Technique(T::GojoBlueBlast)),
-+            (bits.a, Technique(T::GojoTaunt)),
++        vec![
++            (bits.x, T::GojoBlueMax),
++            (bits.b, T::GojoRedMax),
++            (bits.y, T::GojoDomain),
++            (bits.a, T::GojoTakedown),
++            (bits.up, T::GojoDomainFlash),
++            (bits.right, T::GojoRedSmash),
 +        ]
 +    } else {
-+        [
-+            (bits.left, Technique(T::GojoBlue)),
-+            (bits.right, Technique(T::GojoRed)),
-+            (bits.down, Technique(T::GojoPurple)),
-+            (bits.up, Technique(T::GojoTeleport)),
-+            (bits.y, Switch(F::GojoInfinity)),
-+            (bits.x, Technique(T::GojoRedPistol)),
-+            (bits.b, Technique(T::GojoTakedown)),
-+            (bits.a, Technique(T::GojoTaunt)),
++        vec![
++            (bits.x, T::GojoBlue),
++            (bits.b, T::GojoRed),
++            (bits.y, T::GojoPurple),
++            (bits.a, T::GojoTakedown),
++            (bits.up, T::GojoTeleport),
++            (bits.left, T::GojoBlueBlast),
++            (bits.right, T::GojoRedPistol),
++            (bits.down, T::GojoTaunt),
 +        ]
 +    }
 +}
 +
-+/// One pad poll of GOJO's combinations: what the presses ask for, and the buttons kept from the title. `kept` carries
-+/// the buttons pressed under RB from poll to poll: each stays away from the title until it is let go, even once RB
-+/// is (else letting RB go first would give the title a jump or a punch). RB itself always reaches the title.
-+pub fn gojo_pad_step(buttons: u32, pressed: u32, bits: &PadBits, kept: &mut u32) -> (Vec<GojoPad>, u32) {
++/// One pad poll of GOJO's combinations: the techniques the presses ask for, and the buttons kept from the title.
++/// `kept` carries the buttons used under RB from poll to poll: each stays away from the title until it is let go,
++/// even once RB is (else letting RB go first would give the title a jump or a punch). RB itself, LB and the buttons
++/// the layer leaves free always reach the title.
++pub fn gojo_pad_step(buttons: u32, pressed: u32, bits: &PadBits, kept: &mut u32) -> (Vec<features::FunAction>, u32) {
 +    let rb = buttons & bits.rb == bits.rb && bits.rb != 0;
-+    let combo = bits.left | bits.right | bits.down | bits.up | bits.y | bits.x | bits.b | bits.a;
 +    let mut asked = Vec::new();
 +    if rb {
 +        let strong = buttons & bits.lb == bits.lb && bits.lb != 0;
++        let mut used = 0;
 +        for (bit, what) in gojo_pad_layout(bits, strong) {
++            used |= bit;
 +            if bit != 0 && pressed & bit != 0 {
 +                asked.push(what);
 +            }
 +        }
-+        *kept |= buttons & combo;
++        *kept |= buttons & used;
 +    }
 +    *kept &= buttons;
 +    (asked, *kept)
@@ -25928,11 +25935,8 @@ index 0000000..a51b94c
 +    let gojo = !is_open() && features::on(features::Feature::GojoSkin);
 +    let (asked, gojo_strip) = gojo_pad_step(if gojo { buttons } else { buttons & !bits.rb }, pressed, bits, &mut kept);
 +    GOJO_KEPT.store(kept, Ordering::Relaxed);
-+    for what in asked {
-+        match what {
-+            GojoPad::Technique(t) => features::ask_fun(t),
-+            GojoPad::Switch(f) => flip_gojo(f),
-+        }
++    for t in asked {
++        features::ask_fun(t);
 +    }
 +    if !is_open() {
 +        let after = pad_after(buttons, bits);
@@ -26304,6 +26308,47 @@ index 0000000..a51b94c
 +    }
 +
 +    #[test]
++    fn gojo_page_shows_the_pad_buttons_that_work_in_aligned_columns() {
++        let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 16, b: 32, lb: 64, rb: 128, x: 1024, y: 2048, l3: 256, r3: 512 };
++        let named = |b: &str| match b {
++            "UP" => bits.up,
++            "DOWN" => bits.down,
++            "LEFT" => bits.left,
++            "RIGHT" => bits.right,
++            "A" => bits.a,
++            "B" => bits.b,
++            "X" => bits.x,
++            "Y" => bits.y,
++            other => panic!("{other}"),
++        };
++        let mut shown = 0;
++        for item in pages::items(PageId::Gojo) {
++            let Kind::Action(ActionId::Fun(t)) = item.kind else { continue };
++            let pad = item.label.split('\t').nth(2).unwrap_or_else(|| panic!("{}: no pad column", item.label));
++            let (strong, button) = match pad.strip_prefix("LB+RB+") {
++                Some(b) => (true, b),
++                None => (false, pad.strip_prefix("RB+").unwrap()),
++            };
++            let bit = named(button);
++            assert!(gojo_pad_layout(&bits, strong).contains(&(bit, t)), "{}", item.label);
++            shown += 1;
++        }
++        assert_eq!(shown, 13, "every pad technique is listed");
++        // The columns start at the same place on every line of the page.
++        let mut m = Menu::new(Config::default());
++        m.stack = vec![(PageId::Main, 0), (PageId::Gojo, 0)];
++        let v = m.view();
++        let table: Vec<&String> = v.lines.iter().map(|(l, _)| l).filter(|l| l.contains("RB+") || l.contains("KEYBOARD")).collect();
++        assert!(table.len() >= 12, "{table:?}");
++        for l in &table {
++            assert_eq!(&l[19..20], " ", "{l}");
++            assert_ne!(&l[20..21], " ", "{l}");
++            assert_eq!(&l[32..33], " ", "{l}");
++            assert_ne!(&l[33..34], " ", "{l}");
++        }
++    }
++
++    #[test]
 +    fn every_line_of_every_page_fits_and_can_be_drawn() {
 +        let mut m = Menu::new(Config::default());
 +        m.status = "FPS 24.8  RAM FREE 6100 MB".to_owned();
@@ -26340,42 +26385,44 @@ index 0000000..a51b94c
 +
 +    #[test]
 +    fn gojo_pad_rb_and_lb_rb_layers_keep_their_buttons_from_the_title() {
-+        use features::{Feature as F, FunAction as T};
++        use features::FunAction as T;
 +        let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 16, b: 32, lb: 64, rb: 128, x: 1024, y: 2048, l3: 256, r3: 512 };
 +        let mut kept = 0;
-+        // Left alone: nothing, nothing kept.
-+        assert_eq!(gojo_pad_step(4, 4, &bits, &mut kept), (vec![], 0));
-+        // RB, then RB + left: BLUE; left kept from the title, RB not.
++        // X alone: nothing, nothing kept.
++        assert_eq!(gojo_pad_step(1024, 1024, &bits, &mut kept), (vec![], 0));
++        // RB, then RB + X: BLUE; X kept from the title, RB not.
 +        assert_eq!(gojo_pad_step(128, 128, &bits, &mut kept), (vec![], 0));
-+        assert_eq!(gojo_pad_step(128 | 4, 4, &bits, &mut kept), (vec![GojoPad::Technique(T::GojoBlue)], 4));
-+        // RB let go first: left stays away until it is let go too.
-+        assert_eq!(gojo_pad_step(4, 0, &bits, &mut kept), (vec![], 4));
++        assert_eq!(gojo_pad_step(128 | 1024, 1024, &bits, &mut kept), (vec![T::GojoBlue], 1024));
++        // RB let go first: X stays away until it is let go too.
++        assert_eq!(gojo_pad_step(1024, 0, &bits, &mut kept), (vec![], 1024));
 +        assert_eq!(gojo_pad_step(0, 0, &bits, &mut kept), (vec![], 0));
-+        // Each direction and face button, alone and with LB.
 +        let one = |b: u32, strong: bool| {
 +            let mut k = 0;
 +            let held = 128 | if strong { 64 } else { 0 };
-+            gojo_pad_step(held | b, b, &bits, &mut k).0
++            gojo_pad_step(held | b, b, &bits, &mut k)
 +        };
-+        assert_eq!(one(8, false), vec![GojoPad::Technique(T::GojoRed)]);
-+        assert_eq!(one(2, false), vec![GojoPad::Technique(T::GojoPurple)]);
-+        assert_eq!(one(1, false), vec![GojoPad::Technique(T::GojoTeleport)]);
-+        assert_eq!(one(2048, false), vec![GojoPad::Switch(F::GojoInfinity)]);
-+        assert_eq!(one(1024, false), vec![GojoPad::Technique(T::GojoRedPistol)]);
-+        assert_eq!(one(32, false), vec![GojoPad::Technique(T::GojoTakedown)]);
-+        assert_eq!(one(16, false), vec![GojoPad::Technique(T::GojoTaunt)]);
-+        assert_eq!(one(4, true), vec![GojoPad::Technique(T::GojoBlueMax)]);
-+        assert_eq!(one(8, true), vec![GojoPad::Technique(T::GojoRedMax)]);
-+        assert_eq!(one(2, true), vec![GojoPad::Technique(T::GojoDomain)]);
-+        assert_eq!(one(1, true), vec![GojoPad::Technique(T::GojoDomainFlash)]);
-+        assert_eq!(one(2048, true), vec![GojoPad::Switch(F::GojoWaterWalk)]);
-+        assert_eq!(one(1024, true), vec![GojoPad::Technique(T::GojoRedSmash)]);
-+        assert_eq!(one(32, true), vec![GojoPad::Technique(T::GojoBlueBlast)]);
-+        // Every technique and switch of the keyboard is on the pad.
-+        let mut all: Vec<GojoPad> = [false, true].iter().flat_map(|&s| gojo_pad_layout(&bits, s).map(|(_, w)| w)).collect();
++        // The main attacks on the face buttons, A kept for the take-down in both layers.
++        assert_eq!(one(32, false).0, vec![T::GojoRed]);
++        assert_eq!(one(2048, false).0, vec![T::GojoPurple]);
++        assert_eq!(one(16, false).0, vec![T::GojoTakedown]);
++        assert_eq!(one(1024, true).0, vec![T::GojoBlueMax]);
++        assert_eq!(one(32, true).0, vec![T::GojoRedMax]);
++        assert_eq!(one(2048, true).0, vec![T::GojoDomain]);
++        assert_eq!(one(16, true).0, vec![T::GojoTakedown]);
++        // The D-pad.
++        assert_eq!(one(1, false).0, vec![T::GojoTeleport]);
++        assert_eq!(one(4, false).0, vec![T::GojoBlueBlast]);
++        assert_eq!(one(8, false).0, vec![T::GojoRedPistol]);
++        assert_eq!(one(2, false).0, vec![T::GojoTaunt]);
++        assert_eq!(one(1, true).0, vec![T::GojoDomainFlash]);
++        assert_eq!(one(8, true).0, vec![T::GojoRedSmash]);
++        // A button the strong layer leaves free does nothing and reaches the title.
++        assert_eq!(one(4, true), (vec![], 0));
++        // Every technique of the keyboard is on the pad; INFINITY and WALK ON WATER are not (switches, not techniques).
++        let mut all: Vec<T> = [false, true].iter().flat_map(|&s| gojo_pad_layout(&bits, s).into_iter().map(|(_, w)| w)).collect();
 +        all.sort_by_key(|w| format!("{w:?}"));
 +        all.dedup();
-+        assert_eq!(all.len(), 15);
++        assert_eq!(all.len(), 13);
 +    }
 +
 +    #[test]
@@ -28653,10 +28700,10 @@ index 0000000..a634eff
 +}
 diff --git a/crates/larp-modmenu/src/pages.rs b/crates/larp-modmenu/src/pages.rs
 new file mode 100644
-index 0000000..d982ac4
+index 0000000..0b3e1b0
 --- /dev/null
 +++ b/crates/larp-modmenu/src/pages.rs
-@@ -0,0 +1,775 @@
+@@ -0,0 +1,779 @@
 +//! The menu's pages and what each line is. A gameplay function stays `Unavailable` (shown as « A ETUDIER »,
 +//! with the reason when picked) until its mechanism has been found and tested in this build of the title
 +//! (docs/custom/MOD_MENU_ROADMAP.md): no line pretends to do something.
@@ -28838,6 +28885,8 @@ index 0000000..d982ac4
 +    /// The local weapon list is missing; a collection replaces the weapons held.
 +    Weapons,
 +    Collections,
++    /// The heading of the GOJO page's columns: technique, keyboard, pad.
++    GojoColumns,
 +}
 +
 +#[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29133,26 +29182,28 @@ index 0000000..d982ac4
 +];
 +
 +/// GOJO SATORU (04/12): the look needs our models on at launch (LARP_MOD_MODELS=1, LARP_MOD_MODEL=gojo.vmdl);
-+/// the techniques work without it. Keys while SKIN GOJO is on ([`crate::gojo_key`]; pad: RB with the D-pad and the
-+/// face buttons, LB + RB the stronger ones, [`crate::gojo_pad_layout`]). All the powers of the GTA V Gojo mod's video (04/12).
++/// the techniques work without it. Keys while SKIN GOJO is on ([`crate::gojo_key`]; pad: RB with the face buttons
++/// and the D-pad, LB + RB the stronger ones, [`crate::gojo_pad_layout`]). All the powers of the GTA V Gojo mod's video
++/// (04/12). A label `NAME\tKEY\tPAD` is shown in columns under the GOJO_COLUMNS heading (11/12, the player).
 +const GOJO_ITEMS: &[Item] = &[
 +    Item { label: "SKIN GOJO", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoSkin)) },
 +    Item { label: "  GOJO LOOK", kind: Kind::Setting(SettingId::GojoLook) },
-+    Item { label: "BLUE (PULLS ALL IN)  W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlue)) },
-+    Item { label: "QUICK BLUE  SHIFT+W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueBlast)) },
-+    Item { label: "MAX BLUE  CTRL+W", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueMax)) },
-+    Item { label: "RED (PUSHES ALL AWAY)  X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRed)) },
-+    Item { label: "RED PISTOL  SHIFT+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedPistol)) },
-+    Item { label: "RED SMASH  CTRL+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedSmash)) },
-+    Item { label: "MAX RED  CTRL+SHIFT+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedMax)) },
-+    Item { label: "HOLLOW PURPLE (WIPES ALL OUT)  C", kind: Kind::Action(ActionId::Fun(FunAction::GojoPurple)) },
-+    Item { label: "DOMAIN EXPANSION  SHIFT+C", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomain)) },
-+    Item { label: "0.2-SECOND DOMAIN  CTRL+C", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomainFlash)) },
-+    Item { label: "TELEPORT  V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTeleport)) },
-+    Item { label: "TAUNT  SHIFT+V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTaunt)) },
-+    Item { label: "TAKE-DOWN  CTRL+V", kind: Kind::Action(ActionId::Fun(FunAction::GojoTakedown)) },
-+    Item { label: "INFINITY (FORCE FIELD)  F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoInfinity)) },
-+    Item { label: "WALK ON WATER  SHIFT+F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoWaterWalk)) },
++    Item { label: "", kind: Kind::Info(InfoId::GojoColumns) },
++    Item { label: "BLUE\tW\tRB+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlue)) },
++    Item { label: "QUICK BLUE\tSHIFT+W\tRB+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueBlast)) },
++    Item { label: "MAX BLUE\tCTRL+W\tLB+RB+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueMax)) },
++    Item { label: "RED\tX\tRB+B", kind: Kind::Action(ActionId::Fun(FunAction::GojoRed)) },
++    Item { label: "RED PISTOL\tSHIFT+X\tRB+RIGHT", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedPistol)) },
++    Item { label: "RED SMASH\tCTRL+X\tLB+RB+RIGHT", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedSmash)) },
++    Item { label: "MAX RED\tCTRL+SHIFT+X\tLB+RB+B", kind: Kind::Action(ActionId::Fun(FunAction::GojoRedMax)) },
++    Item { label: "HOLLOW PURPLE\tC\tRB+Y", kind: Kind::Action(ActionId::Fun(FunAction::GojoPurple)) },
++    Item { label: "DOMAIN EXPANSION\tSHIFT+C\tLB+RB+Y", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomain)) },
++    Item { label: "0.2-SECOND DOMAIN\tCTRL+C\tLB+RB+UP", kind: Kind::Action(ActionId::Fun(FunAction::GojoDomainFlash)) },
++    Item { label: "TELEPORT\tV\tRB+UP", kind: Kind::Action(ActionId::Fun(FunAction::GojoTeleport)) },
++    Item { label: "TAUNT\tSHIFT+V\tRB+DOWN", kind: Kind::Action(ActionId::Fun(FunAction::GojoTaunt)) },
++    Item { label: "TAKE-DOWN\tCTRL+V\tRB+A", kind: Kind::Action(ActionId::Fun(FunAction::GojoTakedown)) },
++    Item { label: "INFINITY\tF2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoInfinity)) },
++    Item { label: "WALK ON WATER\tSHIFT+F2", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoWaterWalk)) },
 +    Item { label: "GOD MODE", kind: Kind::Toggle(ToggleId::GodMode) },
 +    Item { label: "NO RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
 +    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
