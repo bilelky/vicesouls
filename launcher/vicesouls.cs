@@ -616,7 +616,7 @@ static class Launch
         if (own == null) return "No vodka.exe (or larp.exe) in the emulator folder.";
         // A patched build (ours) already carries the mod: with the plugin it would run twice.
         if (Files.Carries(own, "LARP_MOD_MENU"))
-            return Path.GetFileName(own) + " in " + s.EmulatorDir + " is a patched build that already carries the mod: universal mode needs the emulator as released.";
+            return Path.GetFileName(own) + " in " + s.EmulatorDir + " is a patched build that already carries the mod: universal mode needs Vodka as released. Pick your official Vodka folder in Options.";
         string dir = Files.UniversalDir(s.EmulatorDir);
         try
         {
@@ -872,10 +872,13 @@ static class Detect
 
         // 3. The best of each.
         say(75, "Choosing your " + (b == Build.Darner ? "Darner" : "Vodka") + " folder and the game...");
-        // The one Vodka's launcher uses wins; else the most complete install.
+        // The one Vodka's launcher uses wins; else the most complete install. A package that plays the universal way
+        // needs a Vodka as released: one already patched with the mod comes last (taken only when there is no other).
+        bool universal = b == Build.Vodka && Files.HasUniversal() && !File.Exists(Files.Source(Build.Vodka));
         f.EmulatorDir = emus.Where(d => Files.EmulatorExe(b, d) != null && d.IndexOf("\\target\\", StringComparison.OrdinalIgnoreCase) < 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(d => EmulatorScore(b, d) + (configEmu != null && string.Equals(d.TrimEnd('\\'), configEmu.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? 100 : 0))
+            .OrderByDescending(d => EmulatorScore(b, d) + (configEmu != null && string.Equals(d.TrimEnd('\\'), configEmu.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase) ? 100 : 0)
+                - (universal && Patched(b, d) ? 1000 : 0))
             .FirstOrDefault();
         // A portable Vodka keeps its launcher-config.json beside it: its game, saves and cache come first.
         if (b == Build.Vodka && f.EmulatorDir != null && File.Exists(Path.Combine(f.EmulatorDir, "launcher-config.json")))
@@ -960,6 +963,12 @@ static class Detect
     }
 
     static string Short(string dir) { return dir.Length > 60 ? "..." + dir.Substring(dir.Length - 57) : dir; }
+
+    /// Whether the emulator's exe in `d` already carries the mod (a patched vicesouls build).
+    static bool Patched(Build b, string d)
+    {
+        try { return Files.Carries(Files.EmulatorExe(b, d), "LARP_MOD_MENU"); } catch { return false; }
+    }
 
     static int EmulatorScore(Build b, string d)
     {
