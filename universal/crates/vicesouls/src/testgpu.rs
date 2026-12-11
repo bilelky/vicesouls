@@ -18,6 +18,29 @@ pub struct Gpu {
     dsv: ID3D12DescriptorHeap,
 }
 
+/// The models on for this test binary (`LARP_MOD_MODELS=1`, read once by `larp_modmenu::scene::enabled`; and
+/// `LARP_MOD_MODEL` from `VICESOULS_TEST_MODEL` when it is a file), set before any test reads them: every test that
+/// reads them calls this first. The model's path, or None.
+pub fn models_on() -> Option<std::ffi::OsString> {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let model = std::env::var_os("VICESOULS_TEST_MODEL").filter(|p| std::path::Path::new(p).is_file());
+    ONCE.call_once(|| {
+        // SAFETY (edition 2024): set once, under the Once, before the tests that read them go on.
+        unsafe {
+            std::env::set_var("LARP_MOD_MODELS", "1");
+            if let Some(m) = &model {
+                std::env::set_var("LARP_MOD_MODEL", m);
+            }
+        }
+    });
+    assert!(larp_modmenu::scene::enabled(), "a test read LARP_MOD_MODELS before models_on");
+    model
+}
+
+/// Held by the tests that draw the model through an upscaler's call or over the picture: one marks the model drawn in
+/// the scene lately ([`crate::gojo::drew_lately`]), which the other must not see.
+pub static UPSCALER_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn half(bits: u16) -> f32 {
     let (sign, exp, man) = ((bits >> 15) as u32, ((bits >> 10) & 0x1F) as i32, (bits & 0x3FF) as f32);
     let v = if exp == 0 { man / 1024.0 * 2f32.powi(-14) } else { (1.0 + man / 1024.0) * 2f32.powi(exp - 15) };
@@ -37,6 +60,18 @@ impl Gpu {
                     best = Some((mem, a));
                 }
                 i += 1;
+            }
+            // VICESOULS_DEBUG_LAYER=1: D3D12's debug layer on (Windows' Graphics Tools), its messages printed by
+            // `messages`.
+            if std::env::var_os("VICESOULS_DEBUG_LAYER").is_some() {
+                let mut debug: Option<ID3D12Debug> = None;
+                if D3D12GetDebugInterface(&mut debug).is_ok()
+                    && let Some(d) = debug
+                {
+                    d.EnableDebugLayer();
+                } else {
+                    eprintln!("debug layer not available");
+                }
             }
             let mut device: Option<ID3D12Device> = None;
             D3D12CreateDevice(&best?.1, D3D_FEATURE_LEVEL_12_0, &mut device).ok()?;
@@ -178,6 +213,25 @@ impl Gpu {
         let (raw, row) = self.read(r, 4, DXGI_FORMAT_R16G16_FLOAT);
         let h = raw.len() / row;
         (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| raw[y * row + x * 2] != 0 || raw[y * row + x * 2 + 1] != 0).count()
+    }
+
+    /// The debug layer's messages so far (none without VICESOULS_DEBUG_LAYER).
+    #[allow(dead_code)]
+    pub fn messages(&self) -> Vec<String> {
+        let Ok(queue) = self.device.cast::<ID3D12InfoQueue>() else { return Vec::new() };
+        let mut out = Vec::new();
+        unsafe {
+            for i in 0..queue.GetNumStoredMessages() {
+                let mut len = 0usize;
+                let _ = queue.GetMessage(i, None, &mut len);
+                let mut buf = vec![0u64; len.div_ceil(8)];
+                let m = buf.as_mut_ptr() as *mut D3D12_MESSAGE;
+                if queue.GetMessage(i, Some(m), &mut len).is_ok() {
+                    out.push(std::ffi::CStr::from_ptr((*m).pDescription as *const std::ffi::c_char).to_string_lossy().into_owned());
+                }
+            }
+        }
+        out
     }
 
     pub fn device_ok(&self) -> bool {

@@ -56,13 +56,16 @@ static TRIES: AtomicU32 = AtomicU32::new(0);
 static HOOKED: AtomicBool = AtomicBool::new(false);
 static PRESENTS: AtomicU32 = AtomicU32::new(0);
 static DRAWN: AtomicU32 = AtomicU32::new(0);
+/// Presents GOJO was drawn over (no upscaler's call drew him in the scene).
+static OVER: AtomicU32 = AtomicU32::new(0);
 static ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn status() -> String {
     format!(
-        "presents={} menu_drawn={}{}",
+        "presents={} drawn={} gojo_over_picture={}{}",
         PRESENTS.load(Ordering::Relaxed),
         DRAWN.load(Ordering::Relaxed),
+        OVER.load(Ordering::Relaxed),
         ERROR.lock().map(|e| e.as_ref().map(|e| format!(" error={e}")).unwrap_or_default()).unwrap_or_default()
     )
 }
@@ -177,7 +180,8 @@ impl Presenter {
         }
     }
 
-    fn draw(&mut self, chain: &IDXGISwapChain3) -> Result<(), String> {
+    /// `over`: GOJO over the picture first (no upscaler drew him in the scene), then the menu when shown.
+    fn draw(&mut self, chain: &IDXGISwapChain3, over: bool) -> Result<(), String> {
         let (allocator, used) = &mut self.allocators[self.turn];
         // SAFETY: our own fence; the allocator is reset only once the card is past its last list.
         unsafe {
@@ -189,9 +193,21 @@ impl Presenter {
             let back: ID3D12Resource = chain.GetBuffer(chain.GetCurrentBackBufferIndex()).map_err(|e| e.to_string())?;
             let desc = back.GetDesc();
             let size = (desc.Width as u32, desc.Height);
-            self.list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST)]);
-            crate::menu::draw(&self.host, &self.list, &back, size, desc.Format);
-            self.list.ResourceBarrier(&[transition(&back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT)]);
+            let mut state = D3D12_RESOURCE_STATE_PRESENT;
+            let mut to = |list: &ID3D12GraphicsCommandList, next: D3D12_RESOURCE_STATES| {
+                list.ResourceBarrier(&[transition(&back, state, next)]);
+                state = next;
+            };
+            if over {
+                to(&self.list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                crate::menu::draw_models(&self.host, &self.list, &back, size, desc.Format, u64::from(PRESENTS.load(Ordering::Relaxed)));
+                OVER.fetch_add(1, Ordering::Relaxed);
+            }
+            if crate::menu::shown() {
+                to(&self.list, D3D12_RESOURCE_STATE_COPY_DEST);
+                crate::menu::draw(&self.host, &self.list, &back, size, desc.Format);
+            }
+            to(&self.list, D3D12_RESOURCE_STATE_PRESENT);
             self.list.Close().map_err(|e| e.to_string())?;
             self.queue.ExecuteCommandLists(&[Some(self.list.cast().map_err(|e| e.to_string())?)]);
             self.count += 1;
@@ -203,9 +219,16 @@ impl Presenter {
     }
 }
 
+/// GOJO over the picture: the models on, and no upscaler drew him in the scene lately (AMD without FSR's call, or the
+/// game's own upscaler): the patched emulator's own fallback (`menu::draw_models`), without the game's depth.
+fn over_wanted() -> bool {
+    crate::menu::models_wanted() && !crate::gojo::drew_lately()
+}
+
 fn before(this: *mut c_void) {
     crate::menu::frame();
-    if !crate::menu::shown() {
+    let over = over_wanted();
+    if !over && !crate::menu::shown() {
         return;
     }
     // SAFETY: the swap chain Present was called on, borrowed for the call.
@@ -222,7 +245,7 @@ fn before(this: *mut c_void) {
         }
     }
     if let Some(p) = presenter.as_mut() {
-        match p.draw(&chain) {
+        match p.draw(&chain, over) {
             Ok(()) => {
                 DRAWN.fetch_add(1, Ordering::Relaxed);
             }
@@ -253,6 +276,7 @@ mod tests {
     fn the_menu_is_drawn_onto_the_back_buffer_through_the_detoured_present() {
         // SAFETY (edition 2024): set before anything reads it in this test binary (no other test reads it).
         unsafe { std::env::set_var("LARP_MOD_MENU", "1") };
+        crate::testgpu::models_on();
         assert!(larp_modmenu::enabled());
         if !larp_modmenu::is_open() {
             larp_modmenu::key_event(0x73);

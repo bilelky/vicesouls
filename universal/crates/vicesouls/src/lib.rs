@@ -17,6 +17,8 @@ mod host;
 mod hostmem;
 mod log;
 mod natives;
+
+mod fsr;
 mod ngx;
 mod pad;
 mod present;
@@ -38,6 +40,11 @@ mod modgame;
 #[allow(warnings, clippy::all)]
 mod skinned;
 
+/// The patched-emulator mod's cubes over the picture (used by `menu::draw_models` when there is no model), as is.
+#[path = "../../../vodka/crates/larp-gpu/src/models.rs"]
+#[allow(warnings, clippy::all)]
+mod models;
+
 /// The patched-emulator mod's menu drawer (box of dot letters, crosshair), shared as is (U3, `present.rs`).
 #[path = "../../../vodka/crates/larp-gpu/src/host/modmenu.rs"]
 #[allow(warnings, clippy::all)]
@@ -48,37 +55,15 @@ mod inscene {
     pub(crate) fn warm() {
         crate::gojo::warm();
     }
-    /// The model is drawn in the scene (`crate::gojo`), never over the picture.
+    /// The model was drawn in the scene lately (at the upscaler's call, `crate::gojo`): then not over the picture.
     pub(crate) fn drew_lately() -> bool {
-        true
+        crate::gojo::drew_lately()
     }
 }
 mod dlssfg {
     /// Frame generation's pictures are not counted by the plugin.
     pub(crate) fn generated_each() -> u32 {
         0
-    }
-}
-mod models {
-    /// The cubes over the picture: not in the plugin (`menu::draw_models` is never called).
-    pub(crate) struct Models;
-    impl Models {
-        pub(crate) fn new(_: &crate::host::Host, _: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> Result<Models, String> {
-            Err("not in the plugin".into())
-        }
-        pub(crate) fn format(&self) -> windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT {
-            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN
-        }
-        pub(crate) fn record(
-            &self,
-            _: &crate::host::Host,
-            _: &windows::Win32::Graphics::Direct3D12::ID3D12GraphicsCommandList,
-            _: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
-            _: (u32, u32),
-            _: &larp_modmenu::scene::Scene,
-        ) -> usize {
-            0
-        }
     }
 }
 
@@ -145,6 +130,7 @@ unsafe extern "C" fn tick(_user: *mut c_void, dt: f64) {
     let _ = std::panic::catch_unwind(|| {
         probe::tick(dt);
         ngx::poll();
+        fsr::poll();
         game::tick();
     });
 }

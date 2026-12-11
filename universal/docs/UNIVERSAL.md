@@ -79,3 +79,27 @@ picture in GENERIC_READ, its depth nearest on the left half: the box shows only 
   variables (no `.env`), NGX, Present and XInput hooked on the first try (XInput read 39 379 times), GOJO drawn in 8 062
   pictures, menu on 16 105 presents, techniques (violet, rouge and its forms, bleu and its forms, territory), no error.
   The player: "CA MARCHE".
+
+## GOJO without DLSS (11/12/2026)
+
+Three ways, picked per picture:
+
+- **DLSS** (`ngx.rs`): `NVSDK_NGX_D3D12_EvaluateFeature` detoured, the model drawn into the colour before DLSS.
+- **FSR** (`fsr.rs`): the emulator answers the game's FidelityFX upscaler with AMD's runtime by calling
+  `ffxDispatch` of `amd_fidelityfx_loader_dx12.dll` (loaded from `LARP_FSR_PATH`) with the game's
+  `ffxDispatchDescUpscale`, its command list and textures replaced by the host's. That export is detoured: on an
+  upscale description (type `0x00010001`) the colour, depth and motion vectors (resources 0, 1, 2), the render size
+  and the jitter go to the same `gojo::draw`. The textures are the ones the DLSS path gets, in the same layouts (both
+  paths answer the same game barriers: GENERIC_READ on the host).
+- **Over the picture** (`present.rs`): when neither upscaler drew the model within half a second
+  (`gojo::drew_lately`), the present draws it over the finished back buffer with the patched emulator's own code
+  (`menu::draw_models`, `skinned.rs`, `models.rs` included as-is), before the menu. No game depth there: walls do not
+  hide him, as in the patched builds without DLSS.
+
+Tests on the card (58, five runs in a row): an FSR upscale description with a picture, depth and motion vectors in
+GENERIC_READ gets the model drawn on its list (506 pixels in 128 x 128, 482 motion pixels); `menu::draw_models` draws
+it over a typed picture through the host shim (506 pixels); the detoured present on a 1280 x 720 R10G10B10A2 swap
+chain with the models on draws it and the menu (53 392 box pixels, device intact); a function of `ffxDispatch`'s
+signature, detoured, passes its arguments and answer through. The fake VISE host loads the release DLL and ticks it.
+Not yet seen in game: neither the FSR path (the FidelityFX runtime is not installed on the test PC) nor the
+over-picture path.

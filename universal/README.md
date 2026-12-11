@@ -5,8 +5,9 @@ as a [VISE](https://github.com/letilav0/VISE) plugin instead of a patched emulat
 
 This is vicesouls itself: the launcher (`launcher/vicesouls.cs` of the repository) installs it beside the player's own
 `vodka.exe` (a folder `vicesouls-universal\` with a copy of the exe and its D3D12 runtime, VISE and
-`plugins\vicesouls.asi`) and plays from there with the mod's `LARP_MOD_*` variables. GOJO's model needs DLSS (NVIDIA):
-it is drawn at the upscaler's call; without it the menu and the techniques work without the model.
+`plugins\vicesouls.asi`) and plays from there with the mod's `LARP_MOD_*` variables. GOJO's model is drawn in the scene where the emulator upscales: at DLSS's
+call (NVIDIA) or at FSR's (AMD's FidelityFX loader); with neither (the game's own upscaler) he is drawn over the
+finished picture at present, as the patched builds do, without the game's walls hiding him.
 
 ## State (11/12/2026)
 

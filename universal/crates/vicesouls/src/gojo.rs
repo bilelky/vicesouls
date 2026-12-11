@@ -191,6 +191,21 @@ static FIRST_LOOK: Mutex<Option<(usize, Result<Parsed, String>)>> = Mutex::new(N
 static WARMING: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
 static GOJO: Mutex<Option<Gojo>> = Mutex::new(None);
+/// When an upscaler's call last reached [`draw`] with the model wanted and nothing failed (ms since [`START`]).
+static LAST_DRAW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+fn now_ms() -> u64 {
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// Whether the model is drawn in the scene lately (an upscaler, DLSS or FSR, called within half a second): else it is
+/// drawn over the finished picture at present (`present.rs`, the patched emulator's own fallback), without the game's
+/// depth.
+pub fn drew_lately() -> bool {
+    let last = LAST_DRAW.load(Ordering::Relaxed);
+    last != 0 && now_ms().saturating_sub(last) < 500
+}
 
 /// Whether the model is to be drawn: the mod menu's models on and a model named (as inscene.rs).
 pub fn wanted() -> bool {
@@ -681,12 +696,35 @@ impl Gojo {
 }
 
 /// Draws the model and the glows of the scene the upscaling shows; Ok(number drawn), or why nothing was.
+/// The shaders compiled now, as `warm` does off the thread (tests).
+#[cfg(test)]
+pub fn compile_now() {
+    let _ = SHADERS.set(compile_both());
+}
+
+/// The bind skeleton of the model at `path`, `ahead` metres in front of a camera at the origin looking along +y (tests).
+#[cfg(test)]
+pub fn test_skeleton(path: &std::ffi::OsStr, ahead: f32) -> [[f32; 3]; larp_modmenu::scene::JOINTS.len()] {
+    let joints = parse(path).expect("model parsed").0.joints;
+    let mut skeleton = [[f32::NAN; 3]; larp_modmenu::scene::JOINTS.len()];
+    let (lo, hi) = joints.iter().fold((f32::MAX, f32::MIN), |(a, b), j| (a.min(j[2]), b.max(j[2])));
+    for (i, j) in joints.iter().enumerate().take(skeleton.len()) {
+        skeleton[i] = [j[0], j[1] + ahead, j[2] - (lo + hi) / 2.0];
+    }
+    let _ = larp_modmenu::scene::complete(&mut skeleton);
+    skeleton
+}
+
 pub fn draw(list: &ID3D12GraphicsCommandList, frame: &Frame) -> Result<usize, String> {
     if !wanted() {
         return Ok(0);
     }
-    let Some(scene) = larp_modmenu::scene::peek(frame.jitter) else { return Ok(0) };
+    let Some(scene) = larp_modmenu::scene::peek(frame.jitter) else {
+        LAST_DRAW.store(now_ms(), Ordering::Relaxed);
+        return Ok(0);
+    };
     if scene.skeletons.is_empty() && scene.orbs.is_empty() {
+        LAST_DRAW.store(now_ms(), Ordering::Relaxed);
         return Ok(0);
     }
     let mut guard = GOJO.lock().unwrap_or_else(|e| e.into_inner());
@@ -711,7 +749,9 @@ pub fn draw(list: &ID3D12GraphicsCommandList, frame: &Frame) -> Result<usize, St
     }
     let Some(g) = guard.as_mut() else { return Ok(0) };
     g.follow_look();
-    g.record(list, frame, &scene)
+    let drawn = g.record(list, frame, &scene)?;
+    LAST_DRAW.store(now_ms(), Ordering::Relaxed);
+    Ok(drawn)
 }
 
 #[cfg(test)]
@@ -785,6 +825,52 @@ mod tests {
         eprintln!("model pixels: {drawn_left} where the depth is far, {drawn_right} where it is near; motion pixels written {}", moved);
         assert!(drawn_left > 150, "the model shows: {drawn_left}");
         assert_eq!(drawn_right, 0, "hidden behind nearer depth");
+        assert!(gpu.device_ok(), "device removed");
+    }
+    /// With no upscaler's call (AMD without FSR's hook, the game's own upscaler), GOJO goes over the finished picture as
+    /// the patched emulator draws him there (`menu::draw_models`, `present.rs`): his real model on the scene written by
+    /// the scripts, into a 128 x 128 picture in the render-target state, through this plugin's host shim.
+    #[test]
+    fn gojo_is_drawn_over_the_picture_when_no_upscaler_drew_him() {
+        let Some(_) = crate::testgpu::models_on() else {
+            eprintln!("VICESOULS_TEST_MODEL not set: skipped");
+            return;
+        };
+        let Some(gpu) = crate::testgpu::Gpu::new() else {
+            eprintln!("enhanced barriers not supported: skipped");
+            return;
+        };
+        let _one = crate::testgpu::UPSCALER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        // The FSR test's draw, if it ran just before, ages out.
+        let started = Instant::now();
+        while drew_lately() && started.elapsed().as_millis() < 2000 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!drew_lately(), "no upscaler's call drew lately");
+        let host = crate::host::Host::new(&gpu.device).expect("host");
+        let model = crate::skinned::Skinned::new(&host, DXGI_FORMAT_R16G16B16A16_FLOAT).expect("model loaded");
+        drop(model);
+        let n = 128u32;
+        // Typed, as a swap chain's buffers are (the drawer's render-target view names no format).
+        let picture = gpu.texture(n, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+        gpu.clear_colour(&picture, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.0, 0.0, 1.0, 1.0]);
+        // The bind skeleton 4 m ahead, as the scripts write the player's (the model's own joints).
+        let _ = SHADERS.set(compile_both());
+        let mut gojo = Gojo::new(&gpu.device).expect("model loaded");
+        let joints = std::mem::take(&mut gojo.model.joints);
+        let mut skeleton = [[f32::NAN; 3]; larp_modmenu::scene::JOINTS.len()];
+        let (lo, hi) = joints.iter().fold((f32::MAX, f32::MIN), |(a, b), j| (a.min(j[2]), b.max(j[2])));
+        for (i, j) in joints.iter().enumerate().take(skeleton.len()) {
+            skeleton[i] = [j[0], j[1] + 4.0, j[2] - (lo + hi) / 2.0];
+        }
+        let _ = larp_modmenu::scene::complete(&mut skeleton);
+        larp_modmenu::scene::set(larp_modmenu::scene::Scene { fov: 60.0, near: 0.15, skeletons: vec![skeleton], ..Default::default() });
+        crate::menu::draw_models(&host, &gpu.list, &picture, (n, n), DXGI_FORMAT_R16G16B16A16_FLOAT, 1);
+        gpu.to_layout(&picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+        let colour = gpu.read_rgba16f(&picture);
+        let drawn = colour.iter().filter(|p| !(p[0] == 0.0 && p[1] == 0.0 && p[2] == 1.0)).count();
+        eprintln!("model pixels over the picture: {drawn}");
+        assert!(drawn > 300, "the model is drawn over the picture: {drawn}");
         assert!(gpu.device_ok(), "device removed");
     }
 }

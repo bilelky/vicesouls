@@ -13,12 +13,12 @@ service, no protection bypass. Saves are never modified, and everything is tempo
 |---|---|
 | The game | the Xbox Series build **1.0.2.1** (the mod looks for it at start; with another version it stays off) |
 | The emulator | **Vodka**, or **larp** (Vodka is larp renamed and extended: same `LARP_*` settings, same saves, the launcher takes `larp.exe` too), with its components (D3D12, DLSS…), already running the game. Tested on Vodka v0.4.15; larp not tested yet |
-| To see GOJO's model | an **NVIDIA** card with **DLSS** on in Vodka: GOJO is drawn where the game calls DLSS. Without it (AMD card, FSR, no upscaler) the menu and every technique work, without the model |
+| GOJO's model | any card. With **DLSS** (NVIDIA) or **FSR** (AMD) on in Vodka he is drawn in the scene, hidden behind walls and cars. With no upscaler he is drawn over the finished picture: always visible, walls do not hide him |
 | Controls | keyboard, or an Xbox (XInput) controller for the menu. A DualSense read through SDL plays the game but does not drive the menu yet |
 
 ## Install and play
 
-1. Download **`vicesouls-universal-v1.3.0.zip`** from [Releases](../../releases) and extract it **anywhere** (for
+1. Download **`vicesouls-universal-v1.3.1.zip`** from [Releases](../../releases) and extract it **anywhere** (for
    example `D:\vicesouls`).
 2. Double-click **`vicesouls.exe`**, then click **INSTALL**. The launcher finds by itself, with a progress bar:
    - your Vodka folder (from its launcher's settings, else a look through your folders and drives, USB disks included);
@@ -88,8 +88,9 @@ VISE loads the plugin into the emulator's process and ticks it on the game's scr
 
 - runs the mod's game logic (the techniques, the menu, the sounds) by calling the game's own functions, found in the
   1.0.2.1 executable;
-- draws GOJO into the game's picture just before DLSS upscales it (NVIDIA's `EvaluateFeature`), with a depth of his own
-  so that the game's walls and cars hide him, and writes his motion vectors so that DLSS keeps him sharp;
+- draws GOJO into the game's picture just before the upscaler (DLSS: NVIDIA's `EvaluateFeature`; FSR: AMD's
+  `ffxDispatch`), under the game's depth so that its walls and cars hide him, and writes his motion vectors so that the
+  upscaler keeps him sharp; with no upscaler, over the finished picture at present (no depth there);
 - draws the menu and the crosshair on the finished picture, at the window's present;
 - reads the Xbox controller for the menu (`XInputGetState`).
 
@@ -118,13 +119,13 @@ C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /
 The menu's other pages (player, vehicles, weapons, teleport, world…) are in the code for development, hidden unless
 `LARP_MOD_MENU_FULL=1` is set.
 
-## Without an NVIDIA card, or on Darner
+## On Darner: the patched builds
 
 The same mod also exists built into the emulator (release **v1.2.0**): `vicesouls-vodka-v0.4.15.zip` (Vodka, and larp
-players) and `vicesouls-darner-v2026.12.04.01.zip` (Darner). There GOJO is also drawn over the picture when DLSS is off,
-so AMD cards see him. Their source: the [`vodka`](../../tree/vodka) and [`darner`](../../tree/darner) branches (the mod
-is in `crates/*-modmenu`, `crates/*-hle/src/modgame.rs` and `crates/*-gpu/src/{host/modmenu,models,skinned,inscene,preview}.rs`,
-its hooks marked `LOCAL`; the whole mod as a diff in [patches/](patches/README.md)). The same launcher sets them up.
+players) and `vicesouls-darner-v2026.12.04.01.zip` (Darner, which the universal plugin does not cover). Their source:
+the [`vodka`](../../tree/vodka) and [`darner`](../../tree/darner) branches (the mod is in `crates/*-modmenu`,
+`crates/*-hle/src/modgame.rs` and `crates/*-gpu/src/{host/modmenu,models,skinned,inscene,preview}.rs`, its hooks marked
+`LOCAL`; the whole mod as a diff in [patches/](patches/README.md)). The same launcher sets them up.
 
 ## Red smoke on Vodka (a Vodka bug, not the mod)
 

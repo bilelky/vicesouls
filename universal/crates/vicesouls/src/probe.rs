@@ -53,6 +53,7 @@ pub fn tick(_dt: f64) {
         line(&format!("tick: {rate:.1}/s, {cost:.1} us each, thread {}", crate::natives::thread_id()));
         sample();
         line(&crate::ngx::status());
+        line(&crate::fsr::status());
         line(&crate::present::status());
         line(&crate::pad::status());
         // The upscalers load when the game first renders: listed again for the first minute.
