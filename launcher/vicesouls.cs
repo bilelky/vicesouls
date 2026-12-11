@@ -511,6 +511,8 @@ static class Launch
         if (sl != null) env["LARP_STREAMLINE_DIR"] = sl;
         string bindings = Str(cfg, "paths", "bindings");
         if (string.IsNullOrEmpty(bindings) && File.Exists(Path.Combine(gameDir, "bindings.ini"))) bindings = Path.Combine(gameDir, "bindings.ini");
+        // Universal mode starts a copy in a folder of its own: the bindings Vodka reads beside its exe are named.
+        if (string.IsNullOrEmpty(bindings) && universal && File.Exists(Path.Combine(dir, "bindings.ini"))) bindings = Path.Combine(dir, "bindings.ini");
         if (!string.IsNullOrEmpty(bindings)) env["LARP_MNK_BINDINGS"] = bindings;
         // Every launch option vodka-launcher.exe passes (process.rs of v0.4.15), as the player saved them there; with no
         // saved profile, its defaults (config.rs): the game then starts exactly as from Vodka's own launcher.
