@@ -1529,8 +1529,31 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let mut ran = false;
     let (title_color, title_depth, title_vectors) = (color, depth, vectors);
     let dispatch = ctx.dispatches.fetch_add(1, Relaxed) + 1;
+    // LOCAL (mod menu, LARP_MOD_MODELS=1 with LARP_MOD_MODEL, off by default; ported from Darner 10/12/2026): the
+    // player's model drawn into the title's colour, depth and motion vectors first (crate::inscene), where the
+    // title's list stands, before DLSS reads them; its scene chosen now, on the title's thread.
+    let in_scene = crate::inscene::active().then(|| {
+        let up = crate::inscene::Upscale {
+            resources: [title_color, title_depth, title_vectors],
+            camera: crate::inscene::Camera {
+                jitter: [read(desc, 0x168), read(desc, 0x16C)],
+                render,
+                near: read(desc, 0x19C),
+                far: read(desc, 0x1A0),
+                flags: ctx.flags,
+            },
+        };
+        let id = crate::inscene::next_id();
+        crate::inscene::choose(id, &up);
+        (id, up)
+    });
     crate::list::with_state(title_list, |list, state| {
         ran = true;
+        if let Some((id, up)) = &in_scene {
+            crate::inscene::draw(list, up, *id);
+            // Our root signature, pipeline, targets, viewport: the title's are set again before its next draw.
+            state.after_foreign(list);
+        }
         let color_res = input_resource(list, title_color).cloned();
         let found = (input(list, color), input(list, depth), input(list, vectors), output(list, out));
         let (Some(color), Some(depth), Some(vectors), Some(out)) = found else {

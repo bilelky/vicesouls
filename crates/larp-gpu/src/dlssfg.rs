@@ -998,6 +998,12 @@ impl Presenting {
                     to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
                     panel = crate::overlay::record(host, list, &back, format, size[0], size[1]);
                 }
+                // LOCAL (mod menu, LARP_MOD_MENU=1): its box over each picture shown, only while it is open; GOJO's
+                // crosshair while SKIN GOJO is on.
+                if crate::host::modmenu::shown() {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                    crate::host::modmenu::draw(host, list, &back, (size[0], size[1]), format);
+                }
                 to(&mut state, D3D12_RESOURCE_STATE_PRESENT);
             }
         });

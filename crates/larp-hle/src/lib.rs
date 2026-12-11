@@ -13,6 +13,9 @@
 
 pub mod firstperson;
 mod host;
+/// LOCAL (mod menu): the game adapter of the PLAYER page (`LARP_MOD_MENU=1`).
+#[cfg(windows)]
+mod modgame;
 pub mod modules;
 pub mod mouselook;
 pub mod native_actions;

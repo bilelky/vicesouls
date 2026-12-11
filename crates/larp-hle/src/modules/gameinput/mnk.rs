@@ -186,7 +186,8 @@ fn wheel() -> MutexGuard<'static, Wheel> {
 /// A `WM_MOUSEWHEEL` delta from the window procedure: counted while mouse
 /// and keyboard is on, the window has the focus and F10 is closed.
 pub(crate) fn wheel_scroll(hwnd: HWND, delta: i32) {
-    if enabled() && !MENU_OPEN.load(Relaxed) && unsafe { wm::GetForegroundWindow() } == hwnd {
+    // LOCAL: not while the mod menu is open either.
+    if enabled() && !MENU_OPEN.load(Relaxed) && !larp_modmenu::is_open() && unsafe { wm::GetForegroundWindow() } == hwnd {
         wheel().scroll(delta);
         crate::native_actions::note_wheel(delta);
     }
@@ -1480,7 +1481,8 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let hwnd = unsafe { wm::GetForegroundWindow() };
     let mut pid = 0;
     unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
-    if MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
+    // LOCAL: the mod menu open too (its keys and pad move in it, the title sees nothing).
+    if MENU_OPEN.load(Relaxed) || larp_modmenu::is_open() || hwnd.is_null() || pid != std::process::id() {
         crate::mouselook::set_captured(hwnd, false);
         crate::mouselook::set_right_stick_override(false);
         crate::mouselook::set_stick_routed(false);

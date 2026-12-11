@@ -112,7 +112,7 @@ pub(crate) fn second(busy_percent: f64, copied_mb: f64) {
 /// in percent of all the PC's logical processors, and the busiest thread of
 /// this process, in percent of one processor (near 100% that thread is what
 /// holds the frame rate back). `None` until two readings a second apart.
-fn cpu_percent() -> Option<(f32, f32, f32)> {
+pub(crate) fn cpu_percent() -> Option<(f32, f32, f32)> {
     use std::sync::Mutex;
     use std::time::Instant;
 

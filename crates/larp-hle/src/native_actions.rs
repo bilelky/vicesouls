@@ -1145,6 +1145,11 @@ fn our_window_in_front() -> bool {
 }
 
 fn vk_down(vk: u8) -> bool {
+    // LOCAL (mod menu): with SKIN GOJO on, its keys (V, W, X, C, F2) and Shift and Ctrl are the mod menu's, not the
+    // title's (`SwitchShoulder = X`, `Dive = Ctrl`), as for the stand-in pad (`larp_modmenu::keys_for_title`).
+    if larp_modmenu::withheld_from_title(vk) {
+        return false;
+    }
     match vk {
         0 => false,
         1..=6 => mnk::mouse_button_held(vk),
@@ -1157,9 +1162,11 @@ fn vk_down(vk: u8) -> bool {
 }
 
 unsafe fn feed_slots(base: usize, cfg: mnk::NativeActionSettings) {
+    // LOCAL: nothing for the title either while the mod menu is open.
     let in_world = cfg.enabled
         && our_window_in_front()
         && !mnk::menu_open()
+        && !larp_modmenu::is_open()
         && crate::mouselook::ui_mode() == UiMode::None;
     let unlocked = mnk::user_unlocked();
     let radial = in_world && crate::mouselook::radial_wheel_active();

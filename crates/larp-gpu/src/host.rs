@@ -26,6 +26,8 @@ use crate::hostmem::Pool;
 mod cardwait;
 mod sweepfree;
 pub(crate) mod sendprep;
+// LOCAL (29/11/2026, ported to Vodka 10/12/2026): the player's mod menu (larp-modmenu), drawn over the picture.
+pub(crate) mod modmenu;
 
 /// Resource states without the console's own bits (compression hints from
 /// bit 25 up), which the host rejects.
@@ -1414,6 +1416,29 @@ fn presents_ahead_line() {
 
 /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
 /// frame's time. Returns the card's busy share by this count, in percent.
+/// LOCAL (10/12/2026, the player's "30 constant, as much as possible" at 1440p): what holds a frame back, at info
+/// every 5 s, so a session's log says it without the F9 panel: the card's busy share by our queue's clock (near
+/// 100%: the card holds the frame rate back), this process's and the PC's CPU and the busiest thread's share of one
+/// core (near 100%: that thread, the title's, holds it back; `overlay::perf::cpu_percent`), the card's memory in use
+/// against its budget and the PC's memory the card spills into (rising: the card's memory is full).
+fn load_line(fps: f64, ms: f64, card_busy: f64) {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+    }
+    let (process, pc, thread) = crate::overlay::perf::cpu_percent().unwrap_or((f32::NAN, f32::NAN, f32::NAN));
+    let [budget, used, _, shared] = host().and_then(Host::video_memory).unwrap_or_default().map(|b| b >> 20);
+    tracing::info!(
+        "LOCAL load: {fps:.1} fps {ms:.1} ms/frame; card about {card_busy:.0}% busy; CPU this process {process:.0}%, \
+         the PC {pc:.0}%, busiest thread {thread:.0}% of a core; card memory {used}/{budget} MB, PC memory the card \
+         uses {shared} MB"
+    );
+}
+
 fn card_clock_line(frames: f64, ms: f64) -> f64 {
     let [idle, behind, stood, both, graphics, compute] =
         CARD_CLOCK_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames);
@@ -13687,7 +13712,9 @@ impl Meter {
         crate::skinstat::line(frames);
         #[cfg(feature = "diagnostics")]
         crate::nullviews::line(frames);
-        crate::overlay::perf::second(card_clock_line(frames, ms), copy_mb);
+        let card_busy = card_clock_line(frames, ms);
+        load_line(fps, ms, card_busy);
+        crate::overlay::perf::second(card_busy, copy_mb);
         crate::hostmem::second();
         crate::heapfeed::line(frames);
         copy_line(frames);
@@ -14030,6 +14057,8 @@ impl Host {
         let laid: Vec<crate::dlssfg::Over> = over.iter().map(|plane| (plane.0, plane.1)).collect();
         if crate::dlssfg::present(self, &p.swap_chain, shown, &laid, size, size, format, read_now) {
             p.meter.frame(p.hwnd);
+            // LOCAL (mod menu): the title's frames, for its diagnostics line.
+            modmenu::frame();
             return Some(false);
         }
         // SAFETY: our swap chain, list and a live source texture.
@@ -14081,8 +14110,17 @@ impl Host {
             };
             to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
             list.CopyResource(&back, texture);
-            if drawn {
+            // LOCAL (mod menu, LARP_MOD_MODELS=1, off by default): our models over the title's picture, under its
+            // interface planes; with DLSS the player's model is drawn in the title's scene before it instead
+            // (crate::inscene), and then not here. Nothing (one cached check) while the variable is unset.
+            if modmenu::models_wanted() {
                 to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                modmenu::draw_models(self, list, &back, (width, height), format, frame);
+            }
+            if drawn {
+                if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
+                    to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                }
                 for plane in &over {
                     crate::planes::record(self, list, &back, size, format, &plane.0.texture, plane.1, true);
                 }
@@ -14108,6 +14146,14 @@ impl Host {
             } else {
                 None
             };
+            // LOCAL (mod menu, LARP_MOD_MENU=1): its box over everything, only while it is open; GOJO's crosshair while
+            // SKIN GOJO is on.
+            if modmenu::shown() {
+                if state != D3D12_RESOURCE_STATE_COPY_DEST {
+                    to(&mut state, D3D12_RESOURCE_STATE_COPY_DEST);
+                }
+                modmenu::draw(self, list, &back, (width, height), format);
+            }
             #[cfg(feature = "diagnostics")]
             let probe = if slot.is_some() { None } else { crate::capture::probe(&self.device, list, texture) };
             // Diagnostics: rows for the pass recorder's flash detector.
@@ -14148,6 +14194,8 @@ impl Host {
                 }
             }
             p.meter.frame(p.hwnd);
+            // LOCAL (mod menu): the title's frames, for its diagnostics line.
+            modmenu::frame();
             #[cfg(feature = "diagnostics")]
             return Some(probe.is_some_and(|b| crate::capture::black(&b)));
             #[cfg(not(feature = "diagnostics"))]

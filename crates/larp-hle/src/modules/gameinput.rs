@@ -365,6 +365,88 @@ fn merged(pads: &[Option<PadState>; PADS]) -> PadState {
     all
 }
 
+/// LOCAL (mod menu, ported from Darner 10/12/2026): the host's pad as the title should see it while the mod menu may
+/// use it, and whether the menu is open. Darner did this on each host pad before they were joined; here they are joined
+/// first (`merged`), which the mod menu reads the same way (every button held on any pad).
+fn menu_pad(pad: PadState) -> (PadState, bool) {
+    if !larp_modmenu::enabled() {
+        return (pad, false);
+    }
+    let bits = larp_modmenu::PadBits {
+        up: UP,
+        down: DOWN,
+        left: LEFT,
+        right: RIGHT,
+        a: A,
+        b: B,
+        lb: LEFT_SHOULDER,
+        rb: RIGHT_SHOULDER,
+        x: X,
+        y: Y,
+        l3: LEFT_STICK,
+        r3: RIGHT_STICK,
+    };
+    let (shown, open) = match larp_modmenu::pad(pad.buttons, &bits) {
+        larp_modmenu::PadUse::Title => (pad, false),
+        larp_modmenu::PadUse::Idle => (PadState::default(), true),
+        // The menu open: its buttons only are taken; the sticks still move the character (11/12).
+        larp_modmenu::PadUse::Open(mask) => (PadState { buttons: pad.buttons & !mask, ..pad }, true),
+        larp_modmenu::PadUse::Strip(mask) => (PadState { buttons: pad.buttons & !mask, ..pad }, false),
+        larp_modmenu::PadUse::Adjust { strip, add } => (PadState { buttons: (pad.buttons & !strip) | add, ..pad }, false),
+    };
+    // GOJO's fighting style: the melee button as the title is shown it: X (bit 4).
+    larp_modmenu::features::attack_button_in(shown.buttons & X != 0);
+    larp_modmenu::features::buttons_in(shown.buttons);
+    // NO-CLIP: the left stick and the triggers move the character ourselves.
+    let up = pad.right_trigger - pad.left_trigger;
+    if larp_modmenu::features::noclip_sticks_in(pad.left_x, pad.left_y, up) {
+        return (PadState { left_x: 0.0, left_y: 0.0, left_trigger: 0.0, right_trigger: 0.0, ..shown }, open);
+    }
+    (shown, open)
+}
+
+/// LOCAL (mod menu): F4 opens it, Backspace and the arrows, Enter and Escape move in it, and GOJO SATORU's keys F2, W,
+/// X, C and V (taken only while SKIN GOJO is on) are sent with Shift and Ctrl when they are held: a thread of its own
+/// looks at them every 10 ms while our window has the focus, as Darner's settings menu thread did. One press per key
+/// down (no repeat, as there); nothing while the layer's own menu (F10) is open.
+fn watch_mod_menu_keys() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    if !larp_modmenu::enabled() {
+        return;
+    }
+    const WATCHED: [u16; 13] = [0x26, 0x28, 0x25, 0x27, 0x0D, 0x1B, 0x73, 0x08, 0x57, 0x58, 0x43, 0x71, 0x56];
+    let focused = || {
+        let mut process = 0;
+        // SAFETY: plain queries; a null window gives process 0.
+        unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut process) };
+        process == std::process::id()
+    };
+    // SAFETY: a plain query.
+    let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
+    let _ = std::thread::Builder::new().name("mod menu keys".into()).spawn(move || {
+        // A key already held when the watcher starts is not a press.
+        let mut held: [bool; WATCHED.len()] = std::array::from_fn(|i| focused() && down(WATCHED[i]));
+        loop {
+            std::thread::sleep(Duration::from_millis(10));
+            let ours = focused();
+            for (i, &vk) in WATCHED.iter().enumerate() {
+                let now = ours && down(vk);
+                let pressed = now && !held[i];
+                held[i] = now;
+                if !pressed || mnk::MENU_OPEN.load(Ordering::Relaxed) {
+                    continue;
+                }
+                let mut sent = vk;
+                if matches!(vk, 0x71 | 0x57 | 0x58 | 0x43 | 0x56) {
+                    sent |= if down(0x10) { larp_modmenu::KEY_SHIFT } else { 0 } | if down(0x11) { larp_modmenu::KEY_CTRL } else { 0 };
+                }
+                larp_modmenu::key_event(sent);
+            }
+        }
+    });
+}
+
 /// A pad with the keyboard's stand-in state on top: its buttons added, and
 /// a trigger or stick the keys drive taking the keys' value while held.
 fn with_keys(pad: PadState, keys: &PadState) -> PadState {
@@ -736,6 +818,8 @@ impl Hub {
     /// A hub over the host's input, polled from now on.
     fn start(source: Box<dyn Source>) -> &'static Hub {
         let hub = Hub::new(source);
+        // LOCAL (mod menu): its keys (nothing while LARP_MOD_MENU is unset).
+        watch_mod_menu_keys();
         larp_gpu::on_every_report(stats::report);
         larp_gpu::queue::on_present(stats::presented);
         hub.poll();
@@ -829,10 +913,16 @@ impl Hub {
         if let Some(ps) = hid_ps_pad {
             host_pad = with_keys(host_pad, &ps);
         }
+        // LOCAL: the mod menu (LARP_MOD_MENU=1) reads the pad (L3 + R3 opens it, the cross, A and B move in it);
+        // while it is open the title sees an idle pad (the keys are left out in `keys`, the mouse in `mnk::sample`).
+        let (host_pad, _mod_menu_open) = menu_pad(host_pad);
         let (pad, keys) = held_at_menu(menu_input(host_pad, perf_key(keys)));
         let events = self.state().poll(&self.devices, pad, keys);
         stats::polled();
         self.deliver(events);
+        // LOCAL (mod menu): the player functions switched on from the menu (nothing while none is).
+        #[cfg(windows)]
+        crate::modgame::tick();
     }
 
     /// Runs callbacks, never under our lock: they call back into us. One
@@ -1689,11 +1779,15 @@ mod host {
             return Vec::new();
         }
         // Left/right modifier keys only, as devices report them; no mouse buttons (below 0x08).
-        let held = (0x08..=0xFE_u8)
+        let held: Vec<u8> = (0x08..=0xFE_u8)
             .filter(|vk| !(0x10..=0x12).contains(vk))
             // SAFETY: plain queries.
-            .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0);
-        key_states(held)
+            .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
+            .collect();
+        // LOCAL: none for the title while the mod menu is open, and after it closes not the keys still held from it
+        // until they are let go; GOJO's keys (and Shift and Ctrl held with them) while SKIN GOJO is on (larp-modmenu).
+        let held = larp_modmenu::keys_for_title(held);
+        key_states(held.into_iter())
     }
 
     #[cfg(test)]

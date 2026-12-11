@@ -400,6 +400,37 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
     ]
 }
 
+/// LOCAL (mod menu, `crate::inscene`, ported from Darner 10/12/2026): the two barriers that take flattened subresource
+/// `sub` of a title texture's host texture `texture` from `layout`, the one the title's list has it in where the layer
+/// draws into it (`crate::host::HostList::layout_of_now`), to the render-target layout (`depth`: the depth-write
+/// layout) and back. None when it is in that layout already. Only from a layout the title hands its upscaler's inputs
+/// in (shader resource, generic read, the direct queue's generic read, depth read): any other is refused with the
+/// layout found (`Err`), and nothing is drawn: a layout taken for another than the texture has would make a wrong
+/// barrier, so the drawing goes over the presented picture instead.
+pub(crate) fn drawn_into(texture: &ID3D12Resource, sub: u32, layout: u32, depth: bool) -> Result<Option<[Texture; 2]>, u32> {
+    const ACCESS_RENDER_TARGET: u32 = 0x8;
+    const SYNC_RENDER_TARGET: u32 = 0x40;
+    let (to, access, sync) = if depth {
+        (LAYOUT_DEPTH_STENCIL_WRITE, ACCESS_DEPTH_STENCIL_WRITE, SYNC_DEPTH_STENCIL)
+    } else {
+        (LAYOUT_RENDER_TARGET, ACCESS_RENDER_TARGET, SYNC_RENDER_TARGET)
+    };
+    if layout == to {
+        return Ok(None);
+    }
+    let readable = matches!(layout, LAYOUT_GENERIC_READ | LAYOUT_SHADER_RESOURCE | LAYOUT_DIRECT_GENERIC_READ)
+        || depth && layout == LAYOUT_DEPTH_STENCIL_READ;
+    if !readable {
+        return Err(layout);
+    }
+    let resource = texture.as_raw();
+    let sub = [sub, 0, 0, 0, 0, 0];
+    Ok(Some([
+        Texture { sync: [SYNC_ALL, sync], access: [ACCESS_COMMON, access], layout: [layout, to], resource, sub, flags: 0 },
+        Texture { sync: [sync, SYNC_ALL], access: [access, ACCESS_COMMON], layout: [to, layout], resource, sub, flags: 0 },
+    ]))
+}
+
 /// Transitions all subresources of a `LAYOUT_SHADER_RESOURCE` texture into
 /// `LAYOUT_UNORDERED_ACCESS` for compute writes and back to `LAYOUT_SHADER_RESOURCE`.
 pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {

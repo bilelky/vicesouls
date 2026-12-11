@@ -1,0 +1,15 @@
+[package]
+name = "larp-modmenu"
+description = "LOCAL: the player's in-game mod menu (model, navigation, settings); drawn by larp-gpu, fed by larp-hle's input."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+toml.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

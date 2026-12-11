@@ -52,6 +52,14 @@ mod shows;
 pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
+// LOCAL (mod menu, ported from Darner 10/12/2026): our own models (cubes), the player's skinned model over the picture,
+// and drawn in the title's scene before DLSS.
+mod models;
+mod skinned;
+mod inscene;
+// LOCAL: the TAKE-DOWN videos made off the game (an ignored test).
+#[cfg(test)]
+mod preview;
 pub mod dlssfg;
 pub mod rr;
 pub(crate) mod mip_bias;
