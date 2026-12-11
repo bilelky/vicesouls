@@ -350,6 +350,25 @@ static class Files
         return null;
     }
 
+    /// A look's preview: `previews\<name>.png` of the character's folder (v1.6.1), else the old `models\<name>.png`; read
+    /// into memory, the file left free (Image.FromFile kept it open: v1.5.0 and v1.6.0 could not update over it).
+    public static Image Preview(string characterDir, string vmdl)
+    {
+        string name = Path.GetFileNameWithoutExtension(vmdl) + ".png";
+        foreach (var png in new[] { Path.Combine(characterDir, "previews", name), Path.Combine(characterDir, "models", name) })
+        {
+            if (!File.Exists(png)) continue;
+            try
+            {
+                using (var ms = new MemoryStream(File.ReadAllBytes(png)))
+                using (var img = Image.FromStream(ms))
+                    return new Bitmap(img);
+            }
+            catch { }
+        }
+        return null;
+    }
+
     public static string Sha256(string path)
     {
         using (var sha = SHA256.Create())
@@ -1074,7 +1093,7 @@ static class Detect
 static class Updater
 {
     /// This launcher's version: the tag of the release it is part of (to be raised with every release).
-    public const string Version = "1.6.0";
+    public const string Version = "1.6.1";
     const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
 
     public class Release
@@ -1219,7 +1238,18 @@ static class Updater
                         if (File.Exists(old)) File.Delete(old);
                         File.Move(self, old);
                     }
-                    e.ExtractToFile(dst, true);
+                    // A file in use (an antivirus, an old launcher's preview) tried again for 2 s; a preview still in
+                    // use is left as it was (only a picture), anything else stops the update.
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        try { e.ExtractToFile(dst, true); break; }
+                        catch (IOException)
+                        {
+                            if (attempt < 8) { Thread.Sleep(250); continue; }
+                            if (dst.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) break;
+                            throw;
+                        }
+                    }
                 }
             }
             try { Directory.Delete(temp, true); } catch { }
@@ -1326,8 +1356,8 @@ class MainWindow : Form
             frame.SetBounds(x, 68, 118, 226);
             var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Cursor = Cursors.Hand };
             pic.SetBounds(3, 3, 112, 196);
-            string png = Path.ChangeExtension(vmdl, ".png");
-            if (File.Exists(png)) try { pic.Image = Image.FromFile(png); } catch { }
+            var image = Files.Preview(Files.ModDir, Files.Looks[i, 1]);
+            if (image != null) pic.Image = image;
             var text = new Label { Text = label, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand };
             text.SetBounds(3, 201, 112, 22);
             frame.Controls.Add(pic);
@@ -1345,13 +1375,13 @@ class MainWindow : Form
         int sx = 16;
         foreach (var look in new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-megumi-white", "Megumi" }, new[] { "sukuna-kimono", "Kimono" } })
         {
-            string png = Path.Combine(sukunaDir, "models", look[0] + ".png");
-            if (!File.Exists(png)) continue;
+            var image = Files.Preview(sukunaDir, look[0] + ".vmdl");
+            if (image == null) continue;
             var frame = new Panel { BackColor = Card, Visible = false };
             frame.SetBounds(sx, 68, 118, 226);
             var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg };
             pic.SetBounds(3, 3, 112, 196);
-            try { pic.Image = Image.FromFile(png); } catch { }
+            pic.Image = image;
             var text = new Label { Text = look[1], TextAlign = ContentAlignment.MiddleCenter, ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
             text.SetBounds(3, 201, 112, 22);
             frame.Controls.Add(pic);

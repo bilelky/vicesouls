@@ -111,7 +111,7 @@ of RAM once his first technique is used.
 - `vicesouls.exe`: the launcher ([launcher/vicesouls.cs](launcher/vicesouls.cs));
 - `builds\universal\`: VISE (MIT, its licence `VISE-LICENSE.txt`) and the vicesouls plugin `plugins\vicesouls.asi`;
 - `characters\gojo\models\`: GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
-  `gojo-realiste.vmdl` (realistic), `gojo-tshirt.vmdl` (T-shirt). The `.png` files are previews. To make your own:
+  `gojo-realiste.vmdl` (realistic), `gojo-tshirt.vmdl` (T-shirt); their previews in `previews\`. To make your own:
   [docs/MODEL.md](docs/MODEL.md);
 - `characters\gojo\sounds\`: one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
   gestures with the sounds: [docs/SOUNDS.md](docs/SOUNDS.md);
