@@ -18,7 +18,7 @@ service, no protection bypass. Saves are never modified, and everything is tempo
 
 ## Install and play
 
-1. Download **`vicesouls-universal-v1.4.1.zip`** from [Releases](../../releases) and extract it **anywhere** (for
+1. Download **`vicesouls-universal-v1.5.0.zip`** from [Releases](../../releases) and extract it **anywhere** (for
    example `D:\vicesouls`).
 2. Double-click **`vicesouls.exe`**, then click **INSTALL**. The launcher finds by itself, with a progress bar:
    - your Vodka folder (from its launcher's settings, else a look through your folders and drives, USB disks included);
