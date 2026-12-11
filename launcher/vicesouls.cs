@@ -1305,7 +1305,7 @@ class OptionsDialog : Form
     public OptionsDialog(Settings settings)
     {
         s = settings;
-        Text = "vicesouls — Options";
+        Text = "vicesouls: Options";
         ClientSize = new Size(640, 504);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;

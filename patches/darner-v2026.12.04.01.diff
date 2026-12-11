@@ -4886,7 +4886,7 @@ index 0000000..36d6994
 --- /dev/null
 +++ b/crates/darner-hle/src/modgame.rs
 @@ -0,0 +1,14870 @@
-+//! LOCAL (mod menu): the game adapter behind the PLAYER page of VICTORY — PERSONAL MOD MENU
++//! LOCAL (mod menu): the game adapter behind the PLAYER page of VICTORY: PERSONAL MOD MENU
 +//! (`darner-modmenu`, docs/custom/MOD_MENU_ROADMAP.md). Nothing of it runs unless `DARNER_MOD_MENU=1` and a
 +//! player function was switched on from the menu: then the input poll calls [`tick`] every 8 ms. It never
 +//! touches the title's files or saves, only the running title's memory, and only while a function is on
@@ -24296,7 +24296,7 @@ index 0000000..82e29c8
 --- /dev/null
 +++ b/crates/darner-modmenu/src/lib.rs
 @@ -0,0 +1,1287 @@
-+//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY — PERSONAL MOD MENU, the player's in-game menu.
++//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY: PERSONAL MOD MENU, the player's in-game menu.
 +//!
 +//! This crate is the menu's model: its pages, the cursor, the settings, the notices and what is drawn
 +//! (lines of text with a style each). It knows nothing of Direct3D or of the title: `darner-gpu` draws

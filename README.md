@@ -1,4 +1,4 @@
-# vicesouls — play as anime characters (GOJO SATORU first)
+# vicesouls: play as anime characters (GOJO SATORU first)
 
 **vicesouls** turns the player into **GOJO SATORU** in the Xbox Series build (1.0.2.1) of the game running on PC through
 **Vodka** or **larp**: his model in the scene, his techniques with their sounds and voice lines, and a small menu to drive them.
@@ -62,7 +62,7 @@ would run twice). Uninstall deletes the folder.
 | **X** | RED (pushes everything away, finger gun) | RED PISTOL | RED SMASH (Ctrl+Shift+X: MAX RED) |
 | **C** | HOLLOW PURPLE (wipes everything out) | DOMAIN EXPANSION | 0.2-SECOND DOMAIN |
 | **V** | TELEPORT | TAUNT | TAKE-DOWN |
-| **F2** | INFINITY (force field) | WALK ON WATER | — |
+| **F2** | INFINITY (force field) | WALK ON WATER | (none) |
 
 **VISAGE GOJO** in the menu switches between his four looks. The menu's own labels are in French (BLEU, ROUGE,
 VIOLET…); [docs/FEATURES.md](docs/FEATURES.md) lists them with their meaning. The GOJO SATORU page also has GOD MODE,
@@ -70,14 +70,14 @@ NO RAGDOLL and RESET ALL. The keys still reach the game while the menu is open: 
 
 ## What is in the package
 
-- `vicesouls.exe` — the launcher ([launcher/vicesouls.cs](launcher/vicesouls.cs));
-- `builds\universal\` — VISE (MIT, its licence `VISE-LICENSE.txt`) and the vicesouls plugin `plugins\vicesouls.asi`;
-- `characters\gojo\models\` — GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
+- `vicesouls.exe`: the launcher ([launcher/vicesouls.cs](launcher/vicesouls.cs));
+- `builds\universal\`: VISE (MIT, its licence `VISE-LICENSE.txt`) and the vicesouls plugin `plugins\vicesouls.asi`;
+- `characters\gojo\models\`: GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
   `gojo-realiste.vmdl` (realistic), `gojo-tshirt.vmdl` (T-shirt). The `.png` files are previews. To make your own:
   [docs/MODEL.md](docs/MODEL.md);
-- `characters\gojo\sounds\` — one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
+- `characters\gojo\sounds\`: one sound per technique, the voice lines in `repliques\`, and `temps.txt`, which syncs the
   gestures with the sounds: [docs/SOUNDS.md](docs/SOUNDS.md);
-- `data\weapons.tsv` — the game's weapon list: the DOMAIN EXPANSION ends on a shotgun head burst, its shotgun taken
+- `data\weapons.tsv`: the game's weapon list: the DOMAIN EXPANSION ends on a shotgun head burst, its shotgun taken
   from there.
 
 If a file is missing, only what depends on it is turned off (no model: the powers still work; no sounds: silent).
@@ -102,7 +102,7 @@ The plugin (`universal/`, Rust) builds the mod's code from the [`vodka`](../../t
 
 ```powershell
 cd universal
-git clone -b vodka https://github.com/bilelky/gojo-modmenu-vi vodka
+git clone -b vodka https://github.com/bilelky/vicesouls vodka
 cargo build --release      # target\release\vicesouls.dll -> builds\universal\plugins\vicesouls.asi
 cargo test -p vicesouls --lib
 ```

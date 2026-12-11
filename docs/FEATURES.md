@@ -7,8 +7,8 @@ will come below it), then FERMER (close). The labels are the in-game ones, in Fr
 
 | In game | Meaning | Key (menu closed, SKIN GOJO on) |
 |---|---|---|
-| SKIN GOJO | Turns GOJO on: his model, the white dot crosshair, the keys | — |
-| VISAGE GOJO | GOJO's look: blindfold, eyes, realistic, T-shirt | — |
+| SKIN GOJO | Turns GOJO on: his model, the white dot crosshair, the keys | (none) |
+| VISAGE GOJO | GOJO's look: blindfold, eyes, realistic, T-shirt | (none) |
 | BLEU (ATTIRE TOUT) | BLUE: pulls everything in | W |
 | BLEU RAPIDE | QUICK BLUE | Shift+W |
 | BLEU MAX | MAX BLUE | Ctrl+W |
@@ -24,8 +24,8 @@ will come below it), then FERMER (close). The labels are the in-game ones, in Fr
 | TAKE-DOWN | TAKE-DOWN | Ctrl+V |
 | INFINI GOJO (CHAMP DE FORCE) | INFINITY: force field | F2 |
 | MARCHE SUR L EAU | WALK ON WATER | Shift+F2 |
-| GOD MODE | God mode | — |
-| PAS DE RAGDOLL | No ragdoll | — |
-| RESET ALL | Turns every feature off | — |
+| GOD MODE | God mode | (none) |
+| PAS DE RAGDOLL | No ragdoll | (none) |
+| RESET ALL | Turns every feature off | (none) |
 
 Everything is temporary: nothing is written into the game's saves, and RESET ALL (or quitting) undoes it.

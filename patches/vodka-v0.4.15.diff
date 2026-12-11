@@ -5478,7 +5478,7 @@ index 0000000..7d81f05
 --- /dev/null
 +++ b/crates/larp-hle/src/modgame.rs
 @@ -0,0 +1,14977 @@
-+//! LOCAL (mod menu): the game adapter behind the PLAYER page of VICTORY — PERSONAL MOD MENU
++//! LOCAL (mod menu): the game adapter behind the PLAYER page of VICTORY: PERSONAL MOD MENU
 +//! (`larp-modmenu`, docs/custom/MOD_MENU_ROADMAP.md). Nothing of it runs unless `LARP_MOD_MENU=1` and a
 +//! player function was switched on from the menu: then the input poll calls [`tick`] every 8 ms. It never
 +//! touches the title's files or saves, only the running title's memory, and only while a function is on
@@ -25053,7 +25053,7 @@ index 0000000..631f00c
 --- /dev/null
 +++ b/crates/larp-modmenu/src/lib.rs
 @@ -0,0 +1,1287 @@
-+//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY — PERSONAL MOD MENU, the player's in-game menu.
++//! LOCAL (29/11/2026, CONFORT MAXIMAL): VICTORY: PERSONAL MOD MENU, the player's in-game menu.
 +//!
 +//! This crate is the menu's model: its pages, the cursor, the settings, the notices and what is drawn
 +//! (lines of text with a style each). It knows nothing of Direct3D or of the title: `larp-gpu` draws

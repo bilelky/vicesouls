@@ -33,10 +33,10 @@ Never run cargo while the game is running.
 
 The plugin builds the mod's own game code and model code (`modgame.rs`, `larp-modmenu`, `skinned.rs`,
 `host/modmenu.rs`, the shader of `inscene.rs`) unchanged from the mod's source, the `vodka` branch of
-bilelky/gojo-modmenu-vi, expected in a folder `vodka` here (a checkout or a link; ignored by git):
+bilelky/vicesouls, expected in a folder `vodka` here (a checkout or a link; ignored by git):
 
 ```powershell
-git clone -b vodka https://github.com/bilelky/gojo-modmenu-vi vodka
+git clone -b vodka https://github.com/bilelky/vicesouls vodka
 ```
 
 Its settings are the `LARP_MOD_*` variables the launcher passes (else `plugins\vicesouls.env` beside the plugin).
