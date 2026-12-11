@@ -76,8 +76,10 @@ const RECENT: Duration = Duration::from_millis(250);
 const MOST_GUARDS: usize = 8;
 // 12 before the burnt patches (up to 24 of them after the techniques' own glows, 04/12); 36 until the Domain's head
 // burst threw some 80 drops and bits (05/12 night; 8 x 104 x 6 400 bytes of constants, 5.3 MB).
-const MOST_ORBS: usize = 96;
-const MOST: usize = MOST_GUARDS + MOST_ORBS;
+const MOST_ORBS: usize = 192;
+/// The draws of one recording at most: the characters, the glows, SUKUNA's props (8) and puppets (4).
+const MOST_EXTRAS: usize = 12;
+const MOST: usize = MOST_GUARDS + MOST_ORBS + MOST_EXTRAS;
 /// The tile a glowing sphere's vertices carry: drawn emissive, in the colour its draw gives (bone row 3).
 const GLOW_TILE: u8 = 254;
 const SLOTS: usize = 8;
@@ -245,7 +247,40 @@ O glow(V v) {
     float3 col = v.glow.rgb;
     float3 light = 0;
     float dark = 0, cover = 0;
-    if (kind > 10.5) {
+    if (kind > 11.5) {
+        // SPRITE (SUKUNA, 11/12): a picture of the sprite sheet (bound in the atlas's place for the glows; its table:
+        // offset, width and height of each) on the square across the axis through the centre, `radius` from the
+        // centre to the end of its longer side. Where the view ray meets that plane.
+        float t0 = dot(centre, dir);
+        if (length(v.rel) < t0) discard;
+        float3 n = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
+        float3 eu = normalize(float3(bones[0].x, bones[1].x, bones[2].x));
+        float3 ev = normalize(float3(bones[0].y, bones[1].y, bones[2].y));
+        float dn = dot(dir, n);
+        if (abs(dn) < 1e-4) discard;
+        float t = dot(centre, n) / dn;
+        if (t <= 0) discard;
+        float3 local = dir * t - centre;
+        uint id = (uint)bones[4].w;
+        if (id >= atlas.Load(8)) discard;
+        uint base = atlas.Load(12 + id * 8), wh = atlas.Load(16 + id * 8);
+        uint w = wh & 0xFFFF, h = wh >> 16;
+        float longer = (float)max(w, h);
+        float2 uv = float2(dot(local, eu), dot(local, ev)) / radius * float2(longer / w, longer / h);
+        if (abs(uv.x) > 1 || abs(uv.y) > 1) discard;
+        float2 f = float2(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5) * float2(w, h) - 0.5;
+        int2 lo = (int2)floor(f);
+        float2 fr = f - floor(f);
+        float4 s = 0;
+        [unroll] for (int k = 0; k < 4; k++) {
+            int2 at = clamp(lo + int2(k & 1, k >> 1), int2(0, 0), int2((int)w - 1, (int)h - 1));
+            uint px = atlas.Load(base + ((uint)at.y * w + (uint)at.x) * 4);
+            float4 c4 = float4(px & 255, (px >> 8) & 255, (px >> 16) & 255, px >> 24) / 255.0;
+            s += c4 * ((k & 1) ? fr.x : 1 - fr.x) * ((k >> 1) ? fr.y : 1 - fr.y);
+        }
+        light = s.rgb * col * s.a;
+        dark = tm > 0.5 ? s.a : 0;
+    } else if (kind > 10.5) {
         // ARC: one free bolt of lightning (06/12, the player: "je ne veux pas que ce soit un cercle, je veux vraiment
         // que ce soit des éclairs libres, rouges et noirs et rouges"): a jagged line in space from the centre minus the
         // axis times the radius to the centre plus it, bent across its way by noise (most in its middle), a branch off
@@ -626,7 +661,10 @@ O glow(V v) {
 [RootSignature(RS)]
 O ps(V v) {
     if (v.tile == 254) return glow(v);
-    float4 base = (look.w != 0 && v.tile != 255) ? sample_tile(v.uv, v.tile) : float4(v.c.rgb, 1);
+    // A real branch (11/12, SUKUNA's kimono): `?:` reads both sides, and tile 255 (a material without a texture, on a
+    // model that has an atlas) then read far past the atlas buffer: the device was removed.
+    float4 base = float4(v.c.rgb, 1);
+    if (look.w != 0 && v.tile != 255) base = sample_tile(v.uv, v.tile);
     if (base.a < 0.5) discard;
     float3 albedo = pow(saturate(base.rgb), 2.2);
     float3 n = normalize(v.n);
@@ -685,6 +723,13 @@ struct InScene {
     indices: ID3D12Resource,
     /// The glowing sphere (unit radius, [`GLOW_TILE`]): its vertices, indices and index count.
     orb: (ID3D12Resource, ID3D12Resource, u32, u32),
+    /// The sprite sheet (`larp_modmenu::sprites`), bound in the atlas's place while the glows are drawn; none: no
+    /// sprite is drawn.
+    sprites: Option<ID3D12Resource>,
+    /// SUKUNA's rigid models (`larp_modmenu::props`), loaded when first asked for.
+    props: std::collections::HashMap<u32, Option<Look>>,
+    /// The puppets of the recording before (their joints, for the motion written).
+    prev_puppets: Vec<(u32, [[f32; 3]; larp_modmenu::scene::JOINTS.len()])>,
     /// The atlas (or 4 white bytes), read by the pixel shader as a raw buffer.
     atlas: ID3D12Resource,
     constants: (ID3D12Resource, *mut u8),
@@ -918,6 +963,9 @@ impl InScene {
             vertices,
             indices,
             orb,
+            sprites: larp_modmenu::sprites::sheet().and_then(|s| upload(&s.bytes).ok()),
+            props: Default::default(),
+            prev_puppets: Vec::new(),
             atlas,
             constants,
             copy: None,
@@ -1111,6 +1159,9 @@ fn halo(look: f32) -> f32 {
     } else if look == larp_modmenu::scene::ORB_ARC {
         // Its bends (0.6 of its half length at most across) and its branch.
         1.6
+    } else if look == larp_modmenu::scene::ORB_SPRITE {
+        // The ball round the square (its corners at the square root of 2).
+        1.5
     } else if look == larp_modmenu::scene::ORB_BARRIER {
         1.15
     } else if look == ORB_RED {
@@ -1131,8 +1182,13 @@ fn orb_rows(o: &[f32; larp_modmenu::scene::ORB_FLOATS], camera: [f32; 3], glow: 
     let (r, flat) = (o[3], if o[10] > 0.0 { o[10] } else { 1.0 });
     let reach = r * halo(o[8]);
     let axis = {
-        let a = [o[12], o[13], o[14]];
-        let l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        let mut a = [o[12], o[13], o[14]];
+        let mut l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        if l <= 1e-4 && o[8] == larp_modmenu::scene::ORB_SPRITE {
+            // A sprite with no axis faces the camera.
+            a = [camera[0] - o[0], camera[1] - o[1], camera[2] - o[2]];
+            l = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+        }
         if l > 1e-4 { [a[0] / l, a[1] / l, a[2] / l] } else { [0.0, 0.0, 1.0] }
     };
     // Two unit vectors across the axis.
@@ -1144,6 +1200,13 @@ fn orb_rows(o: &[f32; larp_modmenu::scene::ORB_FLOATS], camera: [f32; 3], glow: 
         [c[0] / l, c[1] / l, c[2] / l]
     };
     let v = cross(axis, u);
+    // A sprite's turn in its plane (its sixteenth float; 0 for every other look).
+    let (u, v) = if o[8] == larp_modmenu::scene::ORB_SPRITE && o[15] != 0.0 {
+        let (s, c) = o[15].sin_cos();
+        ([u[0] * c + v[0] * s, u[1] * c + v[1] * s, u[2] * c + v[2] * s], [v[0] * c - u[0] * s, v[1] * c - u[1] * s, v[2] * c - u[2] * s])
+    } else {
+        (u, v)
+    };
     let centre = [o[0] - camera[0], o[1] - camera[1], o[2] - camera[2]];
     let mut out = [0f32; 20];
     for k in 0..3 {
@@ -1210,6 +1273,13 @@ pub(crate) fn draw(list: &HostList, up: &Upscale, id: u64) -> bool {
 
 impl InScene {
     fn record(&mut self, host: &Host, list: &HostList, up: &Upscale, scene: &larp_modmenu::scene::Scene) -> Result<usize, &'static str> {
+        // SUKUNA's props asked for the first time: their files read and uploaded here (once each; none: not drawn).
+        for id in scene.props.iter().map(|p| &p.0).chain(scene.puppets.iter().map(|p| &p.0)) {
+            if !self.props.contains_key(id) {
+                let loaded = larp_modmenu::props::path(*id).and_then(|p| Look::load(host, p.as_os_str()).map_err(|err| tracing::warn!(prop = id, %err, "mod menu: prop not loaded")).ok());
+                self.props.insert(*id, loaded);
+            }
+        }
         let camera = up.camera;
         let (width, height) = (camera.render[0], camera.render[1]);
         if width == 0 || height == 0 {
@@ -1371,32 +1441,57 @@ impl InScene {
                 l.SetGraphicsRootShaderResourceView(1, self.atlas.GetGPUVirtualAddress());
                 // Without a copy, the atlas stands in (the shader reads no scene then).
                 l.SetGraphicsRootShaderResourceView(2, copy.as_ref().map_or(self.atlas.GetGPUVirtualAddress(), |(b, _)| b.GetGPUVirtualAddress()));
-                for (k, skeleton) in scene.skeletons.iter().take(MOST_GUARDS).enumerate() {
+                // The characters: the title's skeletons with the look chosen, then the puppets (Mahoraga), each with its own
+                // model (its buffers bound in the look's place).
+                let mut actors = Vec::new();
+                for (k, s) in scene.skeletons.iter().take(MOST_GUARDS).enumerate() {
+                    actors.push((None, s, prev_skeletons.get(k).unwrap_or(s)));
+                }
+                for (id, s) in scene.puppets.iter().take(4) {
+                    if let Some(Some(own)) = self.props.get(id) {
+                        actors.push((Some(own), s, self.prev_puppets.iter().find(|p| p.0 == *id).map_or(s, |p| &p.1)));
+                    }
+                }
+                for (own, skeleton, before_skeleton) in actors {
+                    let (model, bind) = own.map_or((&self.model, &self.bind), |o: &Look| (&o.model, &o.bind));
+                    let look_of = match own {
+                        Some(o) => {
+                            l.IASetVertexBuffers(
+                                0,
+                                Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: o.vertices.GetGPUVirtualAddress(), SizeInBytes: o.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
+                            );
+                            l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
+                            l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
+                            let a = o.model.atlas.as_ref();
+                            [look[0], a.map_or(1.0, |a| a.tile as f32), a.map_or(1.0, |a| a.columns as f32), if a.is_some() { 1.0 } else { 0.0 }]
+                        }
+                        None => look,
+                    };
                     let rel = |s: &[[f32; 3]], c: [f32; 3]| -> Vec<[f32; 3]> { s.iter().map(|j| [j[0] - c[0], j[1] - c[1], j[2] - c[2]]).collect() };
                     // The fingers with the model's own lengths (skinned::model_fingers), now and before alike.
-                    let own = model_fingers(&self.model.joints, skeleton);
-                    let Some(now) = frames(&rel(&own, scene.camera), &self.model.segments) else { continue };
-                    let before_joints = model_fingers(&self.model.joints, prev_skeletons.get(k).unwrap_or(skeleton));
-                    let before = frames(&rel(&before_joints, prev_camera), &self.model.segments).unwrap_or_else(|| now.clone());
+                    let own = model_fingers(&model.joints, skeleton);
+                    let Some(now) = frames(&rel(&own, scene.camera), &model.segments) else { continue };
+                    let before_joints = model_fingers(&model.joints, before_skeleton);
+                    let before = frames(&rel(&before_joints, prev_camera), &model.segments).unwrap_or_else(|| now.clone());
                     // Each segment fitted to this skeleton's lengths between its joints (`bend` in the shader; the same fit
                     // before and now: lengths barely change), rigid frames after it.
-                    let fit = stretch(&self.model.joints, skeleton, &self.model.segments, true);
-                    let (rows, prev_rows) = (bone_rows(&self.bind, &now), bone_rows(&self.bind, &before));
+                    let fit = stretch(&model.joints, skeleton, &model.segments, true);
+                    let (rows, prev_rows) = (bone_rows(&bind, &now), bone_rows(&bind, &before));
                     let mut c = vec![0f32; DRAW_BYTES / 4];
                     c[0..16].copy_from_slice(clip.as_flattened());
                     c[16..32].copy_from_slice(prev_clip.as_flattened());
                     c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
-                    c[36..40].copy_from_slice(&look);
+                    c[36..40].copy_from_slice(&look_of);
                     c[40..44].copy_from_slice(&copied);
                     let flat: Vec<f32> = rows.iter().flatten().copied().collect();
                     c[44..44 + flat.len()].copy_from_slice(&flat);
                     let flat: Vec<f32> = prev_rows.iter().flatten().copied().collect();
                     c[PREV_AT..PREV_AT + flat.len()].copy_from_slice(&flat);
-                    for (i, ((frame, origin), &k)) in self.bind.iter().zip(&fit).enumerate().take(SEGMENTS) {
+                    for (i, ((frame, origin), &k)) in bind.iter().zip(&fit).enumerate().take(SEGMENTS) {
                         let x = frame[0];
                         let length = {
-                            let s = self.model.segments[i];
-                            let d = [0, 1, 2].map(|a| self.model.joints[s[1] as usize][a] - self.model.joints[s[0] as usize][a]);
+                            let s = model.segments[i];
+                            let d = [0, 1, 2].map(|a| model.joints[s[1] as usize][a] - model.joints[s[0] as usize][a]);
                             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
                         };
                         let at = AXES_AT + i * 4;
@@ -1407,7 +1502,35 @@ impl InScene {
                     let at = slot + drawn * DRAW_STRIDE;
                     std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
                     l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
-                    l.DrawIndexedInstanced(self.model.indices.len() as u32, 1, 0, 0, 0);
+                    l.DrawIndexedInstanced(model.indices.len() as u32, 1, 0, 0, 0);
+                    drawn += 1;
+                }
+                // SUKUNA's rigid models (11/12): each drawn by the model's pipeline with its own buffers, every vertex on segment 0,
+                // whose rows are the prop's matrix about the camera.
+                for (id, m) in scene.props.iter().take(8) {
+                    let Some(Some(prop)) = self.props.get(id) else { continue };
+                    let atlas = prop.model.atlas.as_ref();
+                    let look = [light_scale(), atlas.map_or(1.0, |a| a.tile as f32), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
+                    l.IASetVertexBuffers(
+                        0,
+                        Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: prop.vertices.GetGPUVirtualAddress(), SizeInBytes: prop.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
+                    );
+                    l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: prop.indices.GetGPUVirtualAddress(), SizeInBytes: (prop.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
+                    l.SetGraphicsRootShaderResourceView(1, prop.atlas.GetGPUVirtualAddress());
+                    let mut c = vec![0f32; DRAW_BYTES / 4];
+                    c[0..16].copy_from_slice(clip.as_flattened());
+                    c[16..32].copy_from_slice(prev_clip.as_flattened());
+                    c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
+                    c[36..40].copy_from_slice(&look);
+                    c[40..44].copy_from_slice(&copied);
+                    for (r, row) in m.iter().enumerate() {
+                        c[44 + r * 4..48 + r * 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - scene.camera[r]]);
+                        c[PREV_AT + r * 4..PREV_AT + r * 4 + 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - prev_camera[r]]);
+                    }
+                    let at = slot + drawn * DRAW_STRIDE;
+                    std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
+                    l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
+                    l.DrawIndexedInstanced(prop.model.indices.len() as u32, 1, 0, 0, 0);
                     drawn += 1;
                 }
                 // GOJO SATORU's glowing spheres: segment 0 scaled by the radius and put at the centre (camera-relative),
@@ -1420,9 +1543,12 @@ impl InScene {
                         Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: self.orb.0.GetGPUVirtualAddress(), SizeInBytes: self.orb.2, StrideInBytes: VERTEX_BYTES as u32 }]),
                     );
                     l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: self.orb.1.GetGPUVirtualAddress(), SizeInBytes: self.orb.3 * 4, Format: DXGI_FORMAT_R32_UINT }));
+                if let Some(sprites) = &self.sprites {
+                    l.SetGraphicsRootShaderResourceView(1, sprites.GetGPUVirtualAddress());
+                }
                     let rows = |o: &[f32; larp_modmenu::scene::ORB_FLOATS], camera: [f32; 3]| -> [f32; 20] { orb_rows(o, camera, glow) };
                     for (k, o) in scene.orbs.iter().take(MOST_ORBS).enumerate() {
-                        if !o.iter().all(|f| f.is_finite()) || o[3] <= 0.0 {
+                        if !o.iter().all(|f| f.is_finite()) || o[3] <= 0.0 || (o[8] == larp_modmenu::scene::ORB_SPRITE && self.sprites.is_none()) {
                             continue;
                         }
                         let before = self.previous_orbs.get(k).filter(|_| self.previous.is_some()).unwrap_or(o);
@@ -1456,6 +1582,7 @@ impl InScene {
             crate::texture::host_written(this);
         }
         self.previous = Some((scene.camera, clip, scene.skeletons.clone()));
+        self.prev_puppets = scene.puppets.clone();
         self.previous_orbs.clone_from(&scene.orbs);
         Ok(drawn)
     }

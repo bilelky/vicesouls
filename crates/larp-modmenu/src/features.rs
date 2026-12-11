@@ -73,6 +73,9 @@ pub enum Feature {
     GojoInfinity,
     /// MARCHE SUR L'EAU (the video's WALK ON WATER): the player held on the water's surface (GET_WATER_HEIGHT).
     GojoWaterWalk,
+    /// SKIN SUKUNA (11/12, the player's next character, after the San Andreas mod of Tommy GTA and SenXseN): our
+    /// model of Sukuna drawn in place of the character, as SKIN GOJO does (one of the two at a time).
+    SukunaSkin,
     /// Ported from Kerosene 0.10.1 (10/12; its open source read, its natives found in this build's image by their
     /// codes, docs/custom/MOD_MENU_IMPORTS.md): the player's vehicle repaired every half second (SET_VEHICLE_FIXED,
     /// SET_VEHICLE_DIRT_LEVEL 0).
@@ -102,7 +105,7 @@ pub enum Feature {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 41] = [
+    pub const ALL: [Feature; 42] = [
         Feature::NeverWanted,
         Feature::Invisible,
         Feature::Stamina,
@@ -132,6 +135,7 @@ impl Feature {
         Feature::GojoSkin,
         Feature::GojoInfinity,
         Feature::GojoWaterWalk,
+        Feature::SukunaSkin,
         Feature::AutoRepair,
         Feature::InfiniteFuel,
         Feature::PedsFlee,
@@ -178,6 +182,7 @@ impl Feature {
             Feature::GojoSkin => "SKIN GOJO",
             Feature::GojoInfinity => "INFINITY",
             Feature::GojoWaterWalk => "WALK ON WATER",
+            Feature::SukunaSkin => "SKIN SUKUNA",
             Feature::AutoRepair => "AUTO REPAIR",
             Feature::InfiniteFuel => "INFINITE FUEL",
             Feature::PedsFlee => "PEDESTRIANS FLEE",
@@ -311,10 +316,30 @@ pub enum FunAction {
     GojoTakedown,
     GojoDomain,
     GojoDomainFlash,
+    /// SUKUNA's techniques (11/12, after the San Andreas mod's scripts, docs/custom/SUKUNA_PORTAGE.md): DISMANTLE (Kai,
+    /// a flying slash along the view; WIDE: its stronger form), CLEAVE (Hachi, a rain of slashes ahead; DASH: through
+    /// the target), GROUND STOMP and SLAM, FLAME ARROW (Fuga), MALEVOLENT SHRINE (the domain; NO BARRIER: on the spot),
+    /// TELEPORT, LAUGH, BLACK FLASH. Each plays the mod's own animation ([`crate::clips`]).
+    SukunaDismantle,
+    SukunaDismantleMax,
+    SukunaCleave,
+    SukunaDashCleave,
+    SukunaStomp,
+    SukunaSlam,
+    SukunaFuga,
+    SukunaDomain,
+    SukunaShrine,
+    SukunaTeleport,
+    SukunaLaugh,
+    SukunaBlackFlash,
+    SukunaMahoraga,
+    SukunaWheel,
+    /// The mod's close combos on the one ahead, in turn (11/12, after its video).
+    SukunaCombo,
 }
 
 impl FunAction {
-    pub const ALL: [FunAction; 16] = [
+    pub const ALL: [FunAction; 31] = [
         FunAction::Explosion,
         FunAction::Meteors,
         FunAction::ClearPeds,
@@ -331,6 +356,21 @@ impl FunAction {
         FunAction::GojoTakedown,
         FunAction::GojoDomain,
         FunAction::GojoDomainFlash,
+        FunAction::SukunaDismantle,
+        FunAction::SukunaDismantleMax,
+        FunAction::SukunaCleave,
+        FunAction::SukunaDashCleave,
+        FunAction::SukunaStomp,
+        FunAction::SukunaSlam,
+        FunAction::SukunaFuga,
+        FunAction::SukunaDomain,
+        FunAction::SukunaShrine,
+        FunAction::SukunaTeleport,
+        FunAction::SukunaLaugh,
+        FunAction::SukunaBlackFlash,
+        FunAction::SukunaMahoraga,
+        FunAction::SukunaWheel,
+        FunAction::SukunaCombo,
     ];
 
     pub fn label(self) -> &'static str {
@@ -351,6 +391,21 @@ impl FunAction {
             FunAction::GojoTakedown => "TAKE-DOWN",
             FunAction::GojoDomain => "DOMAIN EXPANSION",
             FunAction::GojoDomainFlash => "0.2-SECOND DOMAIN",
+            FunAction::SukunaDismantle => "DISMANTLE",
+            FunAction::SukunaDismantleMax => "DISMANTLE, WIDE",
+            FunAction::SukunaCleave => "CLEAVE",
+            FunAction::SukunaDashCleave => "DASH CLEAVE",
+            FunAction::SukunaStomp => "GROUND STOMP",
+            FunAction::SukunaSlam => "GROUND SLAM",
+            FunAction::SukunaFuga => "FLAME ARROW",
+            FunAction::SukunaDomain => "MALEVOLENT SHRINE",
+            FunAction::SukunaShrine => "SHRINE, NO BARRIER",
+            FunAction::SukunaTeleport => "TELEPORT",
+            FunAction::SukunaLaugh => "LAUGH",
+            FunAction::SukunaBlackFlash => "BLACK FLASH",
+            FunAction::SukunaMahoraga => "MAHORAGA (BUGGY)",
+            FunAction::SukunaWheel => "WHEEL",
+            FunAction::SukunaCombo => "COMBO",
         }
     }
 }
@@ -766,8 +821,78 @@ fn gojo_look_asked(v: Option<&str>) -> usize {
     }
 }
 
-/// The look SKIN GOJO draws (an index of [`GOJO_LOOKS`] whose model is named; 0 else).
+/// SUKUNA's looks (11/12): each a model of the San Andreas mod made by tools/import-sa-dff.py, named by its variable
+/// or, when the variable is unset, looked for beside GOJO's (`characters\gojo\models\gojo.vmdl` gives
+/// `characters\sukuna\models\<file>`).
+pub const SUKUNA_LOOKS: [(&str, &str, &str); 5] = [
+    ("UNIFORM", "LARP_MOD_MODEL_SUKUNA", "sukuna.vmdl"),
+    ("SHIRT TORN", "LARP_MOD_MODEL_SUKUNA_BARE", "sukuna-bare.vmdl"),
+    ("MEGUMI, BLACK", "LARP_MOD_MODEL_SUKUNA_MEGUMI", "sukuna-megumi-black.vmdl"),
+    ("MEGUMI, WHITE", "LARP_MOD_MODEL_SUKUNA_MEGUMI_WHITE", "sukuna-megumi-white.vmdl"),
+    ("KIMONO", "LARP_MOD_MODEL_SUKUNA_KIMONO", "sukuna-kimono.vmdl"),
+];
+static SUKUNA_LOOK: AtomicU32 = AtomicU32::new(0);
+
+/// Whether one of our characters is drawn in place of the player's (SKIN GOJO or SKIN SUKUNA).
+pub fn skin_on() -> bool {
+    on(Feature::GojoSkin) || on(Feature::SukunaSkin)
+}
+
+/// Whether SKIN SUKUNA is switched on.
+pub fn sukuna_skin() -> bool {
+    is_set(Feature::SukunaSkin)
+}
+
+/// One skin at a time: switching one on switches the other off.
+pub(crate) fn one_skin(f: Feature, on: bool) {
+    if on {
+        match f {
+            Feature::GojoSkin => set(Feature::SukunaSkin, false),
+            Feature::SukunaSkin => set(Feature::GojoSkin, false),
+            _ => {}
+        }
+    }
+}
+
+fn sukuna_look_path(i: usize) -> Option<std::ffi::OsString> {
+    let (_, var, file) = SUKUNA_LOOKS.get(i)?;
+    if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+        return Some(v);
+    }
+    let gojo = std::path::PathBuf::from(std::env::var_os("LARP_MOD_MODEL")?);
+    let path = gojo.parent()?.parent()?.parent()?.join("sukuna").join("models").join(file);
+    path.is_file().then(|| path.into_os_string())
+}
+
+pub(crate) fn step_sukuna_look(step: i32) {
+    let n = SUKUNA_LOOKS.len() as i32;
+    let mut at = SUKUNA_LOOK.load(Ordering::Relaxed) as i32;
+    for _ in 0..n {
+        at = (at + step.signum()).rem_euclid(n);
+        if sukuna_look_path(at as usize).is_some() {
+            break;
+        }
+    }
+    SUKUNA_LOOK.store(at as u32, Ordering::Relaxed);
+}
+
+pub(crate) fn sukuna_look_label() -> String {
+    let at = SUKUNA_LOOK.load(Ordering::Relaxed) as usize;
+    if sukuna_look_path(at).is_none() {
+        return "MODEL NOT FOUND".to_owned();
+    }
+    SUKUNA_LOOKS[at].0.to_owned()
+}
+
+/// The look our drawing shows (the renderers ask each frame): an index of [`GOJO_LOOKS`], or past them SUKUNA's
+/// (`GOJO_LOOKS.len() + i`) while SKIN SUKUNA is on and its model is there.
 pub fn gojo_look() -> usize {
+    if is_set(Feature::SukunaSkin) {
+        let i = SUKUNA_LOOK.load(Ordering::Relaxed) as usize;
+        if sukuna_look_path(i).is_some() {
+            return GOJO_LOOKS.len() + i;
+        }
+    }
     let at = GOJO_LOOK.load(Ordering::Relaxed);
     if at != u32::MAX {
         return at as usize;
@@ -780,6 +905,9 @@ pub fn gojo_look() -> usize {
 
 /// The model file of look `i` (its variable's value), if named.
 pub fn gojo_look_path(i: usize) -> Option<std::ffi::OsString> {
+    if i >= GOJO_LOOKS.len() {
+        return sukuna_look_path(i - GOJO_LOOKS.len());
+    }
     GOJO_LOOKS.get(i).and_then(|(_, var)| std::env::var_os(var)).filter(|v| !v.is_empty())
 }
 

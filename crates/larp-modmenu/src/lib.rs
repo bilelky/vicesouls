@@ -22,6 +22,7 @@ mod commands;
 pub mod anim;
 pub mod baked;
 pub mod catalogue;
+pub mod clips;
 pub mod config;
 pub mod features;
 pub mod moves;
@@ -29,7 +30,9 @@ pub mod garments;
 mod outfits;
 pub mod peds;
 pub mod places;
+pub mod props;
 pub mod scene;
+pub mod sprites;
 mod pages;
 pub mod weapons;
 
@@ -219,6 +222,7 @@ impl Menu {
             SettingId::Multiplier(w) => features::step_multiplier(w, step),
             SettingId::GuardWeapon => features::step_guard_weapon(step),
             SettingId::GojoLook => features::step_gojo_look(step),
+            SettingId::SukunaLook => features::step_sukuna_look(step),
         }
     }
 
@@ -433,6 +437,7 @@ impl Menu {
             }
             ToggleId::Feature(f) => {
                 let on = features::flip(f);
+                features::one_skin(f, on);
                 tracing::info!(feature = ?f, on, "mod menu: native function");
                 self.say(format!("{} : {}", f.label(), if on { "YES" } else { "NO" }));
             }
@@ -539,6 +544,7 @@ impl Menu {
             SettingId::Multiplier(w) => format!("X{}", features::multiplier(w)),
             SettingId::GuardWeapon => features::guard_weapon_label(),
             SettingId::GojoLook => features::gojo_look_label(),
+            SettingId::SukunaLook => features::sukuna_look_label(),
         }
     }
 
@@ -600,6 +606,9 @@ pub const KEY_CTRL: u16 = 0x200;
 pub fn gojo_key(vk: u16) -> Option<features::FunAction> {
     use features::FunAction as F;
     let (key, shift, ctrl) = (vk & 0xFF, vk & KEY_SHIFT != 0, vk & KEY_CTRL != 0);
+    if features::is_set(features::Feature::SukunaSkin) {
+        return sukuna_key(key, shift, ctrl);
+    }
     Some(match (key, shift, ctrl) {
         (KEY_BLUE, false, false) => F::GojoBlue,
         (KEY_BLUE, true, false) => F::GojoBlueBlast,
@@ -614,6 +623,32 @@ pub fn gojo_key(vk: u16) -> Option<features::FunAction> {
         (KEY_TELEPORT, false, false) => F::GojoTeleport,
         (KEY_TELEPORT, true, false) => F::GojoTaunt,
         (KEY_TELEPORT, _, true) => F::GojoTakedown,
+        _ => return None,
+    })
+}
+
+/// SUKUNA's keys (SKIN SUKUNA on; the same four keys as GOJO's): W DISMANTLE (Shift: DASH CLEAVE, Ctrl: DISMANTLE
+/// WIDE), X CLEAVE (Shift: GROUND STOMP, Ctrl: GROUND SLAM, Ctrl+Shift: FLAME ARROW), C FLAME ARROW (Shift: MALEVOLENT
+/// SHRINE, Ctrl: SHRINE WITHOUT A BARRIER), V TELEPORT (Shift: LAUGH, Ctrl: BLACK FLASH).
+fn sukuna_key(key: u16, shift: bool, ctrl: bool) -> Option<features::FunAction> {
+    use features::FunAction as F;
+    Some(match (key, shift, ctrl) {
+        (KEY_BLUE, false, false) => F::SukunaDismantle,
+        (KEY_BLUE, true, false) => F::SukunaDashCleave,
+        (KEY_BLUE, true, true) => F::SukunaMahoraga,
+        (KEY_BLUE, _, true) => F::SukunaDismantleMax,
+        (KEY_RED, false, false) => F::SukunaCleave,
+        (KEY_RED, true, false) => F::SukunaStomp,
+        (KEY_RED, false, true) => F::SukunaSlam,
+        (KEY_RED, true, true) => F::SukunaFuga,
+        (KEY_PURPLE, false, false) => F::SukunaFuga,
+        (KEY_PURPLE, true, false) => F::SukunaDomain,
+        (KEY_PURPLE, true, true) => F::SukunaWheel,
+        (KEY_PURPLE, _, true) => F::SukunaShrine,
+        (KEY_TELEPORT, false, false) => F::SukunaTeleport,
+        (KEY_TELEPORT, true, false) => F::SukunaLaugh,
+        (KEY_TELEPORT, true, true) => F::SukunaCombo,
+        (KEY_TELEPORT, _, true) => F::SukunaBlackFlash,
         _ => return None,
     })
 }
@@ -635,7 +670,7 @@ const MODIFIERS: [u8; 6] = [0x10, 0x11, 0xA0, 0xA1, 0xA2, 0xA3];
 
 /// Whether F2 is GOJO's (Infinity, Shift + F2 water walk): Darner's advisor (F2) waits while SKIN GOJO is on.
 pub fn takes_f2() -> bool {
-    enabled() && features::on(features::Feature::GojoSkin)
+    enabled() && features::skin_on()
 }
 
 /// The keys the title is given of `held`: not those still held from the menu (`stuck`), and with SKIN GOJO on
@@ -653,7 +688,7 @@ fn gojo_holds(vk: u8) -> bool {
 /// keyboard other than [`keys_for_title`]: Darner's mouse-and-keyboard (`bindings.ini`, `View = V`, `A = Shift`,
 /// `LS = Ctrl`) reads the keys itself. With SKIN GOJO on, GOJO's keys and Shift and Ctrl.
 pub fn withheld_from_title(vk: u8) -> bool {
-    enabled() && features::on(features::Feature::GojoSkin) && gojo_holds(vk)
+    enabled() && features::skin_on() && gojo_holds(vk)
 }
 
 /// A key the settings menu's key thread saw go down (Windows virtual key, plus [`KEY_SHIFT`] and [`KEY_CTRL`] for the
@@ -671,7 +706,7 @@ pub fn key_event(vk: u16) -> bool {
         return false;
     }
     // GOJO SATORU's techniques, menu closed, only while SKIN GOJO is on (else the keys stay the title's).
-    if !is_open() && features::on(features::Feature::GojoSkin) {
+    if !is_open() && features::skin_on() {
         if let Some(t) = gojo_key(vk) {
             features::ask_fun(t);
             return true;
@@ -791,6 +826,9 @@ pub enum PadUse {
 /// layer, as Shift and Ctrl do on the keyboard. INFINITY and WALK ON WATER are not on the pad (the menu and F2).
 pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunAction)> {
     use features::FunAction as T;
+    if features::is_set(features::Feature::SukunaSkin) {
+        return sukuna_pad_layout(bits, strong);
+    }
     if strong {
         vec![
             (bits.x, T::GojoBlueMax),
@@ -810,6 +848,35 @@ pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunA
             (bits.left, T::GojoBlueBlast),
             (bits.right, T::GojoRedPistol),
             (bits.down, T::GojoTaunt),
+        ]
+    }
+}
+
+/// SUKUNA's techniques on the pad (SKIN SUKUNA on), laid out as GOJO's: RB with X DISMANTLE, B CLEAVE, Y FLAME ARROW,
+/// A BLACK FLASH, up TELEPORT, left DASH CLEAVE, right GROUND STOMP, down LAUGH; LB + RB with X DISMANTLE WIDE, B
+/// GROUND SLAM, Y MALEVOLENT SHRINE, A BLACK FLASH, up SHRINE WITHOUT A BARRIER.
+pub fn sukuna_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunAction)> {
+    use features::FunAction as T;
+    if strong {
+        vec![
+            (bits.x, T::SukunaDismantleMax),
+            (bits.b, T::SukunaSlam),
+            (bits.y, T::SukunaDomain),
+            (bits.a, T::SukunaBlackFlash),
+            (bits.up, T::SukunaShrine),
+            (bits.left, T::SukunaMahoraga),
+            (bits.right, T::SukunaWheel),
+        ]
+    } else {
+        vec![
+            (bits.x, T::SukunaDismantle),
+            (bits.b, T::SukunaCleave),
+            (bits.y, T::SukunaFuga),
+            (bits.a, T::SukunaCombo),
+            (bits.up, T::SukunaTeleport),
+            (bits.left, T::SukunaDashCleave),
+            (bits.right, T::SukunaStomp),
+            (bits.down, T::SukunaLaugh),
         ]
     }
 }
@@ -873,7 +940,7 @@ pub fn pad(buttons: u32, bits: &PadBits) -> PadUse {
     // closed, SKIN GOJO on (`gojo_pad_step`).
     static GOJO_KEPT: AtomicU32 = AtomicU32::new(0);
     let mut kept = GOJO_KEPT.load(Ordering::Relaxed);
-    let gojo = !is_open() && features::on(features::Feature::GojoSkin);
+    let gojo = !is_open() && features::skin_on();
     let (asked, gojo_strip) = gojo_pad_step(if gojo { buttons } else { buttons & !bits.rb }, pressed, bits, &mut kept);
     GOJO_KEPT.store(kept, Ordering::Relaxed);
     for t in asked {
@@ -938,7 +1005,7 @@ pub fn keys_for_title(held: Vec<u8>) -> Vec<u8> {
     }
     stuck.retain(|k| held.contains(k));
     // GOJO's keys are ours while SKIN GOJO is on.
-    let gojo = features::on(features::Feature::GojoSkin);
+    let gojo = features::skin_on();
     if stuck.is_empty() && !gojo {
         return held;
     }
@@ -1039,7 +1106,10 @@ pub fn poll_commands() {
             }
             commands::Command::Cheat(n) => GAME_CHEAT.store(n + 1, Ordering::Relaxed),
             commands::Command::God(on) => GOD_MODE.store(on, Ordering::Relaxed),
-            commands::Command::Feature(f, on) => features::set(f, on),
+            commands::Command::Feature(f, on) => {
+                features::set(f, on);
+                features::one_skin(f, on);
+            }
             commands::Command::Revive => features::ask_revive(),
             commands::Command::Hour(h) => features::ask_hour(h),
             commands::Command::Weather(h) => features::ask_weather(h),
@@ -1186,7 +1256,7 @@ mod tests {
             Kind::Page(p) => Some(p),
             _ => None,
         }).collect();
-        assert_eq!(pagesof, vec![PageId::Gojo]);
+        assert_eq!(pagesof, vec![PageId::Gojo, PageId::Sukuna]);
         assert!(matches!(main.last().map(|i| i.kind), Some(Kind::Action(ActionId::Close))));
         // GOJO's page keeps a way to turn everything off.
         assert!(pages::items(PageId::Gojo).iter().any(|i| matches!(i.kind, Kind::Action(ActionId::ResetAll))));
@@ -1287,6 +1357,44 @@ mod tests {
             assert_eq!(&l[32..33], " ", "{l}");
             assert_ne!(&l[33..34], " ", "{l}");
         }
+    }
+
+    #[test]
+    fn one_skin_at_a_time_and_sukuna_looks_come_after_gojos() {
+        use features::Feature as F;
+        features::set(F::GojoSkin, true);
+        features::one_skin(F::GojoSkin, true);
+        features::set(F::SukunaSkin, true);
+        features::one_skin(F::SukunaSkin, true);
+        assert!(!features::is_set(F::GojoSkin) && features::is_set(F::SukunaSkin));
+        // Without SUKUNA's model on the disk the drawing keeps a GOJO look (never an index without a file).
+        assert!(features::gojo_look() < features::GOJO_LOOKS.len() || features::gojo_look_path(features::gojo_look()).is_some());
+        features::set(F::GojoSkin, true);
+        features::one_skin(F::GojoSkin, true);
+        assert!(features::is_set(F::GojoSkin) && !features::is_set(F::SukunaSkin));
+        features::set(F::GojoSkin, false);
+        assert!(pages::items(PageId::Sukuna).iter().any(|i| i.label == "SKIN SUKUNA"));
+    }
+
+    #[test]
+    fn sukuna_takes_the_keys_and_the_pad_while_his_skin_is_on() {
+        use features::{Feature, FunAction as T};
+        let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 0x10, b: 0x20, lb: 0x40, rb: 0x80, x: 0x100, y: 0x200, l3: 0x400, r3: 0x800 };
+        assert!(sukuna_pad_layout(&bits, false).contains(&(bits.x, T::SukunaDismantle)));
+        assert!(sukuna_pad_layout(&bits, true).contains(&(bits.y, T::SukunaDomain)));
+        assert_eq!(sukuna_key(0x57, false, false), Some(T::SukunaDismantle));
+        assert_eq!(sukuna_key(0x43, true, false), Some(T::SukunaDomain));
+        assert_eq!(sukuna_key(0x56, false, true), Some(T::SukunaBlackFlash));
+        assert_eq!(sukuna_key(0x41, false, false), None);
+        // Every technique of the page has a key and a pad combination that asks for it.
+        let on_pad: Vec<T> = sukuna_pad_layout(&bits, false).into_iter().chain(sukuna_pad_layout(&bits, true)).map(|p| p.1).collect();
+        for item in pages::items(PageId::Sukuna) {
+            if let Kind::Action(ActionId::Fun(f)) = item.kind {
+                assert!(on_pad.contains(&f), "{f:?} is not on the pad");
+                assert_eq!(item.label.split('\t').count(), 3, "{}", item.label);
+            }
+        }
+        let _ = Feature::SukunaSkin;
     }
 
     #[test]

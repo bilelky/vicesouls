@@ -373,7 +373,7 @@ pub(crate) fn draw(host: &Host, list: &ID3D12GraphicsCommandList, back: &ID3D12R
 /// menu is, by copies from a small buffer of two solid colours (no blend, no shader, nothing made per frame): over the
 /// title's frame and its HUD, under the menu's box.
 fn crosshair_wanted() -> bool {
-    larp_modmenu::features::on(larp_modmenu::features::Feature::GojoSkin)
+    larp_modmenu::features::skin_on()
 }
 
 /// The two colours' rows in the crosshair's buffer, each this many pixels square: black first, then white.
@@ -550,6 +550,15 @@ pub(crate) fn draw_models(host: &Host, list: &ID3D12GraphicsCommandList, back: &
     }
     let in_scene = crate::inscene::drew_lately();
     let wants_model = std::env::var_os("LARP_MOD_MODEL").is_some() && !scene.skeletons.is_empty() && !in_scene;
+    // Another look chosen since: its model read anew (the old one is left alone, the card may still draw with it).
+    static LOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
+    let look = larp_modmenu::features::gojo_look();
+    if wants_model && LOOK.swap(look, Ordering::Relaxed) != look {
+        if let Some(old) = o.skinned.take() {
+            std::mem::forget(old);
+        }
+        o.skinned_failed = false;
+    }
     if wants_model && o.skinned.is_none() && !o.skinned_failed {
         match crate::skinned::Skinned::new(host, format) {
             Ok(s) => {

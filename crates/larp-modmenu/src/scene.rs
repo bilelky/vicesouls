@@ -47,6 +47,10 @@ pub const ORB_BOLTS: f32 = 10.0;
 /// a red-hot core (else black in a red glow), b how much of it is drawn (0 to 1); its own value (the 12th float) a seed;
 /// its seconds its flicker (a new shape 12 times a second).
 pub const ORB_ARC: f32 = 11.0;
+/// A textured sprite (SUKUNA, 11/12): a picture of the sprite sheet ([`crate::sprites`]) on a flat square. Its own
+/// value is the sprite's index, its seconds 1 when it is blended over the scene (0: its light added), its axis the
+/// square's normal (zero: facing the camera) and its sixteenth float a turn in its plane (radians).
+pub const ORB_SPRITE: f32 = 12.0;
 
 /// A hand of our model put somewhere by a technique (GOJO SATORU's gestures, 04/12): where the hand bone goes, where
 /// its fingers point and which way its palm faces (world, unit).
@@ -505,6 +509,11 @@ pub struct Scene {
     /// [`ORB_RED`], [`ORB_PURPLE`], [`ORB_RING`]), seconds since its technique began (what moves its pattern), how
     /// flat it is along its axis (1: round), 0, and that axis (world, unit; zero: up), 0.
     pub orbs: Vec<[f32; ORB_FLOATS]>,
+    /// SUKUNA's rigid models (11/12): each an index of [`crate::props::PROPS`] and its matrix (world).
+    pub props: Vec<crate::props::Placed>,
+    /// Characters of ours with no character of the title under them (Mahoraga): an index of
+    /// [`crate::props::PROPS`] (a skinned model) and its joints (world).
+    pub puppets: Vec<(u32, [[f32; 3]; JOINTS.len()])>,
     /// GET_FRAME_COUNT when the scene was read (04/12: which of the title's frames it is; 0 unknown).
     pub frame: u32,
 }
@@ -1146,7 +1155,15 @@ pub fn resolve(shown: Shown) -> Option<Scene> {
     let back = match (found, &guessed) {
         (Some(i), _) => len - 1 - i,
         (None, Some(_)) => 0,
-        (None, None) => pick(s.passes, len.min(delay() + 1), delay(), s.drawn),
+        // The picture's own frame is not kept (a quarter of them in the player's session of 11/12: what stands still
+        // shook whenever the view moved): the kept scene of the nearest frame, not one picked by the delay.
+        (None, None) => match shown.frame.filter(|f| *f != 0) {
+            Some(f) => {
+                let near = s.kept.iter().enumerate().filter(|k| k.1.1.frame != 0).min_by_key(|k| (i64::from(k.1.1.frame) - i64::from(f)).abs());
+                near.map_or_else(|| pick(s.passes, len.min(delay() + 1), delay(), s.drawn), |k| len - 1 - k.0)
+            }
+            None => pick(s.passes, len.min(delay() + 1), delay(), s.drawn),
+        },
     };
     s.drawn = s.passes - back as u64;
     let was_guessed = guessed.is_some();

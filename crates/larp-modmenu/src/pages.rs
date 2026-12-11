@@ -52,6 +52,7 @@ pub(crate) enum PageId {
     Fun,
     /// GOJO SATORU: his look and his three techniques.
     Gojo,
+    Sukuna,
     Teleport,
     World,
     /// The weather types (WORLD → METEO).
@@ -85,6 +86,8 @@ pub(crate) enum SettingId {
     GuardWeapon,
     /// VISAGE GOJO: which prepared model SKIN GOJO draws (see `features::gojo_look`).
     GojoLook,
+    /// SUKUNA LOOK (see `features::SUKUNA_LOOKS`).
+    SukunaLook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +227,7 @@ const NO_EFFECT: &str = "NOT YET : NO EFFECT IN GAME";
 /// characters, then FERMER. The other pages stay in the code, behind `LARP_MOD_MENU_FULL=1` ([`MAIN`]).
 const MAIN_CHARACTERS: &[Item] = &[
     page("GOJO SATORU", PageId::Gojo),
+    page("SUKUNA", PageId::Sukuna),
     Item { label: "CLOSE", kind: Kind::Action(ActionId::Close) },
 ];
 
@@ -251,6 +255,7 @@ const MAIN: &[Item] = &[
     page("WORLD", PageId::World),
     page("FUN", PageId::Fun),
     page("GOJO SATORU", PageId::Gojo),
+    page("SUKUNA", PageId::Sukuna),
     page("FAVORITES", PageId::Favourites),
     page("SETTINGS", PageId::Settings),
     page("DIAGNOSTICS", PageId::Diagnostics),
@@ -475,6 +480,32 @@ const FUN_ITEMS: &[Item] = &[
     todo("BLACK HOLE, DELETE VEHICLES", WORLD),
 ];
 
+/// SUKUNA (11/12): the character first; its techniques come under it as they are ported from the San Andreas mod
+/// (docs/custom/SUKUNA_PORTAGE.md).
+const SUKUNA_ITEMS: &[Item] = &[
+    Item { label: "SKIN SUKUNA", kind: Kind::Toggle(ToggleId::Feature(Feature::SukunaSkin)) },
+    Item { label: "  SUKUNA LOOK", kind: Kind::Setting(SettingId::SukunaLook) },
+    Item { label: "", kind: Kind::Info(InfoId::GojoColumns) },
+    Item { label: "DISMANTLE\tW\tRB+X", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDismantle)) },
+    Item { label: "DISMANTLE, WIDE\tCTRL+W\tLB+RB+X", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDismantleMax)) },
+    Item { label: "CLEAVE\tX\tRB+B", kind: Kind::Action(ActionId::Fun(FunAction::SukunaCleave)) },
+    Item { label: "DASH CLEAVE\tSHIFT+W\tRB+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDashCleave)) },
+    Item { label: "GROUND STOMP\tSHIFT+X\tRB+RIGHT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaStomp)) },
+    Item { label: "GROUND SLAM\tCTRL+X\tLB+RB+B", kind: Kind::Action(ActionId::Fun(FunAction::SukunaSlam)) },
+    Item { label: "FLAME ARROW\tC\tRB+Y", kind: Kind::Action(ActionId::Fun(FunAction::SukunaFuga)) },
+    Item { label: "MALEVOLENT SHRINE\tSHIFT+C\tLB+RB+Y", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDomain)) },
+    Item { label: "SHRINE, OPEN\tCTRL+C\tLB+RB+UP", kind: Kind::Action(ActionId::Fun(FunAction::SukunaShrine)) },
+    Item { label: "TELEPORT\tV\tRB+UP", kind: Kind::Action(ActionId::Fun(FunAction::SukunaTeleport)) },
+    Item { label: "LAUGH\tSHIFT+V\tRB+DOWN", kind: Kind::Action(ActionId::Fun(FunAction::SukunaLaugh)) },
+    Item { label: "COMBO\tCTRL+SHIFT+V\tRB+A", kind: Kind::Action(ActionId::Fun(FunAction::SukunaCombo)) },
+    Item { label: "BLACK FLASH\tCTRL+V\tLB+RB+A", kind: Kind::Action(ActionId::Fun(FunAction::SukunaBlackFlash)) },
+    Item { label: "MAHORAGA (BUGGY)\tCTRL+SHIFT+W\tLB+RB+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaMahoraga)) },
+    Item { label: "WHEEL\tCTRL+SHIFT+C\tLB+RB+RIGHT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaWheel)) },
+    Item { label: "GOD MODE", kind: Kind::Toggle(ToggleId::GodMode) },
+    Item { label: "NO RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
+    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
+];
+
 /// GOJO SATORU (04/12): the look needs our models on at launch (LARP_MOD_MODELS=1, LARP_MOD_MODEL=gojo.vmdl);
 /// the techniques work without it. Keys while SKIN GOJO is on ([`crate::gojo_key`]; pad: RB with the face buttons
 /// and the D-pad, LB + RB the stronger ones, [`crate::gojo_pad_layout`]). All the powers of the GTA V Gojo mod's video
@@ -533,6 +564,7 @@ pub(crate) fn items(page: PageId) -> &'static [Item] {
         PageId::Collections | PageId::Equip | PageId::Outfits | PageId::Give | PageId::Drop | PageId::DropKind(_) | PageId::Places(_) | PageId::PlaceGroup(_) | PageId::Wardrobe | PageId::WardrobeOf(_) | PageId::WardrobeCat(..) | PageId::WardrobeKind(..) | PageId::SavedOutfits | PageId::Bodyguards | PageId::BodyguardGroup(_) | PageId::PlayerModels | PageId::PlayerModelGroup(_) => &[],
         PageId::Fun => FUN_ITEMS,
         PageId::Gojo => GOJO_ITEMS,
+        PageId::Sukuna => SUKUNA_ITEMS,
         PageId::Teleport => TELEPORT_ITEMS,
         PageId::World => WORLD_ITEMS,
         PageId::Weather => WEATHER_ITEMS,
@@ -570,6 +602,7 @@ pub(crate) fn title(page: PageId) -> &'static str {
         PageId::PlaceGroup(i) => crate::places::groups().get(i as usize).map_or("PLACES", |g| g.label.as_str()),
         PageId::Fun => "FUN",
         PageId::Gojo => "GOJO SATORU",
+        PageId::Sukuna => "SUKUNA",
         PageId::Teleport => "TELEPORT",
         PageId::World => "WORLD",
         PageId::Weather => "WEATHER",

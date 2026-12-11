@@ -408,7 +408,9 @@ unsafe impl Sync for Skinned {}
 impl Skinned {
     /// The model of `LARP_MOD_MODEL` and its pipeline for back buffers of `format`.
     pub(crate) fn new(host: &Host, format: DXGI_FORMAT) -> Result<Self, String> {
-        let path = std::env::var_os("LARP_MOD_MODEL").ok_or("LARP_MOD_MODEL not set")?;
+        // The look chosen (the player, 11/12: GOJO was drawn on the pause menu and on black screens with SKIN SUKUNA on).
+        let look = larp_modmenu::features::gojo_look();
+        let path = larp_modmenu::features::gojo_look_path(look).or_else(|| std::env::var_os("LARP_MOD_MODEL")).ok_or("LARP_MOD_MODEL not set")?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.to_string_lossy()))?;
         let model = Vmdl::parse(&bytes)?;
         let bind = frames(&model.joints, &model.segments).ok_or("the model's bind joints make no frames")?;
