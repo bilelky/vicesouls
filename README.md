@@ -149,3 +149,5 @@ skuza-oss/vodka#106, reported by players without this mod.
 GPL-3.0-or-later, like Vodka and larp, which the mod's code derives from (see [LICENSE](LICENSE) and
 [NOTICE.md](NOTICE.md)). VISE is MIT. This repository and its releases contain no game file and no proprietary SDK
 binary. The models and sounds in `characters\` belong to their authors and are not covered by the GPL.
+
+<img width="736" height="737" alt="image" src="https://github.com/user-attachments/assets/dff44245-ff17-4b41-be2a-b5a3e855eca3" />
