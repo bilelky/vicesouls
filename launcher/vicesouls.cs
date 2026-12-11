@@ -1039,7 +1039,7 @@ class MainWindow : Form
 
         var title = new Label { Text = "vicesouls", Font = new Font("Segoe UI", 20f, FontStyle.Bold), ForeColor = Accent };
         title.SetBounds(24, 14, 400, 40);
-        var sub = new Label { Text = "for " + (build == Build.Darner ? "Darner v2026.12.04.01" : "Vodka v0.4.15 (and larp)") + "  ·  offline, single player",
+        var sub = new Label { Text = "for " + (build == Build.Darner ? "Darner v2026.12.04.01" : Files.UseUniversal(s) ? "your own Vodka (universal, VISE plugin)" : "Vodka v0.4.15 (and larp)") + "  ·  offline, single player",
             ForeColor = Dim, Font = new Font("Segoe UI", 9.5f) };
         sub.SetBounds(27, 54, 500, 20);
         Controls.AddRange(new Control[] { title, sub });
