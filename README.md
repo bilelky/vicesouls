@@ -38,6 +38,19 @@ the first install asks once for administrator rights: Vodka stores NVIDIA's shad
 
 To undo everything: **Uninstall** in the launcher, then delete the folder you extracted.
 
+### Universal mode (preview)
+
+A package that carries `builds\universal\` plays with **your own Vodka**, as released (any version VISE and the plugin
+know the game under), instead of the vicesouls build: the mod is then a plugin loaded by
+[VISE](https://github.com/letilav0/VISE) (MIT). INSTALL makes a folder `vicesouls-universal\` beside your `vodka.exe`
+with a copy of it and of its `D3D12\` runtime, VISE's loader (`xinput1_4.dll`, `vise_core.dll`, `vise.ini`,
+`profiles\`) and `plugins\vicesouls.asi`; your Vodka folder and exe are not changed otherwise, and starting
+`vodka.exe` from there loads nothing of the mod. PLAY starts the copy with the same settings (saves, shader cache,
+Vodka's launch options). When the package carries both ways, **Options** has a box to choose the universal one. A
+patched build (`vodka-vicesouls.exe` copied over `vodka.exe`) is refused: the mod would run twice. Uninstall deletes the
+folder. Tested on Vodka 7c48fd8 (v0.4.15 sources) with the game 1.0.2.1; pads read through SDL (DualSense) do not drive
+the menu yet.
+
 ## In game
 
 - **F4** (or **L3 + R3** on a controller) opens and closes the menu: arrows, Enter, Backspace, Esc.
@@ -60,6 +73,8 @@ meaning. The GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 - `vicesouls.exe` — the launcher (its source: [launcher/vicesouls.cs](launcher/vicesouls.cs));
 - `builds\vodka\vodka-vicesouls.exe` or `builds\darner\darner-vicesouls.exe` — the vicesouls build (Vodka's also
   carries `builds\vodka\shader-replace\`, Vodka v0.4.15's replacement shaders);
+- `builds\universal\` (universal packages) — VISE (MIT, its licence `VISE-LICENSE.txt`) and the vicesouls plugin
+  `plugins\vicesouls.asi`;
 - `characters\gojo\models\` — GOJO's four looks: `gojo.vmdl` (blindfold, the default), `gojo-yeux.vmdl` (eyes),
   `gojo-realiste.vmdl` (realistic), `gojo-tshirt.vmdl` (T-shirt). **VISAGE GOJO** in the menu switches between them.
   The `.png` files are previews. To make your own: [docs/MODEL.md](docs/MODEL.md);

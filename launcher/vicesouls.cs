@@ -13,6 +13,10 @@
 //  - starts it with the emulator's own settings (Vodka: its launcher-config.json, as vodka-launcher.exe starts
 //    vodka.exe, with the saves and the shader cache already there, so nothing is compiled again; Darner: `darner play`,
 //    which keeps its own settings) and with the mod's files (characters\<name>\, data\);
+//  - universal mode (builds\universal in the package: VISE and the vicesouls plugin): the player's OWN emulator is
+//    used, whatever its version; INSTALL makes a folder vicesouls-universal\ beside it with a copy of its exe and
+//    D3D12 runtime, VISE's loader (xinput1_4.dll) and the plugin, so the emulator's own folder and exe stay as they are
+//    (started from there, nothing of the mod loads); PLAY starts the copy with the same settings;
 //  - "Uninstall" deletes those copies again.
 // Settings are kept in vicesouls.ini beside this exe (GojoLauncher.ini, the old name, is read once). Nothing is
 // downloaded, nothing is sent anywhere, no game file and no save is touched.
@@ -58,6 +62,21 @@ static class Program
             var test = args.Length > 2 ? args.Skip(2).ToList() : null;
             var found = Detect.Run(Files.PackageBuild(), test != null ? new Settings() : Settings.Load(), null, test);
             File.WriteAllText(args[1], found.Describe(), new UTF8Encoding(false));
+            return 0;
+        }
+        // --install <file>: INSTALL's copy only (no search, no NVIDIA setting), from the saved settings; the result into
+        // <file>. For checking the launcher's copies without its window.
+        if (args.Length == 2 && args[0] == "--install")
+        {
+            var s = Settings.Load();
+            string error = Launch.Install(s);
+            File.WriteAllText(args[1], error == null ? "OK " + Files.PlayedExe(s) + (Launch.Installed(s) ? " installed" : " NOT installed") : "ERROR: " + error, new UTF8Encoding(false));
+            return error == null ? 0 : 1;
+        }
+        // --remove <file>: Uninstall's deletion, from the saved settings.
+        if (args.Length == 2 && args[0] == "--remove")
+        {
+            File.WriteAllText(args[1], Launch.Remove(Settings.Load()), new UTF8Encoding(false));
             return 0;
         }
         Application.EnableVisualStyles();
@@ -113,6 +132,8 @@ class Settings
     public int Installed;
     public bool SkipIntro = true;
     public bool CloseAfterStart = true;
+    /// Universal mode chosen in the options when the package carries both ways (alone it is used anyway).
+    public bool Universal;
 
     public static string Here { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } }
     static string File_ { get { return Path.Combine(Here, "vicesouls.ini"); } }
@@ -142,6 +163,7 @@ class Settings
                 case "installed": int.TryParse(v, out s.Installed); break;
                 case "skip_intro": s.SkipIntro = v != "0"; break;
                 case "close_after_start": s.CloseAfterStart = v != "0"; break;
+                case "universal": s.Universal = v == "1"; break;
             }
         }
         return s;
@@ -162,6 +184,7 @@ class Settings
             "installed=" + Installed,
             "skip_intro=" + (SkipIntro ? "1" : "0"),
             "close_after_start=" + (CloseAfterStart ? "1" : "0"),
+            "universal=" + (Universal ? "1" : "0"),
         };
         try { File.WriteAllLines(File_, lines, new UTF8Encoding(false)); } catch { }
     }
@@ -176,11 +199,67 @@ static class Files
     /// Files every character uses (data: the game's weapon list).
     public static string DataDir { get { return Path.Combine(Settings.Here, "data"); } }
 
-    /// The build this package carries (Vodka when both or none).
+    /// The build this package carries (Vodka when both or none; the universal plugin counts as Vodka).
     public static Build PackageBuild()
     {
-        return !File.Exists(Source(Build.Vodka)) && File.Exists(Source(Build.Darner)) ? Build.Darner : Build.Vodka;
+        return !HasBuild(Build.Vodka) && File.Exists(Source(Build.Darner)) ? Build.Darner : Build.Vodka;
     }
+
+    /// Whether the package can install for `b`: its build, or for Vodka the universal plugin.
+    public static bool HasBuild(Build b)
+    {
+        return File.Exists(Source(b)) || (b == Build.Vodka && HasUniversal());
+    }
+
+    /// builds\universal: VISE (xinput1_4.dll, vise_core.dll, vise.ini, profiles\) and plugins\vicesouls.asi.
+    public static string UniversalSource { get { return Path.Combine(Settings.Here, "builds", "universal"); } }
+
+    public static bool HasUniversal()
+    {
+        string d = UniversalSource;
+        return File.Exists(Path.Combine(d, "xinput1_4.dll")) && File.Exists(Path.Combine(d, "vise_core.dll"))
+            && File.Exists(Path.Combine(d, "plugins", "vicesouls.asi"));
+    }
+
+    /// Whether `s` plays the universal way: Vodka (or larp), the plugin in the package, chosen or the only way.
+    public static bool UseUniversal(Settings s)
+    {
+        return s.Build == Build.Vodka && HasUniversal() && (s.Universal || !File.Exists(Source(Build.Vodka)));
+    }
+
+    /// The universal mode's folder beside the emulator's exe.
+    public static string UniversalDir(string emulatorDir) { return Path.Combine(emulatorDir ?? "", "vicesouls-universal"); }
+
+    /// The file that marks that folder as ours (Uninstall deletes the folder only with it).
+    public const string UniversalMark = "vicesouls-universal.txt";
+
+    /// The exe PLAY starts: the copy of the player's emulator in the universal folder, or the vicesouls build.
+    public static string PlayedExe(Settings s)
+    {
+        if (UseUniversal(s))
+        {
+            string own = EmulatorExe(s.Build, s.EmulatorDir);
+            return Path.Combine(UniversalDir(s.EmulatorDir), own != null ? Path.GetFileName(own) : "vodka.exe");
+        }
+        return Path.Combine(s.EmulatorDir ?? "", OurExeName(s.Build));
+    }
+
+    /// Whether the file holds this ASCII text (the patched builds name their LARP_MOD_ variables, released ones don't).
+    public static bool Carries(string path, string text)
+    {
+        byte[] want = Encoding.ASCII.GetBytes(text), all = File.ReadAllBytes(path);
+        for (int i = 0; i + want.Length <= all.Length; i++)
+        {
+            if (all[i] != want[0]) continue;
+            int k = 1;
+            while (k < want.Length && all[i + k] == want[k]) k++;
+            if (k == want.Length) return true;
+        }
+        return false;
+    }
+
+    /// The name shown for what is installed.
+    public static string ShownName(Settings s) { return UseUniversal(s) ? "vicesouls-universal\\" : OurExeName(s.Build); }
 
     /// builds\vodka\shader-replace beside this launcher, when the package has it.
     public static string OwnShaderReplace()
@@ -384,8 +463,10 @@ static class Launch
             error = "The game (game_scarlett_master.exe) was not found.";
             return null;
         }
-        plan.Exe = Path.Combine(dir, Files.OurExeName(s.Build));
-        plan.Dir = dir;
+        bool universal = Files.UseUniversal(s);
+        plan.Exe = Files.PlayedExe(s);
+        plan.Dir = universal ? Files.UniversalDir(dir) : dir;
+        if (universal) plan.Notes.Add("Universal mode: your own " + Path.GetFileName(Files.EmulatorExe(s.Build, dir)) + " with the vicesouls plugin (VISE), from " + plan.Dir);
         if (s.Build == Build.Darner)
         {
             // `darner play` keeps only the DARNER_ variables it knows; the mod's go through --set, which it keeps.
@@ -489,6 +570,7 @@ static class Launch
     /// under its old name). Returns an error or null.
     public static string Install(Settings s)
     {
+        if (Files.UseUniversal(s)) return InstallUniversal(s);
         string src = Files.Source(s.Build);
         if (!File.Exists(src)) return "The vicesouls build is missing from this package: " + src;
         string dst = Path.Combine(s.EmulatorDir, Files.OurExeName(s.Build));
@@ -502,6 +584,46 @@ static class Launch
         catch (Exception e)
         {
             return "Could not copy " + Files.OurExeName(s.Build) + " into " + s.EmulatorDir + ": " + e.Message;
+        }
+    }
+
+    /// Copies `from` into `to` when missing or different. Returns whether it copied.
+    static bool CopyIfDifferent(string from, string to)
+    {
+        if (File.Exists(to) && new FileInfo(to).Length == new FileInfo(from).Length && Files.Sha256(to) == Files.Sha256(from)) return false;
+        Directory.CreateDirectory(Path.GetDirectoryName(to));
+        File.Copy(from, to, true);
+        return true;
+    }
+
+    /// Universal mode: vicesouls-universal\ beside the emulator, with a copy of its exe and its D3D12 runtime (the exe
+    /// finds it beside itself), and the package's VISE and plugin. The emulator's own folder is not changed otherwise.
+    static string InstallUniversal(Settings s)
+    {
+        string own = Files.EmulatorExe(s.Build, s.EmulatorDir);
+        if (own == null) return "No vodka.exe (or larp.exe) in the emulator folder.";
+        // A patched build (ours) already carries the mod: with the plugin it would run twice.
+        if (Files.Carries(own, "LARP_MOD_MENU"))
+            return Path.GetFileName(own) + " in " + s.EmulatorDir + " is a patched build that already carries the mod: universal mode needs the emulator as released.";
+        string dir = Files.UniversalDir(s.EmulatorDir);
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, Files.UniversalMark),
+                "Made by the vicesouls launcher (universal mode): a copy of " + Path.GetFileName(own) + " with VISE and the vicesouls plugin.\r\n" +
+                "Your emulator beside this folder is unchanged. The launcher's Uninstall deletes this folder.\r\n", new UTF8Encoding(false));
+            CopyIfDifferent(own, Path.Combine(dir, Path.GetFileName(own)));
+            string d3d = Path.Combine(s.EmulatorDir, "D3D12");
+            if (Directory.Exists(d3d))
+                foreach (var f in Directory.GetFiles(d3d)) CopyIfDifferent(f, Path.Combine(dir, "D3D12", Path.GetFileName(f)));
+            string src = Files.UniversalSource;
+            foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+                CopyIfDifferent(f, Path.Combine(dir, f.Substring(src.Length + 1)));
+            return null;
+        }
+        catch (Exception e)
+        {
+            return "Could not make " + dir + ": " + e.Message;
         }
     }
 
@@ -551,6 +673,15 @@ static class Launch
     {
         try
         {
+            if (Files.UseUniversal(s))
+            {
+                string own = Files.EmulatorExe(s.Build, s.EmulatorDir), dir = Files.UniversalDir(s.EmulatorDir);
+                string asi = Path.Combine(dir, "plugins", "vicesouls.asi"), srcAsi = Path.Combine(Files.UniversalSource, "plugins", "vicesouls.asi");
+                string copy = own != null ? Path.Combine(dir, Path.GetFileName(own)) : null;
+                return s.Installed == 2 && own != null && File.Exists(s.GameExe) && File.Exists(copy) && File.Exists(asi)
+                    && File.Exists(Path.Combine(dir, "xinput1_4.dll")) && Files.Sha256(asi) == Files.Sha256(srcAsi)
+                    && new FileInfo(copy).Length == new FileInfo(own).Length && Files.Sha256(copy) == Files.Sha256(own);
+            }
             string dst = Path.Combine(s.EmulatorDir ?? "", Files.OurExeName(s.Build)), src = Files.Source(s.Build);
             return s.Installed == 2 && File.Exists(dst) && File.Exists(src) && File.Exists(s.GameExe) && new FileInfo(dst).Length == new FileInfo(src).Length
                 && Files.Sha256(dst) == Files.Sha256(src);
@@ -571,6 +702,12 @@ static class Launch
                 try { File.Delete(f); removed.Add(name); }
                 catch (Exception e) { return "Could not delete " + f + ": " + e.Message; }
             }
+        }
+        string u = Files.UniversalDir(s.EmulatorDir);
+        if (File.Exists(Path.Combine(u, Files.UniversalMark)))
+        {
+            try { Directory.Delete(u, true); removed.Add("vicesouls-universal\\"); }
+            catch (Exception e) { return "Could not delete " + u + ": " + e.Message; }
         }
         return removed.Count == 0 ? "Nothing to remove: no vicesouls copy in " + s.EmulatorDir + "." : "Removed " + string.Join(", ", removed) + ". The emulator is as it was.";
     }
@@ -982,7 +1119,7 @@ class MainWindow : Form
         uninstall.Click += delegate
         {
             if (string.IsNullOrEmpty(s.EmulatorDir)) { MessageBox.Show(this, "Nothing is installed.", Text); return; }
-            if (MessageBox.Show(this, "Remove " + Files.OurExeName(build) + " from " + s.EmulatorDir + "?\r\nYour emulator, game and saves are not touched.",
+            if (MessageBox.Show(this, "Remove " + Files.ShownName(s) + " from " + s.EmulatorDir + "?\r\nYour emulator, game and saves are not touched.",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             MessageBox.Show(this, Launch.Remove(s), Text);
             Refresh_();
@@ -1021,8 +1158,8 @@ class MainWindow : Form
         big.Text = installed ? "PLAY" : "INSTALL";
         if (!busy)
         {
-            if (!File.Exists(Files.Source(build))) { step.Text = "This package has no vicesouls build (" + Files.OurExeName(build) + "): extract the whole zip."; step.ForeColor = Red; }
-            else if (installed) { step.Text = "Ready.  " + (build == Build.Darner ? "Darner" : "Vodka") + ": " + s.EmulatorDir; step.ForeColor = Good; }
+            if (!Files.HasBuild(build)) { step.Text = "This package has no vicesouls build (" + Files.OurExeName(build) + "): extract the whole zip."; step.ForeColor = Red; }
+            else if (installed) { step.Text = "Ready.  " + (build == Build.Darner ? "Darner" : "Vodka") + (Files.UseUniversal(s) ? " (universal, your own)" : "") + ": " + s.EmulatorDir; step.ForeColor = Good; }
             else { step.Text = "INSTALL finds " + (build == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and your shaders by itself."; step.ForeColor = Dim; }
         }
         uninstall.Visible = installed;
@@ -1045,7 +1182,7 @@ class MainWindow : Form
 
     void Install()
     {
-        if (!File.Exists(Files.Source(build))) { Refresh_(); return; }
+        if (!Files.HasBuild(build)) { Refresh_(); return; }
         Busy(true);
         var worker = new System.ComponentModel.BackgroundWorker { WorkerReportsProgress = true };
         worker.DoWork += (o, e) => e.Result = Detect.Run(build, s, (p, t) => worker.ReportProgress(p, t));
@@ -1092,7 +1229,7 @@ class MainWindow : Form
         var missing = new List<string>();
         if (!File.Exists(Path.Combine(s.EmulatorDir, "D3D12", "D3D12Core.dll"))) missing.Add("the D3D12 runtime (D3D12\\D3D12Core.dll): install it from your emulator's launcher");
         if (build == Build.Vodka && Files.OwnShaderReplace() == null && !Directory.Exists(Path.Combine(s.EmulatorDir, "shader-replace"))) missing.Add("the shader-replace folder: extract the whole vodka-win64.zip");
-        Say(98, "Copying the vicesouls build beside " + emuName + "...");
+        Say(98, (Files.UseUniversal(s) ? "Making vicesouls-universal (VISE and the plugin) beside " : "Copying the vicesouls build beside ") + emuName + "...");
         Application.DoEvents();
         string error = Launch.Install(s);
         if (error != null) { Stop(error); return; }
@@ -1120,10 +1257,10 @@ class MainWindow : Form
 
     void NvProfile()
     {
-        string exe = Path.Combine(s.EmulatorDir, Files.OurExeName(build));
+        string exe = Files.PlayedExe(s);
         if (Launch.NvProfile(exe, false) != 2) return;
         var answer = MessageBox.Show(this, "Vodka sets NVIDIA's shader heap setting for each program name, once, which needs administrator rights " +
-            "(Windows will ask). Without it the game may crash on NVIDIA cards.\r\n\r\nSet it now for " + Files.OurExeName(build) + "?",
+            "(Windows will ask). Without it the game may crash on NVIDIA cards.\r\n\r\nSet it now for " + Path.GetFileName(exe) + "?",
             Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (answer == DialogResult.Yes) Launch.NvProfile(exe, true);
     }
@@ -1145,7 +1282,7 @@ class OptionsDialog : Form
 {
     readonly Settings s;
     readonly ComboBox look = new ComboBox(), console = new ComboBox(), resolution = new ComboBox();
-    readonly CheckBox skip = new CheckBox(), close = new CheckBox();
+    readonly CheckBox skip = new CheckBox(), close = new CheckBox(), universal = new CheckBox();
     readonly TextBox emu = new TextBox(), game = new TextBox(), data = new TextBox(), cache = new TextBox();
 
     public OptionsDialog(Settings settings)
@@ -1195,6 +1332,15 @@ class OptionsDialog : Form
         close.Checked = s.CloseAfterStart;
         close.SetBounds(16, y, 360, 24);
         Controls.Add(close);
+        y += 28;
+        // Both ways in the package: the universal one (VISE plugin, the player's own Vodka) can be chosen.
+        if (vodka && Files.HasUniversal() && File.Exists(Files.Source(Build.Vodka)))
+        {
+            universal.Text = "Universal mode: your own Vodka with the vicesouls plugin (VISE)";
+            universal.Checked = s.Universal;
+            universal.SetBounds(16, y, 560, 24);
+            Controls.Add(universal);
+        }
         var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = MainWindow.Accent, ForeColor = MainWindow.Bg };
         ok.SetBounds(420, 458, 96, 32);
         ok.Click += delegate { Save_(); };
@@ -1252,5 +1398,6 @@ class OptionsDialog : Form
         s.EmulatorDir = emu.Text.Trim().Trim('"');
         s.GameExe = game.Text.Trim().Trim('"');
         s.CloseAfterStart = close.Checked;
+        if (universal.Parent != null) s.Universal = universal.Checked;
     }
 }
