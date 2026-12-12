@@ -1102,6 +1102,88 @@ static class Detect
     }
 }
 
+/// What is asked of the player, always in Windows' own file explorer (FolderBrowserDialog is the old tree to scroll through).
+static class Picker
+{
+    /// The emulator's folder, by its exe; null when the player gives up.
+    public static string Emulator(IWin32Window owner, Build b, string at)
+    {
+        string exes = b == Build.Darner ? "darner.exe" : "vodka.exe;larp.exe", said = exes.Replace(";", " or ");
+        using (var d = new OpenFileDialog { Filter = "The emulator (" + said + ")|" + exes, Title = "Find " + said })
+        {
+            if (!string.IsNullOrEmpty(at) && Directory.Exists(at)) d.InitialDirectory = at;
+            while (d.ShowDialog(owner) == DialogResult.OK)
+            {
+                string dir = Path.GetDirectoryName(d.FileName);
+                if (Files.EmulatorExe(b, dir) != null) return dir;
+                MessageBox.Show(owner, "That is not " + said + ".", "vicesouls");
+            }
+        }
+        return null;
+    }
+
+    /// Any folder: the same explorer, asked for folders. Null when the player gives up.
+    public static string Folder(IWin32Window owner, string title, string at)
+    {
+        var d = (IFileOpenDialog)new FileOpenDialogClass();
+        try
+        {
+            uint o;
+            d.GetOptions(out o);
+            d.SetOptions(o | 0x20 | 0x40 | 0x800); // FOS_PICKFOLDERS, FOS_FORCEFILESYSTEM, FOS_PATHMUSTEXIST
+            d.SetTitle(title);
+            IShellItem item;
+            var kind = typeof(IShellItem).GUID;
+            if (!string.IsNullOrEmpty(at) && Directory.Exists(at) && SHCreateItemFromParsingName(at, IntPtr.Zero, ref kind, out item) == 0) d.SetFolder(item);
+            if (d.Show(owner.Handle) != 0) return null;
+            d.GetResult(out item);
+            string path;
+            item.GetDisplayName(0x80058000, out path); // SIGDN_FILESYSPATH
+            return path;
+        }
+        finally { System.Runtime.InteropServices.Marshal.ReleaseComObject(d); }
+    }
+
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern int SHCreateItemFromParsingName(string path, IntPtr context, ref Guid kind, out IShellItem item);
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
+    class FileOpenDialogClass { }
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"),
+     System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileOpenDialog
+    {
+        [System.Runtime.InteropServices.PreserveSig] int Show(IntPtr owner);
+        void SetFileTypes(uint n, IntPtr types);
+        void SetFileTypeIndex(uint i);
+        void GetFileTypeIndex(out uint i);
+        void Advise(IntPtr events, out uint cookie);
+        void Unadvise(uint cookie);
+        void SetOptions(uint o);
+        void GetOptions(out uint o);
+        void SetDefaultFolder(IShellItem i);
+        void SetFolder(IShellItem i);
+        void GetFolder(out IShellItem i);
+        void GetCurrentSelection(out IShellItem i);
+        void SetFileName([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string n);
+        void GetFileName([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] out string n);
+        void SetTitle([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string t);
+        void SetOkButtonLabel([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string t);
+        void SetFileNameLabel([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string t);
+        void GetResult(out IShellItem i);
+    }
+
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"),
+     System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem
+    {
+        void BindToHandler(IntPtr context, ref Guid handler, ref Guid kind, out IntPtr o);
+        void GetParent(out IShellItem i);
+        void GetDisplayName(uint kind, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] out string name);
+    }
+}
+
 /// The window: the characters on the left (GOJO SATORU; more later), INSTALL or PLAY on the right.
 /// The releases of bilelky/vicesouls on GitHub: the latest one read, and installed over this folder on request.
 static class Updater
@@ -1611,13 +1693,8 @@ class MainWindow : Form
         // Only what was not found is asked.
         if (f.EmulatorDir == null)
         {
-            Say(96, "Could not find " + emuName + " by myself: please show me its folder.", Red);
-            using (var d = new FolderBrowserDialog { Description = "The folder of " + emuName + ". Install the emulator first if you don't have it." })
-                while (d.ShowDialog(this) == DialogResult.OK)
-                {
-                    if (Files.EmulatorExe(build, d.SelectedPath) != null) { f.EmulatorDir = d.SelectedPath; break; }
-                    MessageBox.Show(this, "No " + (build == Build.Darner ? "darner.exe" : "vodka.exe or larp.exe") + " in that folder.", Text);
-                }
+            Say(96, "Could not find " + emuName + " by myself: please show me its exe.", Red);
+            f.EmulatorDir = Picker.Emulator(this, build, null);
             if (f.EmulatorDir == null) { Stop("Install stopped: " + emuName + " was not found."); return; }
         }
         if (f.GameExe == null)
@@ -1786,7 +1863,11 @@ class OptionsDialog : Form
         b.Click += delegate
         {
             if (folder)
-                using (var d = new FolderBrowserDialog { SelectedPath = box.Text }) { if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.SelectedPath; }
+            {
+                string at = box.Text.Trim().Trim('"');
+                string to = box == emu ? Picker.Emulator(this, s.Build, at) : Picker.Folder(this, label, at);
+                if (to != null) box.Text = to;
+            }
             else
                 using (var d = new OpenFileDialog { Filter = "The game|game_scarlett_master.exe" }) { if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.FileName; }
         };
