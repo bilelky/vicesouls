@@ -45,10 +45,19 @@ using System.Windows.Forms;
 
 static class Program
 {
-    [STAThread]
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
 
+    /// What went wrong, beside the launcher (vicesouls-error.txt), for whoever reports it. Returns the file, null if not written.
+    public static string Note(string during, Exception e)
+    {
+        string f = Path.Combine(Settings.Here, "vicesouls-error.txt");
+        try { File.AppendAllText(f, DateTime.Now.ToString("s") + "  v" + Updater.Version + "  " + during + "\r\n" + e + "\r\n\r\n", new UTF8Encoding(false)); return f; }
+        catch { return null; }
+    }
+
+    // STAThread belongs to Main: without it Windows' folder and file choosers never show and the window freezes (up to v1.6.1).
+    [STAThread]
     static int Main(string[] args)
     {
         // The screen's real size (Launch.ScreenSize), and sharp text on scaled screens.
@@ -152,6 +161,11 @@ static class Program
             }
             return 0;
         }
+        Application.ThreadException += (o, e) =>
+        {
+            string f = Note("in the window", e.Exception);
+            MessageBox.Show("Something went wrong: " + e.Exception.Message + (f != null ? "\r\n\r\nThe details are in " + f : ""), "vicesouls", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        };
         Application.Run(new MainWindow());
         return 0;
     }
@@ -1093,7 +1107,7 @@ static class Detect
 static class Updater
 {
     /// This launcher's version: the tag of the release it is part of (to be raised with every release).
-    public const string Version = "1.6.1";
+    public const string Version = "1.6.2";
     const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
 
     public class Release
@@ -1579,8 +1593,14 @@ class MainWindow : Form
         worker.ProgressChanged += (o, e) => Say(e.ProgressPercentage, (string)e.UserState);
         worker.RunWorkerCompleted += (o, e) =>
         {
+            if (e.Error != null) Program.Note("searching", e.Error);
             var f = e.Error == null ? (Found)e.Result : new Found();
-            Finish(f);
+            try { Finish(f); }
+            catch (Exception x)
+            {
+                string note = Program.Note("installing", x);
+                Stop("Install stopped: " + x.Message + (note != null ? "  (details: vicesouls-error.txt)" : ""));
+            }
         };
         worker.RunWorkerAsync();
     }
