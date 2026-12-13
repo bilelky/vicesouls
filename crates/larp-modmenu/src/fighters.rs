@@ -82,11 +82,11 @@ pub const FORMS: [Form; 32] = [
     Form { key: "dio", name: "SLEEVELESS", file: "dio-2.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
     Form { key: "dio", name: "PURPLE, WITH FEATHERS", file: "dio-3.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
     Form { key: "dio", name: "WITH A RED CAPE", file: "dio-4.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
-    Form { key: "dio", name: "BARE CHEST", file: "dio-5.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
-    Form { key: "dio", name: "PINK TUNIC", file: "dio-6.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
+    Form { key: "dio", name: "BARE CHEST, IN SHADOW", file: "dio-5.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
+    Form { key: "dio", name: "PINK TUNIC, IN SHADOW", file: "dio-6.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
     Form { key: "dio", name: "DARK BLUE STRAPS", file: "dio-7.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
-    Form { key: "dio", name: "ORANGE CLOTH", file: "dio-8.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
-    Form { key: "dio", name: "SLEEVELESS, WHITE HAIR", file: "dio-9.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
+    Form { key: "dio", name: "ORANGE CLOTH, IN SHADOW", file: "dio-8.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
+    Form { key: "dio", name: "SLEEVELESS, HAIR DOWN", file: "dio-9.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
