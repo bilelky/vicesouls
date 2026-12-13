@@ -1,0 +1,17 @@
+[package]
+name = "vicesouls-runtime"
+description = "ViceSoulsRuntime.dll: the combat simulation of vicesouls, apart from the game, the emulator and the plugin (C ABI)"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+# It knows neither the emulator, nor the plugin, nor the game; `toml` only to read the movesets given to it.
+[lib]
+name = "ViceSoulsRuntime"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+toml = "1.2.2"
+
+[features]
+faults = []

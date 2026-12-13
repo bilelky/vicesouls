@@ -144,13 +144,14 @@ static class Program
                     Application.DoEvents();
                 }
                 Shot(w, Path.Combine(args[1], "main.png"));
-                // SUKUNA's side, when the package has him.
-                var other = w.Controls.Find("sukuna", true).OfType<Button>().FirstOrDefault(b => b.Visible);
-                if (other != null)
+                // Each character's side, when the package has him.
+                foreach (var c in Characters.All())
                 {
-                    other.PerformClick();
+                    var his = w.Controls.Find(c.Folder, true).OfType<Button>().FirstOrDefault(b => b.Visible);
+                    if (his == null) continue;
+                    his.PerformClick();
                     Application.DoEvents();
-                    Shot(w, Path.Combine(args[1], "sukuna.png"));
+                    Shot(w, Path.Combine(args[1], c.Folder + ".png"));
                 }
                 using (var o = new OptionsDialog(w.Current))
                 {
@@ -400,6 +401,59 @@ static class Files
     };
 }
 
+/// A character the window shows when his files are there.
+class Character
+{
+    public string Folder, Name, Pick, Info;
+    /// His models' names and what to write under their previews.
+    public string[][] Shots;
+
+    public string Dir { get { return Path.Combine(Settings.Here, "characters", Folder); } }
+    public bool There { get { return Directory.Exists(Path.Combine(Dir, "models")); } }
+}
+
+static class Characters
+{
+    public static string Root { get { return Path.Combine(Settings.Here, "characters"); } }
+
+    public static List<Character> All()
+    {
+        const string keys = "   (change the keys: F4, SETTINGS)";
+        return new List<Character>
+        {
+            new Character { Folder = "gojo", Name = "GOJO SATORU", Shots = new string[0][],
+                Pick = "Click a look to start with it (GOJO LOOK in the menu switches in game)",
+                Info = "In game: F4, then CHARACTERS > GOJO SATORU.    {LEFT} Blue   X Red   C Hollow Purple\r\n" +
+                    "V Teleport   F2 Infinity   (+ Shift and Ctrl for the stronger ones)" + keys },
+            new Character { Folder = "sukuna", Name = "RYOMEN SUKUNA",
+                Shots = new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-megumi-white", "Megumi" }, new[] { "sukuna-kimono", "Kimono" } },
+                Pick = "His looks: SUKUNA LOOK in the menu picks one in game",
+                Info = "In game: F4, then CHARACTERS > SUKUNA.   {LEFT} Dismantle   X Cleave   C Flame Arrow\r\n" +
+                    "Shift+C Malevolent Shrine   V Teleport" + keys },
+            new Character { Folder = "goku", Name = "SON GOKU",
+                Shots = new[] { new[] { "goku", "Base" }, new[] { "goku-ssj", "Super Saiyan" }, new[] { "goku-blue", "Blue" }, new[] { "goku-mui", "Ultra Instinct" } },
+                Pick = "His forms: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
+                Info = "In game: F4, then CHARACTERS > GOKU.   V Combo   {LEFT} Ki Blast   1 to 5 Techniques\r\n" +
+                    "Shift+C Transform   Shift+V Flight   B Recharge" + keys },
+            new Character { Folder = "vegeta", Name = "VEGETA",
+                Shots = new[] { new[] { "vegeta", "Base" }, new[] { "vegeta-ssj", "Super Saiyan" }, new[] { "vegeta-evo", "Blue Evolution" }, new[] { "vegeta-ego", "Ultra Ego" } },
+                Pick = "His forms: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
+                Info = "In game: F4, then CHARACTERS > VEGETA.   V Combo   {LEFT} Ki Blast   1 to 5 Techniques\r\n" +
+                    "Shift+C Transform   Shift+V Flight   B Recharge" + keys },
+            new Character { Folder = "jotaro", Name = "JOTARO KUJO",
+                Shots = new[] { new[] { "jotaro", "Stardust Crusaders" }, new[] { "jotaro-2", "Sand, with a scarf" }, new[] { "jotaro-3", "Violet" }, new[] { "jotaro-6", "Without his coat" } },
+                Pick = "His looks: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
+                Info = "In game: F4, then CHARACTERS > JOTARO.   V Combo   1 to 4 Techniques   5 Star Platinum\r\n" +
+                    "Shift+C Look   Shift+V Flight   B Recharge" + keys },
+            new Character { Folder = "dio", Name = "DIO",
+                Shots = new[] { new[] { "dio", "Stardust Crusaders" }, new[] { "dio-4", "With a red cape" }, new[] { "dio-3", "Purple feathers" }, new[] { "dio-7", "Dark blue straps" } },
+                Pick = "His looks: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
+                Info = "In game: F4, then CHARACTERS > DIO.   V Combo   1 to 4 Techniques   5 The World\r\n" +
+                    "Shift+C Look   Shift+V Flight   B Recharge" + keys },
+        };
+    }
+}
+
 /// What Play starts: the program, its folder, its arguments and the variables it gets.
 class Plan
 {
@@ -448,6 +502,10 @@ static class Launch
     {
         var v = new Dictionary<string, string>();
         v[prefix + "MOD_MENU"] = "1";
+        // Each character is installed apart: any of them draws, GOJO's files there or not.
+        v[prefix + "MOD_CHARACTERS"] = Characters.Root;
+        if (Characters.All().Any(c => c.There)) v[prefix + "MOD_MODELS"] = "1";
+        else notes.Add("characters\\: no character installed, the menu opens, with nobody to play.");
         // The characters' keys, chosen in the menu in game (GOJO SATORU > KEYS): kept here, beside vicesouls.ini.
         if (prefix == "LARP_") v[prefix + "MOD_KEYS"] = Path.Combine(Settings.Here, "vicesouls-keys.toml");
         string models = Path.Combine(Files.ModDir, "models");
@@ -459,17 +517,15 @@ static class Launch
         }
         if (v.ContainsKey(prefix + "MOD_MODEL"))
         {
-            v[prefix + "MOD_MODELS"] = "1";
-            v[prefix + "MOD_MODEL_LOOK"] = s.Look;
+                v[prefix + "MOD_MODEL_LOOK"] = s.Look;
         }
-        else notes.Add("characters\\gojo\\models\\gojo.vmdl is missing: the powers work, without GOJO's model.");
         // The weapon list: GOJO's Domain ends on a shotgun head burst, its shotgun taken from there (without it, no burst).
         string weapons = Path.Combine(Files.DataDir, "weapons.tsv");
         if (File.Exists(weapons)) v[prefix + "MOD_MENU_WEAPONS"] = weapons;
         else notes.Add("data\\weapons.tsv is missing: the Domain (Shift+C) ends without its head burst.");
         string sounds = Path.Combine(Files.ModDir, "sounds");
         if (Directory.Exists(sounds)) v[prefix + "GOJO_SOUNDS"] = sounds;
-        else notes.Add("characters\\gojo\\sounds is missing: the techniques are silent.");
+
         return v;
     }
 
@@ -1191,7 +1247,7 @@ static class Picker
 static class Updater
 {
     /// This launcher's version: the tag of the release it is part of (to be raised with every release).
-    public const string Version = "1.6.3";
+    public const string Version = "1.7.0";
     const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
 
     public class Release
@@ -1429,34 +1485,34 @@ class MainWindow : Form
         var head = new Label { Text = "CHARACTERS", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
         head.SetBounds(14, 10, 200, 20);
         list.Controls.Add(head);
-        var gojo = new Button { Text = "GOJO SATORU", FlatStyle = FlatStyle.Flat, BackColor = Accent, ForeColor = Bg,
-            Font = new Font("Segoe UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
-        gojo.FlatAppearance.BorderSize = 0;
-        gojo.SetBounds(10, 36, 210, 48);
-        gojo.Padding = new Padding(10, 0, 0, 0);
-        list.Controls.Add(gojo);
-        // RYOMEN SUKUNA (v1.6.0): his files beside GOJO's (characters\sukuna), found by the plugin from GOJO's paths.
-        string sukunaDir = Path.Combine(Settings.Here, "characters", "sukuna");
-        bool hasSukuna = Directory.Exists(Path.Combine(sukunaDir, "models"));
-        var sukuna = new Button { Text = "RYOMEN SUKUNA", FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Dim,
-            Font = new Font("Segoe UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand, Visible = hasSukuna };
-        sukuna.Name = "sukuna";
-        sukuna.FlatAppearance.BorderSize = 0;
-        sukuna.SetBounds(10, 90, 210, 48);
-        sukuna.Padding = new Padding(10, 0, 0, 0);
-        list.Controls.Add(sukuna);
-        var soon = new Label { Text = "More characters coming soon", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Italic) };
-        soon.SetBounds(14, hasSukuna ? 148 : 94, 200, 20);
+        // Every character installed (`characters\\<name>\\models`), each apart from the others.
+        var shown = Characters.All().Where(c => c.There).ToList();
+        var buttons = new List<Button>();
+        int y = 36;
+        foreach (var c in shown)
+        {
+            var button = new Button { Name = c.Folder, Text = c.Name, FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Dim,
+                Font = new Font("Segoe UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
+            button.FlatAppearance.BorderSize = 0;
+            button.SetBounds(10, y, 210, 48);
+            button.Padding = new Padding(10, 0, 0, 0);
+            list.Controls.Add(button);
+            buttons.Add(button);
+            y += 54;
+        }
+        var soon = new Label { Text = shown.Count == 0 ? "None installed" : "More characters coming soon", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Italic) };
+        soon.SetBounds(14, y + 4, 200, 20);
         list.Controls.Add(soon);
+        list.AutoScroll = true;
 
         // GOJO: his looks side by side, from the front; a click picks the one he starts with.
         var right = new Panel { BackColor = Card };
         right.SetBounds(270, 88, 526, 508);
         Controls.Add(right);
-        var name = new Label { Text = "GOJO SATORU", Font = new Font("Segoe UI", 18f, FontStyle.Bold), ForeColor = Fg };
+        var name = new Label { Font = new Font("Segoe UI", 18f, FontStyle.Bold), ForeColor = Fg };
         name.SetBounds(14, 10, 300, 36);
         right.Controls.Add(name);
-        var pick = new Label { Text = "Click a look to start with it (GOJO LOOK in the menu switches in game)", ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) };
+        var pick = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) };
         pick.SetBounds(16, 46, 494, 18);
         right.Controls.Add(pick);
         int x = 16;
@@ -1483,46 +1539,52 @@ class MainWindow : Form
             x += 124;
         }
         ShowLook();
-        // SUKUNA's looks, shown only (SUKUNA LOOK in the menu picks one in game).
-        var sukunaFrames = new List<Control>();
-        int sx = 16;
-        foreach (var look in new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-megumi-white", "Megumi" }, new[] { "sukuna-kimono", "Kimono" } })
+        // The others' looks, shown only: the menu, or a key in game, picks one.
+        var frames = new Dictionary<string, List<Control>> { { "gojo", lookFrames.Cast<Control>().ToList() } };
+        foreach (var c in shown.Where(c => c.Folder != "gojo"))
         {
-            var image = Files.Preview(sukunaDir, look[0] + ".vmdl");
-            if (image == null) continue;
-            var frame = new Panel { BackColor = Card, Visible = false };
-            frame.SetBounds(sx, 68, 118, 226);
-            var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg };
-            pic.SetBounds(3, 3, 112, 196);
-            pic.Image = image;
-            var text = new Label { Text = look[1], TextAlign = ContentAlignment.MiddleCenter, ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-            text.SetBounds(3, 201, 112, 22);
-            frame.Controls.Add(pic);
-            frame.Controls.Add(text);
-            right.Controls.Add(frame);
-            sukunaFrames.Add(frame);
-            sx += 124;
+            var his = frames[c.Folder] = new List<Control>();
+            foreach (var look in c.Shots)
+            {
+                var image = his.Count == 4 ? null : Files.Preview(c.Dir, look[0] + ".vmdl");
+                if (image == null) continue;
+                var frame = new Panel { BackColor = Card, Visible = false };
+                frame.SetBounds(16 + 124 * his.Count, 68, 118, 226);
+                var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Image = image };
+                pic.SetBounds(3, 3, 112, 196);
+                var text = new Label { Text = look[1], TextAlign = ContentAlignment.MiddleCenter, ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+                text.SetBounds(3, 201, 112, 22);
+                frame.Controls.Add(pic);
+                frame.Controls.Add(text);
+                right.Controls.Add(frame);
+                his.Add(frame);
+            }
         }
-        // The key left of X, by its letter on this keyboard (the plugin's first key of BLUE and DISMANTLE).
-        string left = LeftOfX();
-        string gojoInfo = "In game: F4, then GOJO SATORU > SKIN GOJO.    " + left + " Blue   X Red   C Hollow Purple\r\n" +
-            "V Teleport   F2 Infinity   (+ Shift and Ctrl for the stronger ones)   Change them: KEYS.";
-        string sukunaInfo = "In game: F4, then SUKUNA > SKIN SUKUNA.   " + left + " Dismantle   X Cleave   C Flame Arrow\r\n" +
-            "Shift+C Malevolent Shrine   V Teleport   (all on the SUKUNA page; change them: KEYS)";
-        // One character shown at a time (both are in the game: the menu turns each on).
-        Action<bool> showSukuna = on =>
+        // One character shown at a time (all are in the game: the menu turns each on).
+        Action<int> showCharacter = who =>
         {
-            gojo.BackColor = on ? Card : Accent; gojo.ForeColor = on ? Dim : Bg;
-            sukuna.BackColor = on ? Accent : Card; sukuna.ForeColor = on ? Bg : Dim;
-            name.Text = on ? "RYOMEN SUKUNA" : "GOJO SATORU";
-            pick.Text = on ? "His looks: SUKUNA LOOK in the menu picks one in game" : "Click a look to start with it (GOJO LOOK in the menu switches in game)";
-            foreach (var f in lookFrames) f.Visible = !on;
-            foreach (var f in sukunaFrames) f.Visible = on;
-            info.Text = on ? sukunaInfo : gojoInfo;
+            for (int i = 0; i < shown.Count; i++)
+            {
+                buttons[i].BackColor = i == who ? Accent : Card;
+                buttons[i].ForeColor = i == who ? Bg : Dim;
+                foreach (var f in frames[shown[i].Folder]) f.Visible = i == who;
+            }
+            name.Text = shown[who].Name;
+            pick.Text = shown[who].Pick;
+            info.Text = shown[who].Info.Replace("{LEFT}", LeftOfX());
         };
-        gojo.Click += delegate { showSukuna(false); };
-        sukuna.Click += delegate { showSukuna(true); };
-        info.Text = gojoInfo;
+        for (int i = 0; i < shown.Count; i++)
+        {
+            int who = i;
+            buttons[i].Click += delegate { showCharacter(who); };
+        }
+        if (shown.Count > 0) showCharacter(0);
+        else
+        {
+            name.Text = "NO CHARACTER";
+            pick.Text = "The characters' files are not in this package.";
+            info.Text = "Each goes in characters\\<name>\\ beside vicesouls.exe (see README.txt).\r\nPLAY still opens the game with the menu (F4).";
+        }
         info.ForeColor = Dim;
         info.Font = new Font("Segoe UI", 9f);
         info.SetBounds(16, 302, 494, 40);

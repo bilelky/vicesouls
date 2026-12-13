@@ -1,0 +1,10 @@
+# Never here: built programs, logs, and the characters' files whose right to be shared is not established.
+*.exe
+*.dll
+*.asi
+*.pdb
+*.log
+*.env
+__pycache__/
+characters/*
+!characters/gojo/

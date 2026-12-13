@@ -84,16 +84,51 @@ fn filter(pad: Gamepad) -> Gamepad {
         l3: LEFT_THUMB,
         r3: RIGHT_THUMB,
     };
-    let shown = apply(larp_modmenu::pad(u32::from(pad.buttons), &bits), pad);
+    let triggers = [pad.left_trigger, pad.right_trigger].map(|t| f32::from(t) / 255.0);
+    let (used, ours) = larp_modmenu::pad_with(u32::from(pad.buttons), triggers, &bits);
+    let shown = apply(used, pad);
+    // While the left one calls his techniques, the title sees neither (it would aim, and strike).
+    let shown = if ours { Gamepad { left_trigger: 0, right_trigger: 0, ..shown } } else { shown };
     larp_modmenu::features::attack_button_in(u32::from(shown.buttons) & X != 0);
     larp_modmenu::features::buttons_in(u32::from(shown.buttons));
     let axis = |v: i16| (f32::from(v) / 32767.0).clamp(-1.0, 1.0);
-    let up = f32::from(pad.right_trigger) / 255.0 - f32::from(pad.left_trigger) / 255.0;
+    larp_modmenu::controls::view_stick_in(axis(pad.thumb_rx), axis(pad.thumb_ry));
+    let up = larp_modmenu::controls::flight_up(triggers, u32::from(pad.buttons), &bits);
     if larp_modmenu::features::noclip_sticks_in(axis(pad.thumb_lx), axis(pad.thumb_ly), up) {
         return Gamepad { thumb_lx: 0, thumb_ly: 0, left_trigger: 0, right_trigger: 0, ..shown };
     }
     shown
 }
+
+/// The pad he plays with. The emulator reads the four places, one after the other, 125 times a second: a second pad at
+/// rest (a DualSense and the Xbox one another program makes of it) would let go of the layer the first one holds, and the
+/// panel would flicker (12/12). The others are left as they are until one of them is used while this one is at rest.
+#[derive(Clone, Copy, Default)]
+struct Mine {
+    slot: Option<u32>,
+    used: u64,
+}
+
+const REST_MS: u64 = 300;
+
+impl Mine {
+    fn is(&mut self, slot: u32, pad: &Gamepad, now: u64) -> bool {
+        let active = pad.buttons != 0 || pad.left_trigger.max(pad.right_trigger) > 30 || [pad.thumb_lx, pad.thumb_ly, pad.thumb_rx, pad.thumb_ry].iter().any(|v| v.unsigned_abs() > 9_000);
+        if self.slot == Some(slot) {
+            if active {
+                self.used = now;
+            }
+            return true;
+        }
+        if self.slot.is_none() || active && now.saturating_sub(self.used) >= REST_MS {
+            (self.slot, self.used) = (Some(slot), now);
+            return true;
+        }
+        false
+    }
+}
+
+static MINE: std::sync::Mutex<Mine> = std::sync::Mutex::new(Mine { slot: None, used: 0 });
 
 unsafe extern "system" fn detour(slot: u32, state: *mut State) -> u32 {
     // SAFETY: the trampoline to XInput's own function, stored before the detour was written.
@@ -103,7 +138,8 @@ unsafe extern "system" fn detour(slot: u32, state: *mut State) -> u32 {
         READS.fetch_add(1, Ordering::Relaxed);
         // SAFETY: the caller's state, just filled by XInput.
         let pad = unsafe { (*state).pad };
-        if let Ok(shown) = std::panic::catch_unwind(|| filter(pad)) {
+        let mine = MINE.lock().unwrap_or_else(|e| e.into_inner()).is(slot, &pad, larp_modmenu::controls::clock());
+        if mine && let Ok(shown) = std::panic::catch_unwind(|| filter(pad)) {
             // SAFETY: as above.
             unsafe { (*state).pad = shown };
         }
@@ -149,6 +185,20 @@ mod tests {
         assert_eq!(apply(PadUse::Strip(B), pad).thumb_lx, 1000);
         assert_eq!(apply(PadUse::Adjust { strip: A, add: LEFT_THUMB }, pad).buttons, (B | DPAD_UP | X | LEFT_THUMB) as u16);
         assert_eq!(std::mem::size_of::<State>(), 16);
+    }
+
+    #[test]
+    fn a_second_pad_at_rest_does_not_let_go_of_what_the_first_one_holds() {
+        let rest = Gamepad { thumb_lx: 900, ..Default::default() };
+        let held = Gamepad { left_trigger: 255, ..Default::default() };
+        let mut m = Mine::default();
+        assert!(m.is(1, &held, 10));
+        for t in 0..4_000u64 {
+            assert!(m.is(1, &held, 10 + t * 8) && !m.is(0, &rest, 12 + t * 8), "half a minute held");
+        }
+        // Both in use: the first one stays his; used alone, the other one is.
+        assert!(!m.is(0, &held, 32_020) && m.is(1, &rest, 32_040));
+        assert!(m.is(0, &held, 32_400) && !m.is(1, &rest, 32_410));
     }
 
     /// The real XInputGetState detoured in the test process: a call goes through the detour and gives XInput's answer.

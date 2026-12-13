@@ -5,6 +5,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 static FILE: Mutex<Option<std::fs::File>> = Mutex::new(None);
+/// How many logs of before are kept beside the new one.
+const KEPT: u32 = 4;
 static START: OnceLock<Instant> = OnceLock::new();
 
 /// The folder holding this module (the plugin's own file), else the current folder.
@@ -13,10 +15,19 @@ pub fn own_dir() -> std::path::PathBuf {
 }
 
 pub fn line(text: &str) {
-    let start = *START.get_or_init(Instant::now);
+    // The mod menu's clock counts from the same instant (the time on screen is the log's).
+    let start = *START.get_or_init(|| {
+        let at = Instant::now();
+        larp_modmenu::set_clock_origin(at);
+        at
+    });
     let mut f = FILE.lock().unwrap_or_else(|e| e.into_inner());
     if f.is_none() {
-        *f = std::fs::File::create(own_dir().join("vicesouls.log")).ok();
+        // The last launches' are kept: a fault is often told after the next one.
+        let dir = own_dir();
+        let name = |n: u32| dir.join(if n == 0 { "vicesouls.log".to_owned() } else { format!("vicesouls.{n}.log") });
+        (0..KEPT).rev().for_each(|n| drop(std::fs::rename(name(n), name(n + 1))));
+        *f = std::fs::File::create(name(0)).ok();
     }
     if let Some(file) = f.as_mut() {
         let _ = writeln!(file, "{:>9.3} {text}", start.elapsed().as_secs_f64());

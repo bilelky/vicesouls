@@ -11,12 +11,13 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HRESULT, Interface, w};
 
@@ -62,9 +63,12 @@ static ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn status() -> String {
     format!(
-        "presents={} drawn={} gojo_over_picture={}{}",
+        "presents={} drawn={} late={} missed={} presenters={} gojo_over_picture={}{}",
         PRESENTS.load(Ordering::Relaxed),
         DRAWN.load(Ordering::Relaxed),
+        LATE.load(Ordering::Relaxed),
+        MISSED.load(Ordering::Relaxed),
+        MADE.load(Ordering::Relaxed),
         OVER.load(Ordering::Relaxed),
         ERROR.lock().map(|e| e.as_ref().map(|e| format!(" error={e}")).unwrap_or_default()).unwrap_or_default()
     )
@@ -155,20 +159,48 @@ struct Presenter {
     fence: ID3D12Fence,
     count: u64,
     turn: usize,
+    /// The fight's gauges and panel: made when first shown; None after a failure (the plain gauges stay).
+    hud: Option<Result<crate::hud::Hud, ()>>,
 }
 // SAFETY: free-threaded D3D12 objects, used under [`PRESENTER`]'s lock.
 unsafe impl Send for Presenter {}
 
-static PRESENTER: Mutex<Option<Presenter>> = Mutex::new(None);
+/// Pictures the card was late for, and those that went without our drawing for it. With the title's frames made twice as
+/// many by frame generation, two pictures come within a millisecond: three lists of ours were not enough, and one picture
+/// in two went without the panel (the player's session of 12/12, 20:10: "le panneau L2 clignote en continu").
+static LATE: AtomicU32 = AtomicU32::new(0);
+static MISSED: AtomicU32 = AtomicU32::new(0);
+const WAITS_MS: u32 = 8;
+
+/// How many were made: one for each queue pictures are presented on.
+static MADE: AtomicU32 = AtomicU32::new(0);
+/// One for each of the last queues presented on: frame generation may have its own, and the two take turns.
+static PRESENTERS: Mutex<Vec<Presenter>> = Mutex::new(Vec::new());
+const QUEUES: usize = 4;
 
 impl Presenter {
+    /// Before it goes: the card past all it was given.
+    fn finish(self) {
+        // SAFETY: our own fence and an event of the call's.
+        unsafe {
+            if self.fence.GetCompletedValue() < self.count
+                && let Ok(event) = CreateEventW(None, false, false, None)
+            {
+                if self.fence.SetEventOnCompletion(self.count, event).is_ok() {
+                    WaitForSingleObject(event, 1_000);
+                }
+                let _ = CloseHandle(event);
+            }
+        }
+    }
+
     fn new(queue: ID3D12CommandQueue) -> Result<Presenter, String> {
         // SAFETY: plain creations on the queue's own device.
         unsafe {
             let mut device: Option<ID3D12Device> = None;
             queue.GetDevice(&mut device).map_err(|e| e.to_string())?;
             let device = device.ok_or("no device")?;
-            let allocators = (0..3)
+            let allocators = (0..crate::hud::TURNS)
                 .map(|_| device.CreateCommandAllocator::<ID3D12CommandAllocator>(D3D12_COMMAND_LIST_TYPE_DIRECT).map(|a| (a, 0)))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?;
@@ -176,17 +208,25 @@ impl Presenter {
                 device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocators[0].0, None).map_err(|e| e.to_string())?;
             list.Close().map_err(|e| e.to_string())?;
             let fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(|e| e.to_string())?;
-            Ok(Presenter { host: Host::new(&device).map_err(|e| e.to_string())?, queue, allocators, list, fence, count: 0, turn: 0 })
+            Ok(Presenter { host: Host::new(&device).map_err(|e| e.to_string())?, queue, allocators, list, fence, count: 0, turn: 0, hud: None })
         }
     }
 
     /// `over`: GOJO over the picture first (no upscaler drew him in the scene), then the menu when shown.
-    fn draw(&mut self, chain: &IDXGISwapChain3, over: bool) -> Result<(), String> {
+    fn draw(&mut self, chain: &IDXGISwapChain3, over: bool, hud: bool) -> Result<(), String> {
         let (allocator, used) = &mut self.allocators[self.turn];
         // SAFETY: our own fence; the allocator is reset only once the card is past its last list.
         unsafe {
             if self.fence.GetCompletedValue() < *used {
-                return Ok(()); // the card is behind: this picture goes without the menu.
+                // The card is eight pictures behind. A picture without the panel is seen as a flicker: a short wait first.
+                LATE.fetch_add(1, Ordering::Relaxed);
+                let event = CreateEventW(None, false, false, None).map_err(|e| e.to_string())?;
+                let waited = self.fence.SetEventOnCompletion(*used, event).map(|()| WaitForSingleObject(event, WAITS_MS));
+                let _ = CloseHandle(event);
+                if waited.map_err(|e| e.to_string())? != WAIT_OBJECT_0 {
+                    MISSED.fetch_add(1, Ordering::Relaxed);
+                    return Ok(());
+                }
             }
             allocator.Reset().map_err(|e| e.to_string())?;
             self.list.Reset(&*allocator, None).map_err(|e| e.to_string())?;
@@ -195,13 +235,25 @@ impl Presenter {
             let size = (desc.Width as u32, desc.Height);
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let mut to = |list: &ID3D12GraphicsCommandList, next: D3D12_RESOURCE_STATES| {
-                list.ResourceBarrier(&[transition(&back, state, next)]);
+                if state != next {
+                    list.ResourceBarrier(&[transition(&back, state, next)]);
+                }
                 state = next;
             };
             if over {
                 to(&self.list, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 crate::menu::draw_models(&self.host, &self.list, &back, size, desc.Format, u64::from(PRESENTS.load(Ordering::Relaxed)));
                 OVER.fetch_add(1, Ordering::Relaxed);
+            }
+            if hud {
+                let made = self.hud.get_or_insert_with(|| {
+                    crate::hud::Hud::new(&self.host).inspect(|_| larp_modmenu::hud::drawn_by_shapes()).map_err(|e| note_error(format!("the panel not made, plain gauges instead: {e}")))
+                });
+                if let Ok(h) = made {
+                    to(&self.list, D3D12_RESOURCE_STATE_RENDER_TARGET);
+                    let shapes = larp_modmenu::hud::shapes(size.0, size.1);
+                    h.draw(&self.host, &self.list, &back, size, desc.Format, &shapes, self.turn)?;
+                }
             }
             if crate::menu::shown() {
                 to(&self.list, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -227,25 +279,33 @@ fn over_wanted() -> bool {
 
 fn before(this: *mut c_void) {
     crate::menu::frame();
-    let over = over_wanted();
-    if !over && !crate::menu::shown() {
+    let (over, hud) = (over_wanted(), larp_modmenu::hud::wanted());
+    if !over && !hud && !crate::menu::shown() {
         return;
     }
     // SAFETY: the swap chain Present was called on, borrowed for the call.
     let Some(chain) = (unsafe { IDXGISwapChain::from_raw_borrowed(&this) }) else { return };
     let Ok(chain) = chain.cast::<IDXGISwapChain3>() else { return };
-    let mut presenter = PRESENTER.lock().unwrap_or_else(|e| e.into_inner());
+    let mut presenters = PRESENTERS.lock().unwrap_or_else(|e| e.into_inner());
     let Some(queue) = LAST_QUEUE.try_with(|q| q.try_borrow().ok().and_then(|q| q.clone())).ok().flatten() else {
         return note_error("this thread sent no work to a direct queue before presenting; menu not drawn".into());
     };
-    if presenter.as_ref().is_none_or(|p| p.queue != queue) {
-        match Presenter::new(queue) {
-            Ok(p) => *presenter = Some(p),
-            Err(e) => return note_error(format!("presenter not made: {e}")),
+    let known = presenters.iter().position(|p| p.queue == queue).or_else(|| match Presenter::new(queue) {
+        Ok(p) => {
+            MADE.fetch_add(1, Ordering::Relaxed);
+            if presenters.len() >= QUEUES {
+                presenters.remove(0).finish();
+            }
+            presenters.push(p);
+            Some(presenters.len() - 1)
         }
-    }
-    if let Some(p) = presenter.as_mut() {
-        match p.draw(&chain, over) {
+        Err(e) => {
+            note_error(format!("presenter not made: {e}"));
+            None
+        }
+    });
+    if let Some(p) = known.map(|i| &mut presenters[i]) {
+        match p.draw(&chain, over, hud) {
             Ok(()) => {
                 DRAWN.fetch_add(1, Ordering::Relaxed);
             }
@@ -254,10 +314,38 @@ fn before(this: *mut c_void) {
     }
 }
 
+/// A frame this long (milliseconds) is told with the card's memory (13/12/2026: one session stood still for 4.6 s at
+/// GOKU's first Kamehameha, none of our own timed parts above half a millisecond).
+const LONG_MS: f32 = 400.0;
+
+fn say_long(this: *mut c_void, ms: f32) {
+    let memory = || -> windows::core::Result<[u64; 4]> {
+        // SAFETY: DXGI's own swap chain, alive for the length of its Present.
+        unsafe {
+            let chain = IDXGISwapChain::from_raw_borrowed(&this).ok_or_else(windows::core::Error::empty)?;
+            let device: ID3D12Device = chain.GetDevice()?;
+            let factory: IDXGIFactory4 = CreateDXGIFactory1()?;
+            let adapter: IDXGIAdapter3 = factory.EnumAdapterByLuid(device.GetAdapterLuid())?;
+            let (mut own, mut shared) = (DXGI_QUERY_VIDEO_MEMORY_INFO::default(), DXGI_QUERY_VIDEO_MEMORY_INFO::default());
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut own)?;
+            adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)?;
+            Ok([own.CurrentUsage, own.Budget, shared.CurrentUsage, shared.Budget].map(|b| b >> 20))
+        }
+    };
+    let said = memory().map_or_else(|e| e.to_string(), |[a, b, c, d]| format!("card {a} of {b} MiB, shared {c} of {d} MiB"));
+    crate::log::line(&format!("a long frame: {ms:.0} ms; {said}"));
+}
+
 unsafe extern "system" fn detour(this: *mut c_void, sync: u32, flags: u32) -> HRESULT {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
     // DXGI_PRESENT_TEST shows nothing.
     if flags & DXGI_PRESENT_TEST.0 == 0 {
+        if let Some(ms) = larp_modmenu::perf::frame()
+            && ms > LONG_MS
+        {
+            let _ = std::panic::catch_unwind(|| say_long(this, ms));
+        }
+        let _timed = larp_modmenu::perf::time(larp_modmenu::perf::Part::Present);
         let _ = std::panic::catch_unwind(|| before(this));
     }
     // SAFETY: the trampoline to DXGI's own Present, stored before the detour was written.
@@ -268,6 +356,11 @@ unsafe extern "system" fn detour(this: *mut c_void, sync: u32, flags: u32) -> HR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_frame_without_a_chain_is_still_told() {
+        say_long(std::ptr::null_mut(), 500.0);
+    }
 
     /// A swap chain of the test's own (hidden window, first card), with the mod menu open: DXGI's Present is found and
     /// detoured, a Present goes through the detour, and the menu's box is copied onto the back buffer (read back: the

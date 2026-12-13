@@ -7,7 +7,8 @@ use std::path::Path;
 fn main() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vodka/crates/larp-gpu/src/inscene.rs");
     println!("cargo:rerun-if-changed={}", src.display());
-    let text = std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("{}: {e}", src.display()));
+    // Git may check it out with either end of line.
+    let text = std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("{}: {e}", src.display())).replace("\r\n", "\n");
     let start = text.find("const SOURCE: &str = r#\"").expect("inscene.rs has no SOURCE") + "const SOURCE: &str = r#\"".len();
     let end = start + text[start..].find("\"#;").expect("SOURCE has no end");
     let mut hlsl = text[start..end].to_owned();

@@ -1,0 +1,75 @@
+# Commands
+
+**F4** or **L3 + R3**: the menu. Arrows, Enter, Backspace, Esc; or D-pad, A, B. The commands below work with the menu closed and a character on.
+
+In the tables, **Z** is the key left of X: Z on QWERTY, W on AZERTY, Y on QWERTZ.
+
+## Change the keys
+
+Menu, SETTINGS, KEYS OF the character:
+
+- Enter on a line, then its new key. Delete instead: no key. Esc: nothing changes.
+- A key another line has is exchanged with it. Letters, digits, F1 to F24 (except F4 and F10), the numeric keypad, punctuation and the mouse's
+  middle and side buttons can be used, alone or with Shift and Ctrl. GOKU's commands that are held take neither.
+- Moving a power from a key alone takes along what that key did with Shift and Ctrl.
+- DEFAULT KEYS: the first ones again.
+
+They are kept in `vicesouls-keys.toml`. The controller's buttons do not change.
+
+## SON GOKU
+
+| Keyboard | Controller | |
+|---|---|---|
+| V | X (Square) | strike; held: charged blow. With the stick up or down: launcher, slam |
+| Z | RB + X | ki blast; held: charged. Shift+Z: volley |
+| N | LT + A | dash, vanish, pursuit |
+| `<` held | LT + LB | guard; up just before a blow: he passes behind. Then V: throw |
+| B held | LB + RB | recharge the Ki; held when full: powered up |
+| T, Y | LT + RB, LT + left or right | lock on, other target |
+| 1, 2, 3 | LT + X, LT + Y, LT + RT + Y | special 1, special 2, ultimate (powered up only) |
+| 4, 5 | LT + B, LT + RT + X | support 1, support 2 |
+| the key left of 1 (AZERTY) | LT | the techniques' panel |
+| Shift+C, Ctrl+C | LT + up, LT + down | transform, power down |
+| Shift+V, then Space and Ctrl | in the menu; RT up, LB down | fly |
+| H | L3 while flying | fast flight, as long as you steer |
+
+On a PlayStation pad: X is Square, Y Triangle, A Cross, B Circle, LT L2, RT R2, LB L1, RB R1.
+
+**Clash of beams, exchange of blows:** press Cross, Square, Circle or Triangle quickly, or turn the left stick; V, Z or click on a keyboard.
+
+## VEGETA, JOTARO KUJO, DIO
+
+The commands are SON GOKU's. The techniques' panel (the key left of 1, or LT) says what each character's 1 to 5 are.
+For JOTARO and DIO, 4 stops time and 5 calls the Stand or sends it back; Shift+C changes the look.
+
+## GOJO SATORU
+
+| Key | Alone | Shift + | Ctrl + |
+|---|---|---|---|
+| **Z** | BLUE | QUICK BLUE | MAX BLUE |
+| **X** | RED | RED PISTOL | RED SMASH (Ctrl+Shift: MAX RED) |
+| **C** | HOLLOW PURPLE | DOMAIN EXPANSION | 0.2-SECOND DOMAIN |
+| **V** | TELEPORT | TAUNT | TAKE-DOWN |
+| **F2** | INFINITY | WALK ON WATER | |
+
+| Button | RB | LB + RB |
+|---|---|---|
+| **X** | BLUE | MAX BLUE |
+| **B** | RED | MAX RED |
+| **Y** | HOLLOW PURPLE | DOMAIN EXPANSION |
+| **A** | TAKE-DOWN | TAKE-DOWN |
+| **Up** | TELEPORT | 0.2-SECOND DOMAIN |
+| **Left** | QUICK BLUE | |
+| **Right** | RED PISTOL | RED SMASH |
+| **Down** | TAUNT | |
+
+## RYOMEN SUKUNA
+
+| Key | Alone | Shift + | Ctrl + | Ctrl + Shift + |
+|---|---|---|---|---|
+| **Z** | DISMANTLE | DASH CLEAVE | DISMANTLE, WIDE | MAHORAGA (unfinished) |
+| **X** | CLEAVE | GROUND STOMP | GROUND SLAM | |
+| **C** | FLAME ARROW | MALEVOLENT SHRINE | SHRINE, OPEN | WHEEL |
+| **V** | TELEPORT | LAUGH | BLACK FLASH | COMBO |
+
+On a controller: RB or LB + RB, as GOJO. His page in the menu lists them all. A domain's key pressed again closes it.

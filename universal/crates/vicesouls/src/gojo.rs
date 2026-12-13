@@ -21,24 +21,22 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface, PCSTR, s};
 
 use crate::host::{Host, transition};
-use crate::skinned::{VERTEX_BYTES, Vmdl, bone_rows, frames, model_fingers, stretch};
+use crate::skinned::{GLOW_STRIDE, MODEL_STRIDE, Posed, Shared, VERTEX_BYTES, Vmdl, actor_rows, frames, shaded};
 
 const SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/inscene.hlsl"));
 
 /// As inscene.rs.
 const MOST_GUARDS: usize = 8;
 const MOST_ORBS: usize = 192;
-/// The draws of one recording at most: the characters, the glows, SUKUNA's props (8) and puppets (4).
-const MOST_EXTRAS: usize = 12;
-const MOST: usize = MOST_GUARDS + MOST_ORBS + MOST_EXTRAS;
+/// The draws of one recording at most: the characters, the glows, the rigid models (24) and SUKUNA's puppets (4).
+const MOST_EXTRAS: usize = MOST_PROPS + 4;
+/// The rigid models: SUKUNA's, and what the two who fight throw.
+const MOST_PROPS: usize = 24;
 const GLOW_TILE: u8 = 254;
 const SLOTS: usize = 8;
-const SEGMENTS: usize = crate::skinned::MAX_SEGMENTS;
-const DRAW_BYTES: usize = 64 * 2 + 16 * 3 + SEGMENTS * 48 * 2 + SEGMENTS * 16 * 2;
-const PREV_AT: usize = 44 + SEGMENTS * 12;
-const AXES_AT: usize = PREV_AT + SEGMENTS * 12;
-const FIT_AT: usize = AXES_AT + SEGMENTS * 4;
-const DRAW_STRIDE: usize = DRAW_BYTES.next_multiple_of(256);
+const MOST_MODELS: usize = MOST_GUARDS + MOST_EXTRAS;
+/// One picture's constants: the characters and the rigid models, whole, then the glows.
+const SLOT_BYTES: usize = MOST_MODELS * MODEL_STRIDE + MOST_ORBS * GLOW_STRIDE;
 const FAR: f32 = 10_000.0;
 
 /// What one upscaling gives the model.
@@ -225,7 +223,7 @@ pub fn drew_lately() -> bool {
 
 /// Whether the model is to be drawn: the mod menu's models on and a model named (as inscene.rs).
 pub fn wanted() -> bool {
-    larp_modmenu::scene::enabled() && std::env::var_os("LARP_MOD_MODEL").is_some() && !FAILED.load(Ordering::Relaxed)
+    larp_modmenu::scene::enabled() && larp_modmenu::characters::first_model().is_some() && !FAILED.load(Ordering::Relaxed)
 }
 
 pub fn warm() {
@@ -235,7 +233,7 @@ pub fn warm() {
     let work = || {
         let started = Instant::now();
         let look = larp_modmenu::features::gojo_look();
-        let path = if look == 0 { std::env::var_os("LARP_MOD_MODEL") } else { larp_modmenu::features::gojo_look_path(look) };
+        let path = if look == 0 { larp_modmenu::characters::first_model() } else { larp_modmenu::features::gojo_look_path(look) };
         if let Some(path) = path {
             *FIRST_LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some((look, parse(&path)));
         }
@@ -244,6 +242,8 @@ pub fn warm() {
             crate::log::line(&format!("gojo: shaders not compiled: {e}"));
         }
         let _ = SHADERS.set(code);
+        crate::cards::prepare(true);
+        crate::morphs::prepare(true);
         crate::log::line(&format!("gojo: prepared off the render thread in {} ms (look {look})", started.elapsed().as_millis()));
     };
     if std::thread::Builder::new().name("vicesouls-gojo-warm".into()).spawn(work).is_err() {
@@ -268,6 +268,7 @@ struct Gojo {
     props: std::collections::HashMap<u32, Option<Look>>,
     /// The puppets of the recording before (their joints, for the motion written).
     prev_puppets: Vec<(u32, [[f32; 3]; larp_modmenu::scene::JOINTS.len()])>,
+    prev_puppets_turned: Vec<Option<larp_modmenu::scene::Turned>>,
     atlas: ID3D12Resource,
     constants: (ID3D12Resource, *mut u8),
     copy: Option<(ID3D12Resource, (u32, u32), u32)>,
@@ -277,11 +278,16 @@ struct Gojo {
     srv: ID3D12DescriptorHeap,
     srv_step: u32,
     turn: usize,
-    previous: Option<([f32; 3], [[f32; 4]; 4], Vec<[[f32; 3]; larp_modmenu::scene::JOINTS.len()]>)>,
+    previous: Option<([f32; 3], [[f32; 4]; 4], Vec<[[f32; 3]; larp_modmenu::scene::JOINTS.len()]>, Vec<Option<larp_modmenu::scene::Turned>>)>,
     previous_orbs: Vec<[f32; larp_modmenu::scene::ORB_FLOATS]>,
     look: usize,
     others: Vec<(usize, Option<Look>)>,
     reading: Option<(usize, std::thread::JoinHandle<Result<Parsed, String>>)>,
+    /// The layered effects' squares (`larp-gpu/src/cards.rs`), made at the first scene that has some.
+    cards: Option<crate::cards::Cards>,
+    /// The models with a motion of their own (`larp-gpu/src/morphs.rs`), and those of the recording before.
+    morphs: Option<crate::morphs::Morphs>,
+    previous_morphs: Vec<larp_modmenu::morphs::Morph>,
 }
 // SAFETY: D3D12 objects are free-threaded; the mapped constants are only written under [`GOJO`]'s lock.
 unsafe impl Send for Gojo {}
@@ -290,7 +296,7 @@ impl Gojo {
     fn new(device: &ID3D12Device) -> Result<Gojo, String> {
         let host = Host::new(device).map_err(|e| e.to_string())?;
         let mut look = larp_modmenu::features::gojo_look();
-        let first = std::env::var_os("LARP_MOD_MODEL").ok_or("LARP_MOD_MODEL not set")?;
+        let first = larp_modmenu::characters::first_model().ok_or("no model of ours installed")?;
         let mut others = Vec::new();
         let ready = FIRST_LOOK.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(at, _)| *at == look);
         let path = if look == 0 { Some(first.clone()) } else { larp_modmenu::features::gojo_look_path(look) };
@@ -317,7 +323,7 @@ impl Gojo {
         let (ov, oi) = sphere(16, 24);
         let oib: Vec<u8> = oi.iter().flat_map(|i| i.to_le_bytes()).collect();
         let orb = (upload(&host, &ov)?, upload(&host, &oib)?, ov.len() as u32, oi.len() as u32);
-        let constants = host.upload_buffer(crate::hostmem::Pool::Upload, (SLOTS * MOST * DRAW_STRIDE) as u64).ok_or("constant buffer not made")?;
+        let constants = host.upload_buffer(crate::hostmem::Pool::Upload, (SLOTS * SLOT_BYTES) as u64).ok_or("constant buffer not made")?;
         // SAFETY: the vertex shader's bytes; plain creations.
         let (root, srv, srv_step) = unsafe {
             let root: ID3D12RootSignature = device.CreateRootSignature(0, &vs).map_err(|e| e.to_string())?;
@@ -346,6 +352,7 @@ impl Gojo {
             sprites,
             props: Default::default(),
             prev_puppets: Vec::new(),
+            prev_puppets_turned: Vec::new(),
             atlas,
             constants,
             copy: None,
@@ -358,6 +365,9 @@ impl Gojo {
             look,
             others,
             reading: None,
+            cards: None,
+            morphs: None,
+            previous_morphs: Vec::new(),
         })
     }
 
@@ -374,11 +384,21 @@ impl Gojo {
         }
         let want = larp_modmenu::features::gojo_look();
         if want == self.look {
+            // The other forms read while nothing is asked for, one after the other.
+            static PICTURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+            if self.reading.is_none()
+                && PICTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 90 == 0
+                && let Some(next) = larp_modmenu::features::looks_ahead().into_iter().find(|l| *l != self.look && !self.others.iter().any(|o| o.0 == *l))
+                && let Some(path) = larp_modmenu::features::gojo_look_path(next)
+                && let Ok(t) = std::thread::Builder::new().name("vicesouls-gojo-look".into()).spawn(move || parse(&path))
+            {
+                self.reading = Some((next, t));
+            }
             return;
         }
         let Some(at) = self.others.iter().position(|(i, _)| *i == want) else {
             if self.reading.is_none() {
-                let path = if want == 0 { std::env::var_os("LARP_MOD_MODEL") } else { larp_modmenu::features::gojo_look_path(want) };
+                let path = if want == 0 { larp_modmenu::characters::first_model() } else { larp_modmenu::features::gojo_look_path(want) };
                 if let Some(path) = path {
                     match std::thread::Builder::new().name("vicesouls-gojo-look".into()).spawn(move || parse(&path)) {
                         Ok(t) => self.reading = Some((want, t)),
@@ -422,7 +442,7 @@ impl Gojo {
             element(s!("BLENDINDICES"), DXGI_FORMAT_R8G8_UINT, 28),
             element(s!("BLENDWEIGHT"), DXGI_FORMAT_R8G8_UNORM, 30),
             element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 32),
-            element(s!("TILE"), DXGI_FORMAT_R8_UINT, 40),
+            element(s!("TILE"), DXGI_FORMAT_R8G8B8A8_UINT, 40),
         ];
         let make = |glowing: bool| -> Result<ID3D12PipelineState, String> {
             // SAFETY: the shaders' bytes and the layout, alive through the call.
@@ -569,18 +589,20 @@ impl Gojo {
 
         let aspect = width as f32 / height as f32;
         let clip = larp_modmenu::scene::clip_matrix_range(scene, aspect, scene.near, FAR);
-        let (prev_camera, prev_clip, prev_skeletons) = match &self.previous {
-            Some((c, m, s)) => (*c, *m, s.clone()),
-            None => (scene.camera, clip, scene.skeletons.clone()),
+        let (prev_camera, prev_clip, prev_skeletons, prev_turned) = match &self.previous {
+            Some((c, m, s, t)) => (*c, *m, s.clone(), t.clone()),
+            None => (scene.camera, clip, scene.skeletons.clone(), scene.turned.clone()),
         };
         let jitter = [2.0 * frame.jitter[0] / width as f32, -2.0 * frame.jitter[1] / height as f32];
         let atlas = self.model.atlas.as_ref();
-        let look = [light_scale(), atlas.map_or(1.0, |a| a.tile as f32), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
+        let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.columns as f32), shaded(&self.model)];
         // The picture's copy, for the scene's brightness (8-byte colour only; GENERIC_READ holds the copy's read).
         let copy = if formats[0] == DXGI_FORMAT_R16G16B16A16_FLOAT { self.copy_buffer((width, height)) } else { None };
         let copied = copy.as_ref().map_or([0.0; 4], |(_, pitch)| [*pitch as f32, width as f32, height as f32, 1.0]);
         self.turn = (self.turn + 1) % SLOTS;
-        let slot = self.turn * MOST * DRAW_STRIDE;
+        let shared = Shared { clip, prev_clip, jitter: [jitter[0], jitter[1], width as f32, height as f32], copied };
+        // Where the next draw's constants go.
+        let mut free = self.turn * SLOT_BYTES;
         let mut drawn = 0;
         // SAFETY: an open list before the upscaler's commands; the picture and motion vectors moved to RENDER_TARGET and
         // back; our buffers and depth in the states named; constants written in a slot no list in the air reads.
@@ -631,6 +653,35 @@ impl Gojo {
             let l = list;
             l.SetDescriptorHeaps(&[Some(self.srv.clone())]);
             l.OMSetRenderTargets(2, Some(rtvs.as_ptr()), false, Some(&dsv));
+            l.RSSetViewports(&[D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]);
+            l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
+            // Before all that is bound below: they bind their own.
+            if !scene.morphs.is_empty() {
+                let shown = crate::cards::Frame {
+                    clip,
+                    camera: scene.camera,
+                    jitter,
+                    size: [width, height],
+                    light: light_scale(),
+                    copy: copy.as_ref().map(|(b, pitch)| (b, *pitch)),
+                    depth: Some(gpu),
+                    formats: [formats[0], formats[1], DXGI_FORMAT_D32_FLOAT],
+                };
+                let before = crate::morphs::Before { camera: prev_camera, clip: prev_clip, morphs: &self.previous_morphs };
+                let done = match &mut self.morphs {
+                    Some(m) => m.record(&self.host, l, &shown, &before, &scene.morphs),
+                    none => crate::morphs::Morphs::new(&self.host).map(|m| {
+                        *none = m;
+                        0
+                    }),
+                };
+                if let Err(e) = done {
+                    static TOLD: AtomicBool = AtomicBool::new(false);
+                    if !TOLD.swap(true, Ordering::Relaxed) {
+                        crate::log::line(&format!("gojo: the moving models are not drawn: {e}"));
+                    }
+                }
+            }
             l.SetGraphicsRootSignature(&self.root);
             l.SetPipelineState(&pso);
             l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -647,8 +698,6 @@ impl Gojo {
                 SizeInBytes: (self.model.indices.len() * 4) as u32,
                 Format: DXGI_FORMAT_R32_UINT,
             }));
-            l.RSSetViewports(&[D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]);
-            l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
             l.SetGraphicsRootShaderResourceView(1, self.atlas.GetGPUVirtualAddress());
             l.SetGraphicsRootShaderResourceView(2, copy.as_ref().map_or(self.atlas.GetGPUVirtualAddress(), |(b, _)| b.GetGPUVirtualAddress()));
             l.SetGraphicsRootDescriptorTable(3, gpu);
@@ -659,14 +708,18 @@ impl Gojo {
             // the pause menu with SKIN SUKUNA on).
             let ready = larp_modmenu::features::gojo_look() == self.look;
             for (k, s) in scene.skeletons.iter().take(if ready { MOST_GUARDS } else { 0 }).enumerate() {
-                actors.push((None, s, prev_skeletons.get(k).unwrap_or(s)));
+                let turned = scene.turned.get(k).and_then(|t| t.as_ref());
+                let before = prev_skeletons.get(k).map_or((s, turned), |b| (b, prev_turned.get(k).and_then(|t| t.as_ref())));
+                actors.push((None, (s, turned), before));
             }
-            for (id, s) in scene.puppets.iter().take(4) {
+            for (k, (id, s)) in scene.puppets.iter().enumerate().take(4) {
                 if let Some(Some(own)) = self.props.get(id) {
-                    actors.push((Some(own), s, self.prev_puppets.iter().find(|p| p.0 == *id).map_or(s, |p| &p.1)));
+                    let turned = scene.puppets_turned.get(k).and_then(|t| t.as_ref());
+                    let before = self.prev_puppets.get(k).filter(|p| p.0 == *id).map_or((s, turned), |p| (&p.1, self.prev_puppets_turned.get(k).and_then(|t| t.as_ref())));
+                    actors.push((Some(own), (s, turned), before));
                 }
             }
-            for (own, skeleton, before_skeleton) in actors {
+            for (who, (own, skeleton, before_skeleton)) in actors.into_iter().enumerate() {
                 let (model, bind) = own.map_or((&self.model, &self.bind), |o: &Look| (&o.model, &o.bind));
                 let look_of = match own {
                     Some(o) => {
@@ -677,69 +730,49 @@ impl Gojo {
                         l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                         l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
                         let a = o.model.atlas.as_ref();
-                        [look[0], a.map_or(1.0, |a| a.tile as f32), a.map_or(1.0, |a| a.columns as f32), if a.is_some() { 1.0 } else { 0.0 }]
+                        [look[0], a.map_or(1.0, |a| a.size()), a.map_or(1.0, |a| a.columns as f32), shaded(&o.model)]
                     }
                     None => look,
                 };
-                let rel = |s: &[[f32; 3]], c: [f32; 3]| -> Vec<[f32; 3]> { s.iter().map(|j| [j[0] - c[0], j[1] - c[1], j[2] - c[2]]).collect() };
-                let own = model_fingers(&model.joints, skeleton);
-                let Some(now) = frames(&rel(&own, scene.camera), &model.segments) else { continue };
-                let before_joints = model_fingers(&model.joints, before_skeleton);
-                let before = frames(&rel(&before_joints, prev_camera), &model.segments).unwrap_or_else(|| now.clone());
-                let fit = stretch(&model.joints, skeleton, &model.segments, true);
-                let (rows, prev_rows) = (bone_rows(&bind, &now), bone_rows(&bind, &before));
-                let mut c = vec![0f32; DRAW_BYTES / 4];
-                c[0..16].copy_from_slice(clip.as_flattened());
-                c[16..32].copy_from_slice(prev_clip.as_flattened());
-                c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
-                c[36..40].copy_from_slice(&look_of);
-                c[40..44].copy_from_slice(&copied);
-                let flat: Vec<f32> = rows.iter().flatten().copied().collect();
-                c[44..44 + flat.len()].copy_from_slice(&flat);
-                let flat: Vec<f32> = prev_rows.iter().flatten().copied().collect();
-                c[PREV_AT..PREV_AT + flat.len()].copy_from_slice(&flat);
-                for (i, ((frame_axes, origin), &k)) in bind.iter().zip(&fit).enumerate().take(SEGMENTS) {
-                    let x = frame_axes[0];
-                    let length = {
-                        let s = model.segments[i];
-                        let d = [0, 1, 2].map(|a| model.joints[s[1] as usize][a] - model.joints[s[0] as usize][a]);
-                        (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-                    };
-                    let at = AXES_AT + i * 4;
-                    c[at..at + 4].copy_from_slice(&[x[0], x[1], x[2], x[0] * origin[0] + x[1] * origin[1] + x[2] * origin[2]]);
-                    let at = FIT_AT + i * 4;
-                    c[at..at + 4].copy_from_slice(&[k, if k != 1.0 { length } else { 0.0 }, 0.0, 0.0]);
+                let Some(rows) = actor_rows(
+                    model,
+                    bind,
+                    Posed { joints: skeleton.0, turned: skeleton.1, camera: scene.camera },
+                    Posed { joints: before_skeleton.0, turned: before_skeleton.1, camera: prev_camera },
+                ) else {
+                    continue;
+                };
+                if let Some(source) = rows.source {
+                    larp_modmenu::nodes::tell(if own.is_some() { 1 } else { who }, source);
                 }
-                let at = slot + drawn * DRAW_STRIDE;
-                std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
+                let c = shared.character(look_of, model, bind, &rows);
+                let at = free;
+                free += MODEL_STRIDE;
+                std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
                 l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
-                l.DrawIndexedInstanced(model.indices.len() as u32, 1, 0, 0, 0);
+                // A cel shaded model twice: itself and its outline.
+                let copies = if model.own.is_some() { 2 } else { 1 };
+                for (first, count) in model.parts(skeleton.1.map(|t| t.face).unwrap_or_default()) {
+                    l.DrawIndexedInstanced(count, copies, first, 0, 0);
+                }
                 drawn += 1;
             }
             // SUKUNA's rigid models (11/12): each drawn by the model's pipeline with its own buffers, every vertex on segment 0,
             // whose rows are the prop's matrix about the camera.
-            for (id, m) in scene.props.iter().take(8) {
+            for (id, m) in scene.props.iter().take(MOST_PROPS) {
                 let Some(Some(prop)) = self.props.get(id) else { continue };
                 let atlas = prop.model.atlas.as_ref();
-                let look = [light_scale(), atlas.map_or(1.0, |a| a.tile as f32), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
+                let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
                 l.IASetVertexBuffers(
                     0,
                     Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: prop.vertices.GetGPUVirtualAddress(), SizeInBytes: prop.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
                 );
                 l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: prop.indices.GetGPUVirtualAddress(), SizeInBytes: (prop.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                 l.SetGraphicsRootShaderResourceView(1, prop.atlas.GetGPUVirtualAddress());
-                let mut c = vec![0f32; DRAW_BYTES / 4];
-                c[0..16].copy_from_slice(clip.as_flattened());
-                c[16..32].copy_from_slice(prev_clip.as_flattened());
-                c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
-                c[36..40].copy_from_slice(&look);
-                c[40..44].copy_from_slice(&copied);
-                for (r, row) in m.iter().enumerate() {
-                    c[44 + r * 4..48 + r * 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - scene.camera[r]]);
-                    c[PREV_AT + r * 4..PREV_AT + r * 4 + 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - prev_camera[r]]);
-                }
-                let at = slot + drawn * DRAW_STRIDE;
-                std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
+                let c = shared.prop(look, m, scene.camera, prev_camera);
+                let at = free;
+                free += MODEL_STRIDE;
+                std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
                 l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
                 l.DrawIndexedInstanced(prop.model.indices.len() as u32, 1, 0, 0, 0);
                 drawn += 1;
@@ -760,19 +793,45 @@ impl Gojo {
                         continue;
                     }
                     let before = self.previous_orbs.get(k).filter(|_| self.previous.is_some()).unwrap_or(o);
-                    let mut c = vec![0f32; DRAW_BYTES / 4];
-                    c[0..16].copy_from_slice(clip.as_flattened());
-                    c[16..32].copy_from_slice(prev_clip.as_flattened());
-                    c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
-                    c[36..40].copy_from_slice(&look);
-                    c[40..44].copy_from_slice(&copied);
-                    c[44..64].copy_from_slice(&orb_rows(o, scene.camera, glow));
-                    c[PREV_AT..PREV_AT + 20].copy_from_slice(&orb_rows(before, prev_camera, glow));
-                    let at = slot + drawn * DRAW_STRIDE;
-                    std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
+                    let c = shared.glow(look, &orb_rows(o, scene.camera, glow), &orb_rows(before, prev_camera, glow));
+                    let at = free;
+                    free += GLOW_STRIDE;
+                    std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
                     l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
                     l.DrawIndexedInstanced(self.orb.3, 1, 0, 0, 0);
                     drawn += 1;
+                }
+            }
+            if !scene.cards.is_empty() {
+                if self.cards.is_none() {
+                    self.cards = crate::cards::Cards::new(&self.host).unwrap_or_else(|e| {
+                        static TOLD: AtomicBool = AtomicBool::new(false);
+                        if !TOLD.swap(true, Ordering::Relaxed) {
+                            crate::log::line(&format!("gojo: the layered effects are not drawn: {e}"));
+                        }
+                        None
+                    });
+                }
+                if let Some(cards) = &mut self.cards {
+                    let frame = crate::cards::Frame {
+                        clip,
+                        camera: scene.camera,
+                        jitter,
+                        size: [width, height],
+                        light: light_scale(),
+                        copy: copy.as_ref().map(|(b, pitch)| (b, *pitch)),
+                        depth: Some(gpu),
+                        formats: [formats[0], formats[1], DXGI_FORMAT_D32_FLOAT],
+                    };
+                    match cards.record(&self.host, l, &frame, &scene.cards) {
+                        Ok(n) => drawn += n,
+                        Err(e) => {
+                            static TOLD: AtomicBool = AtomicBool::new(false);
+                            if !TOLD.swap(true, Ordering::Relaxed) {
+                                crate::log::line(&format!("gojo: the layered effects are not drawn: {e}"));
+                            }
+                        }
+                    }
                 }
             }
             let back = [crate::render::picture_barrier(frame.picture, false), crate::render::picture_barrier(frame.motion, false)];
@@ -781,9 +840,10 @@ impl Gojo {
                 list.ResourceBarrier(&[transition(buffer, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)]);
             }
         }
-        self.previous = Some((scene.camera, clip, scene.skeletons.clone()));
-        self.prev_puppets = scene.puppets.clone();
+        self.previous = Some((scene.camera, clip, scene.skeletons.clone(), scene.turned.clone()));
+        (self.prev_puppets, self.prev_puppets_turned) = (scene.puppets.clone(), scene.puppets_turned.clone());
         self.previous_orbs.clone_from(&scene.orbs);
+        self.previous_morphs.clone_from(&scene.morphs);
         Ok(drawn)
     }
 }
@@ -812,11 +872,12 @@ pub fn draw(list: &ID3D12GraphicsCommandList, frame: &Frame) -> Result<usize, St
     if !wanted() {
         return Ok(0);
     }
+    let _timed = larp_modmenu::perf::time(larp_modmenu::perf::Part::Scene);
     let Some(scene) = larp_modmenu::scene::peek(frame.jitter) else {
         LAST_DRAW.store(now_ms(), Ordering::Relaxed);
         return Ok(0);
     };
-    if scene.skeletons.is_empty() && scene.orbs.is_empty() && scene.props.is_empty() {
+    if scene.skeletons.is_empty() && scene.orbs.is_empty() && scene.cards.is_empty() && scene.morphs.is_empty() && scene.props.is_empty() && scene.puppets.is_empty() {
         LAST_DRAW.store(now_ms(), Ordering::Relaxed);
         return Ok(0);
     }
@@ -846,6 +907,10 @@ pub fn draw(list: &ID3D12GraphicsCommandList, frame: &Frame) -> Result<usize, St
     LAST_DRAW.store(now_ms(), Ordering::Relaxed);
     Ok(drawn)
 }
+
+#[cfg(test)]
+#[path = "film.rs"]
+mod film;
 
 #[cfg(test)]
 mod tests {

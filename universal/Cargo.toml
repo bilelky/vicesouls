@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/vicesouls", "tools/hosttest"]
+members = ["crates/vicesouls", "crates/vicesouls-runtime", "tools/hosttest"]
 # The mod's source tree (its own workspace), only read through path dependencies and `#[path]`.
 exclude = ["vodka"]
 

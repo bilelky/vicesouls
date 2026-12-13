@@ -256,6 +256,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vicesouls-runtime"
+version = "0.1.0"
+dependencies = [
+ "toml",
+]
+
+[[package]]
 name = "windows"
 version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

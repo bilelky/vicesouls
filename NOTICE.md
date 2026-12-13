@@ -2,14 +2,14 @@
 
 vicesouls is a modified version of GPL-3.0-or-later emulators:
 
-- **Vodka** by skuza (https://github.com/skuza-oss/vodka), a fork of **larp**. Branch `vodka`: Vodka v0.4.15 (7c48fd8)
+- **Vodka** by skuza (https://github.com/skuza-oss/vodka), a fork of **larp**. Branch `vodka`: Vodka v0.5.5 (8c65543)
   plus this mod.
 - **Darner** (https://github.com/tyr0nsur/Darner). Branch `darner`: Darner v2026.12.04.01 plus this mod.
 
 The universal plugin (`universal/`, GPL-3.0-or-later) builds the mod's own code from the `vodka` branch into a plugin
 for **VISE** by letilav0 (https://github.com/letilav0/VISE, MIT, commit 26157f7): universal packages carry VISE's
 loader and core built from its source, unchanged, with its license (`builds/universal/VISE-LICENSE.txt`). The plugin's
-Rust dependencies (windows, iced-x86, tracing…) are under their own MIT or Apache-2.0 licenses.
+Rust dependencies (windows, iced-x86, tracing and others) are under their own MIT or Apache-2.0 licenses.
 
 Their own notices, licenses and third-party components (`third-party/`, `LICENSE`, `THIRD_PARTY*`) are kept unchanged in
 those branches. The mod's own code (mod menu, game adapter, GOJO's techniques and drawing, launcher, model
@@ -20,10 +20,11 @@ Facts only, no code, were taken from:
   one was found again in the game's own executable before use.
 - **CodeWalker**'s public source: the layout of GTA V PC resource files read by `tools/rsc7.py`.
 
-Not included: no game file, no game code, no proprietary SDK binary (Agility SDK, DLSS, Streamline…): install them
+Not included: no game file, no game code, no proprietary SDK binary (Agility SDK, DLSS, Streamline and others): install them
 through the emulator's own downloader. The models and sounds in `characters/` belong to their respective
 authors; they are not covered by the GPL.
-RYOMEN SUKUNA's models, animations, effects, props and sounds (`characters/sukuna/`, release zip only) come from the
+From 1.7.0 the releases hold no character.
+RYOMEN SUKUNA's models, animations, effects, props and sounds (`characters/sukuna/`, in the zips of 1.6) come from the
 GTA San Andreas Sukuna mod by Tommy GTA (TommyV5), after the original mod by SenXseN (SENMA), converted to this mod's
 formats; the Malevolent Shrine transition is made of frames from the Jujutsu Kaisen anime. They belong to their
 authors and rights holders and are not covered by the GPL.

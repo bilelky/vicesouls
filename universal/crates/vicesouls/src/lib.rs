@@ -10,11 +10,13 @@
 //! Step U2 (`ngx`, `render`, `scene`): NGX's evaluation is detoured and a box is drawn in the game's scene above the
 //! player's head, hidden by what stands in front of it.
 
+mod combat;
 mod game;
 mod gojo;
 mod hook;
 mod host;
 mod hostmem;
+mod hud;
 mod log;
 mod natives;
 
@@ -34,6 +36,16 @@ mod vise;
 #[path = "../../../vodka/crates/larp-hle/src/modgame.rs"]
 #[allow(warnings, clippy::all)]
 mod modgame;
+
+/// The layered effects' drawing, shared as is (12/12, `gojo.rs`).
+#[path = "../../../vodka/crates/larp-gpu/src/cards.rs"]
+#[allow(dead_code)]
+mod cards;
+
+/// The models with a motion of their own (DRAGON FIST's dragon), shared as is.
+#[path = "../../../vodka/crates/larp-gpu/src/morphs.rs"]
+#[allow(dead_code)]
+mod morphs;
 
 /// The patched-emulator mod's model code (.vmdl, skinning), shared as is (U3, `gojo.rs`).
 #[path = "../../../vodka/crates/larp-gpu/src/skinned.rs"]
@@ -121,6 +133,7 @@ pub unsafe extern "C" fn vise_plugin_init(host: *const vise::HostApi, info: *mut
 /// Called by VISE with the host table given at init.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vise_plugin_shutdown(_host: *const vise::HostApi) {
+    combat::stop();
     log::line("vicesouls shut down");
 }
 

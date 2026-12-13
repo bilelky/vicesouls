@@ -1,39 +1,33 @@
-# Menu features
+# What the mod does
 
-**F4** (or **L3 + R3** on a controller) opens the menu. The main page lists the characters (GOJO SATORU for now; more
-will come below it), then CLOSE. The menu is in English.
+**F4** (or **L3 + R3**) opens the menu. Its last line says what the line chosen is for. Everything is temporary: RESET ALL, or
+leaving the game, undoes it.
 
-## GOJO SATORU
+| Page | What is in it |
+|---|---|
+| CHARACTERS | who you play, one at a time; again: yourself. The pages of GOJO and SUKUNA with their techniques |
+| TRANSFORMATIONS | every form of the character, the current one ticked; TRANSFORM with its scene, POWER DOWN |
+| GAMEPLAY | UNLIMITED KI, the Kamehameha's charge, the lock-on camera, flight, GOD MODE, NO RAGDOLL, RESET ALL |
+| CUSTOM BATTLE | an opponent: its form, its behaviour, its level, its life, whether it transforms |
+| APPEARANCE | where the models come from, the aura's intensity, the looks of GOJO and SUKUNA |
+| SETTINGS | language and nine volumes, every command, the keys of each character, the pad, the menu's size and place |
+| ABOUT | version, who is played, SHOW ADVANCED TOOLS |
 
-| In game | Key (menu closed, SKIN GOJO on) | Controller |
-|---|---|---|
-| SKIN GOJO: his model, the white dot crosshair, the keys | (none) | (none) |
-| GOJO LOOK: blindfold, eyes, realistic, T-shirt | (none) | (none) |
-| KEYS: every key below, changed by the player (since v1.6.3) | (none) | (none) |
-| BLUE (PULLS ALL IN) | Z (left of X: W on AZERTY, Y on QWERTZ) | RB + X |
-| QUICK BLUE | Shift+Z | RB + left |
-| MAX BLUE | Ctrl+Z | LB + RB + X |
-| RED (PUSHES ALL AWAY) | X | RB + B |
-| RED PISTOL: finger-gun shots | Shift+X | RB + right |
-| RED SMASH | Ctrl+X | LB + RB + right |
-| MAX RED | Ctrl+Shift+X | LB + RB + B |
-| HOLLOW PURPLE (WIPES ALL OUT) | C | RB + Y |
-| DOMAIN EXPANSION | Shift+C | LB + RB + Y |
-| 0.2-SECOND DOMAIN | Ctrl+C | LB + RB + up |
-| TELEPORT | V | RB + up |
-| TAUNT | Shift+V | RB + down |
-| TAKE-DOWN | Ctrl+V | RB + A (or LB + RB + A) |
-| INFINITY (FORCE FIELD) | F2 | (keyboard and menu only) |
-| WALK ON WATER | Shift+F2 | (keyboard and menu only) |
-| GOD MODE | (none) | (none) |
-| NO RAGDOLL | (none) | (none) |
-| RESET ALL: turns every feature off | (none) | (none) |
+## The combat engine
 
-In the menu, the GOJO SATORU page shows the same table: technique, key (as the player set it), controller.
-The **KEYS** page changes them: see [Change the keys](../README.md#change-the-keys).
+`ViceSoulsRuntime.dll` plays lists of moves written in text ([MOVESET.md](../universal/docs/MOVESET.md)); it knows no character.
+With one loaded:
 
-On the controller, the buttons of a combination do not reach the game (no jump or punch with the technique); RB, LB and the
-buttons a layer leaves free still do. While the menu is open, the D-pad, A and B move in it and the sticks and triggers still move
-the character.
+- combos, charged blows, finishers, throws, pursuit, teleport behind the target;
+- guard, guard break, the dodge at the last moment, recovering after a fall;
+- energy, stocks, recharge and the powered-up mode;
+- flight, dash, fast flight, fighting in the air;
+- a second body beside the fighter (a Stand), time stopped for the others, objects held, thrown or ridden;
+- beams, balls and volleys, clashes of beams and exchanges of blows;
+- an opponent that follows the same rules.
 
-Everything is temporary: nothing is written into the game's saves, and RESET ALL (or quitting) undoes it.
+## What was tested, and how
+
+The engine, the menu and the launcher have automatic tests. GOJO's and SUKUNA's techniques, the panel, the combat and the first
+transformations were played in game; VEGETA too, in one session with the new menu. The KEYS page, JOTARO, DIO and time stopped were
+tested **off game only** so far.

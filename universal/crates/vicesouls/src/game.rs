@@ -46,6 +46,9 @@ pub fn start() {
         .with_max_level(tracing::Level::INFO)
         .try_init();
     crate::log::line(&format!("mod menu enabled: {}", larp_modmenu::enabled()));
+    if larp_modmenu::enabled() {
+        crate::combat::start();
+    }
     watch_keys();
 }
 
@@ -92,7 +95,11 @@ fn watch_keys() {
         let mut keys = larp_modmenu::keys::Watch::default();
         loop {
             std::thread::sleep(Duration::from_millis(10));
-            for key in keys.look(focused(), down) {
+            let ours = focused();
+            // GOKU's FLIGHT (11/12): the moving keys held, read here as the game's own reading of the keyboard is not
+            // ours in this mode.
+            larp_modmenu::features::move_keys_in(|k| ours && down(u16::from(k)));
+            for key in keys.look(ours, down) {
                 larp_modmenu::key_event(key);
             }
         }

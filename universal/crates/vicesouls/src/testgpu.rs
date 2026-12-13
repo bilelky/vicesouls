@@ -120,6 +120,18 @@ impl Gpu {
         }
     }
 
+    /// Each row of a colour texture cleared to its own colour (`film.rs`).
+    pub fn clear_rows(&self, r: &ID3D12Resource, format: DXGI_FORMAT, rows: &[[f32; 4]]) {
+        unsafe {
+            let h = self.rtv.GetCPUDescriptorHandleForHeapStart();
+            self.device.CreateRenderTargetView(r, Some(&D3D12_RENDER_TARGET_VIEW_DESC { Format: format, ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D, ..Default::default() }), h);
+            let right = r.GetDesc().Width as i32;
+            for (y, c) in rows.iter().enumerate() {
+                self.list.ClearRenderTargetView(h, c, Some(&[RECT { left: 0, top: y as i32, right, bottom: y as i32 + 1 }]));
+            }
+        }
+    }
+
     /// Rectangles (left, top, right, bottom, depth) of a D32 depth texture cleared.
     pub fn clear_depth(&self, r: &ID3D12Resource, rects: &[(i32, i32, i32, i32, f32)]) {
         unsafe {
