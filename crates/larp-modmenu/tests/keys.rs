@@ -139,7 +139,7 @@ fn a_key_is_changed_in_the_menu_and_kept() {
     board.press(&[BACK]);
     board.go_to("SETTINGS");
     board.press(&[ENTER]);
-    board.go_to("KEYS OF GOKU");
+    board.go_to("KEYS OF THE FIGHTERS");
     board.press(&[ENTER]);
     board.go_to("DASH / DODGE");
     board.press(&[ENTER]);

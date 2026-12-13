@@ -1,5 +1,5 @@
 //! LOCAL (VICE SOULS, 13/12/2026): each character's keys, chosen by the player in the menu (GOJO SATORU > KEYS, SUKUNA >
-//! KEYS, SETTINGS > KEYS OF GOKU) and kept in the file `LARP_MOD_KEYS` names.
+//! KEYS, SETTINGS > KEYS OF THE FIGHTERS) and kept in the file `LARP_MOD_KEYS` names.
 //!
 //! A key is a Windows virtual key (the letter as the keyboard's layout names it), with [`KEY_SHIFT`] and [`KEY_CTRL`]
 //! added when it is pressed with them. Only what differs from the first keys is written, so a first key that follows the

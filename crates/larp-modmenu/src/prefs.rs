@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// The families of his sounds: the key in the file, the name in the menu. The first is over all the others.
 pub const FAMILIES: [(&str, &str); 10] = [
-    ("general", "ALL OF GOKU"),
+    ("general", "ALL THE FIGHTERS"),
     ("voices", "VOICES"),
     ("cries", "FIGHT CRIES"),
     ("effects", "SOUND EFFECTS"),
