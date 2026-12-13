@@ -218,11 +218,13 @@ pub(crate) enum ToggleId {
     Feature(crate::features::Feature),
     /// GOKU's ki without end (kept in his settings' file).
     FreeKi,
-    /// A form taken at once, without its transformation (its index in `features::GOKU_FORMS`).
+    /// A form taken at once, without its transformation (its index in `fighters::FORMS`).
     Form(u8),
+    /// A fighter played, in his first form (his index in `fighters::FIGHTERS`).
+    Fighter(u8),
     /// The tools of the ADVANCED page shown.
     Advanced,
-    /// A fight against another GOKU (`battle`).
+    /// A fight against another fighter (`battle`).
     Battle,
 }
 
@@ -326,7 +328,10 @@ pub(crate) static ADVANCED: std::sync::atomic::AtomicBool = std::sync::atomic::A
 
 /// Who may be played, one at a time. A character added to the mod gets his line here and his forms below.
 const CHARACTER_ITEMS: &[Item] = &[
-    Item { label: "GOKU", kind: Kind::Toggle(ToggleId::Feature(Feature::GokuSkin)) },
+    Item { label: "GOKU", kind: Kind::Toggle(ToggleId::Fighter(0)) },
+    Item { label: "VEGETA", kind: Kind::Toggle(ToggleId::Fighter(1)) },
+    Item { label: "JOTARO", kind: Kind::Toggle(ToggleId::Fighter(2)) },
+    Item { label: "DIO", kind: Kind::Toggle(ToggleId::Fighter(3)) },
     Item { label: "GOJO SATORU", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoSkin)) },
     Item { label: "SUKUNA", kind: Kind::Toggle(ToggleId::Feature(Feature::SukunaSkin)) },
     page("GOJO, HIS TECHNIQUES", PageId::Gojo),
@@ -870,13 +875,16 @@ pub(crate) fn rows(page: PageId) -> Vec<Row> {
         PageId::Advanced => own.chain(TRAINER.iter().filter(|_| full_menu()).map(|i| Row { label: i.label.to_owned(), kind: i.kind })).collect(),
         PageId::Transformations => {
             // His forms by name, the one he has marked: taken at once. Then the two commands, with their scenes.
-            let forms = crate::features::GOKU_FORMS.iter().enumerate().map(|(i, (name, ..))| Row {
-                label: (*name).to_owned(),
-                kind: if cfg!(test) || crate::features::goku_form_path(i).is_some() { Kind::Toggle(ToggleId::Form(i as u8)) } else { Kind::Unavailable("MODEL NOT FOUND") },
+            let his = crate::fighters::of(crate::features::goku_form());
+            let forms = his.range().map(|i| Row {
+                label: crate::fighters::form(i).name.to_owned(),
+                kind: if cfg!(test) || crate::features::form_there(i) { Kind::Toggle(ToggleId::Form(i as u8)) } else { Kind::Unavailable("MODEL NOT FOUND") },
             });
             let asked = [("TRANSFORM (WITH ITS SCENE)", FunAction::GokuTransform), ("POWER DOWN", FunAction::GokuPowerDown)];
             forms.chain(asked.map(|(label, f)| Row { label: label.to_owned(), kind: Kind::Action(ActionId::Fun(f)) })).collect()
         }
+        // What another fighter has not of GOKU's own techniques is not offered.
+        PageId::Commands | PageId::Extras => own.filter(|r| !matches!(r.kind, Kind::Action(ActionId::Fun(f)) if !crate::features::his(f))).collect(),
         PageId::Spawner => {
             let mut rows = vec![Row { label: String::new(), kind: Kind::Info(InfoId::Spawn) }];
             let categories = crate::catalogue::categories();
@@ -1086,15 +1094,15 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             _ => "",
         },
         Kind::Toggle(t) => match t {
-            ToggleId::Feature(F::GokuSkin) if !crate::characters::there("goku") => "HIS FILES ARE NOT INSTALLED",
+            ToggleId::Fighter(i) if !crate::fighters::FIGHTERS[i as usize].there() => "HIS FILES ARE NOT INSTALLED",
             ToggleId::Feature(F::GojoSkin) if !crate::characters::there("gojo") => "HIS FILES ARE NOT INSTALLED",
             ToggleId::Feature(F::SukunaSkin) if !crate::characters::there("sukuna") => "HIS FILES ARE NOT INSTALLED",
-            ToggleId::Feature(F::GokuSkin | F::GojoSkin | F::SukunaSkin) => "ONE CHARACTER AT A TIME, AGAIN : YOURSELF",
+            ToggleId::Fighter(_) | ToggleId::Feature(F::GojoSkin | F::SukunaSkin) => "ONE CHARACTER AT A TIME, AGAIN : YOURSELF",
             ToggleId::Feature(F::NoRagdoll) => "THE GAME NEVER MAKES YOU FALL",
             ToggleId::GodMode => "THE GAME CANNOT HURT YOU",
             ToggleId::FreeKi => "NOTHING COSTS KI",
             ToggleId::Form(_) => "TAKEN AT ONCE, WITHOUT ITS SCENE",
-            ToggleId::Battle => "PLAY GOKU FIRST",
+            ToggleId::Battle => "PLAY GOKU, VEGETA, JOTARO OR DIO FIRST",
             ToggleId::Advanced => "ADDS THE ADVANCED PAGE TO THE MENU",
             _ => "",
         },

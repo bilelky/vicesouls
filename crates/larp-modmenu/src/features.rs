@@ -5,6 +5,7 @@
 //! character, gets it again within a second). Everything is temporary: off, or Reset All, gives the title its
 //! own state back; nothing is saved.
 
+use crate::fighters::{self, FORMS};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
@@ -948,54 +949,46 @@ pub(crate) fn sukuna_look_label() -> String {
     SUKUNA_LOOKS[at].0.to_owned()
 }
 
-/// GOKU's forms (11/12): each a model made by tools/import-gta5-ped.py from MetaGTA's Goku (its hair and outfit
-/// drawables), found beside GOJO's (`characters\gojo\models\gojo.vmdl` gives `characters\goku\models\<file>`):
-/// (name, file, the aura's colour, linear RGB; black: none).
-pub const GOKU_FORMS: [(&str, &str, [f32; 3]); 9] = [
-    ("BASE", "goku.vmdl", [0.0, 0.0, 0.0]),
-    ("SUPER SAIYAN", "goku-ssj.vmdl", [1.0, 0.82, 0.18]),
-    ("SUPER SAIYAN 2", "goku-ssj2.vmdl", [1.0, 0.86, 0.22]),
-    ("SUPER SAIYAN 3", "goku-ssj3.vmdl", [1.0, 0.8, 0.15]),
-    ("SUPER SAIYAN 4", "goku-ssj4.vmdl", [1.0, 0.25, 0.12]),
-    ("SUPER SAIYAN GOD", "goku-god.vmdl", [1.0, 0.22, 0.3]),
-    ("SUPER SAIYAN BLUE", "goku-blue.vmdl", [0.2, 0.7, 1.0]),
-    ("ULTRA INSTINCT SIGN", "goku-ui.vmdl", [0.6, 0.7, 1.0]),
-    ("MASTERED ULTRA INSTINCT", "goku-mui.vmdl", [0.85, 0.9, 1.0]),
-];
-/// Every form may be drawn by BT3's own models, prepared from the player's own files by tools/providers/bt3_models.py into
-/// `characters\goku\models\bt3`, under the same names: the first five from the game, the four modern ones from the characters
-/// he chose in his modded copy (13/12). A file taken away gives our own model back.
-const BT3_FORMS: usize = GOKU_FORMS.len();
-/// From this one on they are the modded copy's.
-const MODDED_FORMS: usize = 5;
-
-/// BT3's model of GOKU's form `i`, if it is there.
+/// The BT3 fighters' forms (`crate::fighters`), GOKU's first: each may be drawn by BT3's own model, prepared from the
+/// player's own files by tools/providers/bt3_models.py into `characters\<who>\models\bt3`; GOKU's have ours too, under the
+/// same names (11/12, made by tools/import-gta5-ped.py from MetaGTA's Goku): a file taken away gives our own model back.
+/// BT3's model of form `i`, if it is there.
 fn bt3_form_path(i: usize) -> Option<std::ffi::OsString> {
-    let (_, file, _) = GOKU_FORMS.get(i)?;
-    let path = goku_models()?.join("bt3").join(file);
+    let path = models(i)?.join("bt3").join(FORMS.get(i)?.file);
     path.is_file().then(|| path.into_os_string())
 }
 
-/// Whether GOKU's form `i` is drawn by BT3's model now.
+/// Whether form `i` is wanted drawn by BT3's model: as the player chose, or there is no other.
+fn bt3_wanted(i: usize) -> bool {
+    MODEL.get() || own_form_path(i).is_none()
+}
+
+/// Whether form `i` is drawn by BT3's model now.
 fn bt3_drawn(i: usize) -> bool {
-    MODEL.get() && bt3_form_path(i).is_some()
+    bt3_wanted(i) && bt3_form_path(i).is_some()
 }
 
 /// The nodes of the model the player is drawn with, when it has its own ([`crate::nodes`]).
 pub fn goku_nodes() -> Option<std::sync::Arc<crate::nodes::Nodes>> {
-    if !is_set(Feature::GokuSkin) || !MODEL.get() {
+    if !is_set(Feature::GokuSkin) || !bt3_wanted(goku_shown()) {
         return crate::nodes::filmed();
     }
     crate::nodes::of(std::path::Path::new(&bt3_form_path(goku_shown())?))
 }
 
-/// The look GOKU's form `i` is drawn with now (an index for [`gojo_look_path`]), if its model is there.
+/// The look form `i` is drawn with now (an index for [`gojo_look_path`]), if its model is there.
 pub(crate) fn look_of(i: usize) -> Option<usize> {
     let first = GOJO_LOOKS.len() + SUKUNA_LOOKS.len();
     if bt3_drawn(i) {
-        return Some(first + GOKU_FORMS.len() + i);
+        return Some(first + FORMS.len() + i);
     }
-    goku_form_path(i).map(|_| first + i)
+    own_form_path(i).map(|_| first + i)
+}
+
+/// The look of the Stand of form `i`'s fighter.
+pub(crate) fn stand_look(i: usize) -> usize {
+    let who = fighters::of(i);
+    GOJO_LOOKS.len() + SUKUNA_LOOKS.len() + 2 * FORMS.len() + fighters::FIGHTERS.iter().position(|f| f == who).unwrap_or(0)
 }
 
 /// The looks to have read before they are asked for: the other forms' models of BT3's, the nearest to his first, and
@@ -1004,19 +997,21 @@ pub fn looks_ahead() -> Vec<usize> {
     if !is_set(Feature::GokuSkin) {
         return Vec::new();
     }
-    if !MODEL.get() {
+    let at = goku_shown();
+    if !bt3_wanted(at) {
         // Ours: the one the other is about to take.
         return crate::battle::next_any().and_then(look_of).into_iter().collect();
     }
-    let at = goku_shown();
-    let mut forms: Vec<usize> = (0..BT3_FORMS).filter(|i| bt3_form_path(*i).is_some()).collect();
+    let mut forms: Vec<usize> = fighters::of(at).range().filter(|i| !fighters::of(at).costumes() && bt3_form_path(*i).is_some()).collect();
     forms.sort_by_key(|i| i.abs_diff(at));
+    // The one the other is about to take, if it is another fighter's.
+    forms.extend(crate::battle::next_any().filter(|i| !fighters::of(at).range().contains(i)));
     forms.into_iter().filter(|i| nodes_of(*i).is_some()).filter_map(look_of).collect()
 }
 
 /// The nodes of the model form `i` is drawn with, when it has its own.
 pub(crate) fn nodes_of(i: usize) -> Option<std::sync::Arc<crate::nodes::Nodes>> {
-    if !MODEL.get() {
+    if !bt3_wanted(i) {
         return None;
     }
     crate::nodes::of(std::path::Path::new(&bt3_form_path(i)?))
@@ -1036,32 +1031,82 @@ pub(crate) fn flip_model() {
 /// The menu's MODEL SOURCE: which model this form has, and why when it is not the one asked for.
 pub(crate) fn model_label() -> String {
     let i = goku_shown();
-    match (MODEL.get(), bt3_form_path(i).is_some()) {
+    match (bt3_wanted(i), bt3_form_path(i).is_some()) {
         (false, _) => "CURRENT",
-        (true, true) if i < MODDED_FORMS => "BT3 ORIGINAL",
+        (true, true) if !fighters::form(i).modded => "BT3 ORIGINAL",
         (true, true) => "BT3 MODDED",
         (true, false) => "CURRENT (BT3 FILE NOT FOUND)",
     }
     .to_owned()
 }
 
-/// The form GOKU has taken (an index of [`GOKU_FORMS`]).
+/// The form he has taken (an index of [`FORMS`]): whose it is says which fighter he plays.
 static GOKU_FORM: AtomicU32 = AtomicU32::new(0);
 
-/// The model file of GOKU's form `i`, if it is there.
-pub fn goku_form_path(i: usize) -> Option<std::ffi::OsString> {
-    let (_, file, _) = GOKU_FORMS.get(i)?;
-    let path = goku_models()?.join(file);
+/// Our own model of form `i` (GOKU's alone), if it is there.
+fn own_form_path(i: usize) -> Option<std::ffi::OsString> {
+    if !fighters::of(i).ours {
+        return None;
+    }
+    let path = models(i)?.join(FORMS.get(i)?.file);
     path.is_file().then(|| path.into_os_string())
 }
 
-fn goku_models() -> Option<std::path::PathBuf> {
-    Some(crate::characters::root()?.join("goku").join("models"))
+/// Whether form `i` can be taken: a model of it is there.
+pub fn form_there(i: usize) -> bool {
+    own_form_path(i).is_some() || bt3_form_path(i).is_some()
 }
 
-/// The form GOKU has taken.
+fn models(i: usize) -> Option<std::path::PathBuf> {
+    Some(crate::characters::root()?.join(fighters::of(i).folder).join("models"))
+}
+
+/// The form he has taken.
 pub fn goku_form() -> usize {
-    (GOKU_FORM.load(Ordering::Relaxed) as usize).min(GOKU_FORMS.len() - 1)
+    (GOKU_FORM.load(Ordering::Relaxed) as usize).min(FORMS.len() - 1)
+}
+
+/// Fighter `i` of `fighters::FIGHTERS` played, in his first form, or nobody when he is already. Whether he is now.
+pub(crate) fn play_fighter(i: usize) -> bool {
+    let Some(f) = fighters::FIGHTERS.get(i) else { return false };
+    let on = !plays_fighter(i);
+    if on {
+        set_goku_form(f.first);
+    }
+    set(Feature::GokuSkin, on);
+    one_skin(Feature::GokuSkin, on);
+    on
+}
+
+/// Whether the fighter of the form taken has `f`: each of GOKU's own techniques is the one of another's panel that answers
+/// for it (`forms::Form::commands`), or nothing.
+pub fn his(f: FunAction) -> bool {
+    let form = goku_form();
+    let Some(name) = commanded(f).filter(|_| form >= fighters::FIGHTERS[0].forms) else { return true };
+    crate::forms::form(form).is_some_and(|its| match f {
+        FunAction::GokuKamehameha => its.kame.is_some(),
+        FunAction::GokuSuperKamehameha if its.superkame.is_some() => true,
+        _ => its.commands.iter().any(|c| c.0 == name),
+    })
+}
+
+/// The files' name of a technique that is GOKU's own.
+pub fn commanded(f: FunAction) -> Option<&'static str> {
+    Some(match f {
+        FunAction::GokuKamehameha => "kame",
+        FunAction::GokuSuperKamehameha => "superkame",
+        FunAction::GokuInstantKamehameha => "instant",
+        FunAction::GokuSpiritBomb => "spirit_bomb",
+        FunAction::GokuKiai => "kiai",
+        FunAction::GokuTeleport => "teleport",
+        FunAction::GokuKick => "kick",
+        _ => return None,
+    })
+}
+
+/// Whether fighter `i` is the one worn.
+pub(crate) fn plays_fighter(i: usize) -> bool {
+    is_set(Feature::GokuSkin) && fighters::FIGHTERS.get(i).is_some_and(|f| f == fighters::of(goku_form()))
 }
 
 /// The form he is drawn in for the length of a scene, whatever he has taken (u32::MAX: his own).
@@ -1069,43 +1114,47 @@ static GOKU_SHOWN: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// SUPER SPIRIT BOMB turns him SUPER SAIYAN while it lasts: his look alone, his moves and gauges stay his form's.
 pub fn show_form(i: Option<usize>) {
-    GOKU_SHOWN.store(i.filter(|i| goku_form_path(*i).is_some()).map_or(u32::MAX, |i| i as u32), Ordering::Relaxed);
+    GOKU_SHOWN.store(i.filter(|i| form_there(*i)).map_or(u32::MAX, |i| i as u32), Ordering::Relaxed);
 }
 
 /// The form GOKU is drawn in.
 pub fn goku_shown() -> usize {
-    Some(GOKU_SHOWN.load(Ordering::Relaxed) as usize).filter(|i| *i < GOKU_FORMS.len()).unwrap_or_else(goku_form)
+    Some(GOKU_SHOWN.load(Ordering::Relaxed) as usize).filter(|i| *i < FORMS.len()).unwrap_or_else(goku_form)
 }
 
 /// GOKU takes form `i` (the game adapter, at a transformation; the menu's GOKU FORM).
 pub fn set_goku_form(i: usize) {
-    GOKU_FORM.store(i.min(GOKU_FORMS.len() - 1) as u32, Ordering::Relaxed);
+    GOKU_FORM.store(i.min(FORMS.len() - 1) as u32, Ordering::Relaxed);
 }
 
-/// The next form along [`GOKU_FORMS`] whose model is there (back for a negative `step`), from `from`.
+/// The next of the same fighter's forms whose model is there (back for a negative `step`), from `from`.
 pub fn goku_next_form(from: usize, step: i32) -> usize {
-    let n = GOKU_FORMS.len() as i32;
-    let mut at = from as i32;
+    let his = fighters::of(from).range();
+    let n = his.len() as i32;
+    let mut at = (from - his.start) as i32;
     for _ in 0..n {
         at = (at + step.signum()).rem_euclid(n);
-        if goku_form_path(at as usize).is_some() {
-            return at as usize;
+        if form_there(his.start + at as usize) {
+            return his.start + at as usize;
         }
     }
     from
 }
 
 /// Who is played now, for the menu.
-pub(crate) fn played() -> &'static str {
+pub(crate) fn played() -> String {
     if goku_skin() {
-        GOKU_FORMS[goku_form()].0
-    } else if is_set(Feature::GojoSkin) {
+        let form = goku_form();
+        return format!("{}, {}", fighters::of(form).name, fighters::form(form).name);
+    }
+    if is_set(Feature::GojoSkin) {
         "GOJO SATORU"
     } else if sukuna_skin() {
         "SUKUNA"
     } else {
         "YOURSELF"
     }
+    .to_owned()
 }
 
 /// GOKU flies (FLIGHT on): the pads' left stick and triggers and the keyboard's moving keys are his, as NO-CLIP's.
@@ -1277,6 +1326,11 @@ pub const DASH_KEY: u8 = 0x4E;
 
 /// The keys of the fight (virtual keys): [`RECHARGE_KEY`] the recharge; W the ki (Shift when it goes down: the volley; Ctrl: KIAI, not the fight's),
 /// V the blows under Ctrl, or alone once he fights, as the left click.
+/// The keys of the fight held, for a film of one.
+pub fn film_holds(buttons: u32) {
+    FIGHT_KEYS.store(buttons, Ordering::Relaxed);
+}
+
 fn fight_keys_in(free: bool, down: &impl Fn(u8) -> bool) {
     use crate::remote::{CHARGE, DODGE, GUARD, KI, STRIKE, VOLLEY};
     let was = FIGHT_KEYS.load(Ordering::Relaxed);
@@ -1416,7 +1470,10 @@ fn gojos_own_look() -> usize {
 pub fn gojo_look_path(i: usize) -> Option<std::ffi::OsString> {
     if i >= GOJO_LOOKS.len() + SUKUNA_LOOKS.len() {
         let i = i - GOJO_LOOKS.len() - SUKUNA_LOOKS.len();
-        return if i < GOKU_FORMS.len() { goku_form_path(i) } else { bt3_form_path(i - GOKU_FORMS.len()) };
+        if let Some(who) = i.checked_sub(2 * FORMS.len()) {
+            return crate::stands::model_path(fighters::FIGHTERS.get(who)?.first).map(Into::into);
+        }
+        return if i < FORMS.len() { own_form_path(i) } else { bt3_form_path(i - FORMS.len()) };
     }
     if i >= GOJO_LOOKS.len() {
         return sukuna_look_path(i - GOJO_LOOKS.len());

@@ -21,8 +21,8 @@ use larp_modmenu::scene::{JOINTS, Scene, joint_id};
 const MOST: usize = 8;
 const SLOTS: usize = 8;
 /// Most segments a model has (04/12: 16 for the body, head and hands, 30 for the fingers' bones; 12/12: a body with
-/// its own nodes has one a node).
-pub(crate) const MAX_SEGMENTS: usize = 64;
+/// its own nodes has one a node; 13/12: the Storm games' bodies have up to 215, of which nothing hangs on the last).
+pub(crate) const MAX_SEGMENTS: usize = 192;
 /// One guard's bone constants: up to [`MAX_SEGMENTS`] segments of three float4 rows, 256-byte aligned for a root CBV.
 const BONES_BYTES: usize = MAX_SEGMENTS * 48;
 const BONES_STRIDE: usize = BONES_BYTES.next_multiple_of(256);
@@ -30,6 +30,76 @@ const BONES_STRIDE: usize = BONES_BYTES.next_multiple_of(256);
 pub(crate) const VERTEX_BYTES: usize = 44;
 /// A vertex in a version 1 file: the same without texture coordinates and tile.
 const VERTEX_BYTES_V1: usize = 32;
+
+/// The constants of one draw in the scene (`Draw` in inscene.rs's shader), for both drawings (the emulator's and the
+/// plugin's): two matrices, three float4s, then eight float4s a segment: its rows now, its rows at the picture before, its
+/// bind axis, its fitting. A glow reads the first two segments only and takes no more room than them.
+pub(crate) const HEAD: usize = 44;
+pub(crate) const SEGMENT: usize = 32;
+pub(crate) const MODEL_STRIDE: usize = ((HEAD + MAX_SEGMENTS * SEGMENT) * 4).next_multiple_of(256);
+pub(crate) const GLOW_STRIDE: usize = ((HEAD + 2 * SEGMENT) * 4).next_multiple_of(256);
+
+/// What every draw of a picture shares.
+pub(crate) struct Shared {
+    pub clip: [[f32; 4]; 4],
+    pub prev_clip: [[f32; 4]; 4],
+    pub jitter: [f32; 4],
+    pub copied: [f32; 4],
+}
+
+impl Shared {
+    fn head(&self, look: [f32; 4], segments: usize) -> Vec<f32> {
+        let mut c = vec![0f32; HEAD + segments * SEGMENT];
+        c[0..16].copy_from_slice(self.clip.as_flattened());
+        c[16..32].copy_from_slice(self.prev_clip.as_flattened());
+        c[32..36].copy_from_slice(&self.jitter);
+        c[36..40].copy_from_slice(&look);
+        c[40..44].copy_from_slice(&self.copied);
+        c
+    }
+
+    /// A character's.
+    pub(crate) fn character(&self, look: [f32; 4], model: &Vmdl, bind: &[([V3; 3], V3)], rows: &ActorRows) -> Vec<f32> {
+        let mut c = self.head(look, rows.rows.len().min(MAX_SEGMENTS));
+        for (i, s) in c[HEAD..].chunks_exact_mut(SEGMENT).enumerate() {
+            s[..12].copy_from_slice(&rows.rows[i]);
+            s[12..24].copy_from_slice(rows.prev_rows.get(i).unwrap_or(&rows.rows[i]));
+            let (Some((frame, origin)), Some(&k)) = (bind.get(i), rows.fit.get(i)) else { continue };
+            let x = frame[0];
+            let j = model.segments[i];
+            let d = sub(model.joints[j[1] as usize], model.joints[j[0] as usize]);
+            let length = dot(d, d).sqrt();
+            s[24..28].copy_from_slice(&[x[0], x[1], x[2], dot(x, *origin)]);
+            s[28..30].copy_from_slice(&[k, if k != 1.0 { length } else { 0.0 }]);
+        }
+        c
+    }
+
+    /// A rigid model's, whole on its first segment: its matrix about each camera.
+    pub(crate) fn prop(&self, look: [f32; 4], at: &[[f32; 4]; 3], camera: V3, prev_camera: V3) -> Vec<f32> {
+        let mut c = self.head(look, 2);
+        for (r, row) in at.iter().enumerate() {
+            c[HEAD + r * 4..HEAD + 4 + r * 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - camera[r]]);
+            c[HEAD + 12 + r * 4..HEAD + 16 + r * 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - prev_camera[r]]);
+        }
+        c
+    }
+
+    /// A glow's: its five rows, the last two where a second segment has its first.
+    pub(crate) fn glow(&self, look: [f32; 4], now: &[f32; 20], before: &[f32; 20]) -> Vec<f32> {
+        let mut c = self.head(look, 2);
+        for (from, rows) in [(HEAD, now), (HEAD + 12, before)] {
+            c[from..from + 12].copy_from_slice(&rows[..12]);
+            c[from + SEGMENT..from + SEGMENT + 8].copy_from_slice(&rows[12..]);
+        }
+        c
+    }
+}
+
+/// How the shader takes a model's picture: 0 it has none, 1 lit, 2 cel shaded (a model with nodes of its own).
+pub(crate) fn shaded(model: &Vmdl) -> f32 {
+    model.atlas.as_ref().map_or(0.0, |_| if model.own.is_some() { 2.0 } else { 1.0 })
+}
 
 /// A prepared model, read from a .vmdl.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +110,9 @@ pub(crate) struct Vmdl {
     /// to the joint in the fourth byte), and that joint (0 otherwise).
     pub segments: Vec<[u8; 4]>,
     /// Vertices, [`VERTEX_BYTES`] each: position, normal, colour (RGBA8), segments and weights (four bytes), texture
-    /// coordinates (two f32), atlas tile (255: none) and three bytes of padding.
+    /// coordinates (two f32), atlas tile (255: none), then for a body with nodes of its own its ramp + 1 (255: what
+    /// it shows away from the light is a picture, not a ramp), the tile of the ramps or of that picture, and 1 where two
+    /// more segments and their weights are in the colour's place (4 a vertex).
     pub vertices: Vec<u8>,
     pub indices: Vec<u32>,
     /// The colour textures (version 2): tile size, columns, rows, RGBA8 texels row by row.
@@ -328,9 +400,26 @@ fn own_rows(own: &Own, model: &Vmdl, bind: &[([V3; 3], V3)], at: Posed) -> Optio
         },
         None => by_places(at.joints)?,
     };
-    let cur = larp_modmenu::nodes::posed(&own.nodes, &turns, root);
+    // What its clip puts out of place or stretches, by how much of it is drawn.
+    let bent = match at.turned.filter(|t| sound(t) && !t.bent.is_empty()) {
+        Some(t) => larp_modmenu::nodes::bent_between(&own.nodes, &[], &t.bent, t.weight * t.nodes.as_ref().map_or(0.0, |n| n.1)),
+        None => Vec::new(),
+    };
+    let cur = larp_modmenu::nodes::posed_bent(&own.nodes, &turns, &bent, root);
     let each: Vec<usize> = (0..turns.len()).collect();
-    Some(rows_from_rotations(&own.rest, &cur, &each, at.camera))
+    let mut rows = rows_from_rotations(&own.rest, &cur, &each, at.camera);
+    for x in &bent {
+        let k = usize::from(x.node);
+        let (Some(row), true) = (rows.get_mut(k), x.by.iter().flatten().all(|v| v.is_finite())) else { continue };
+        let (rest, to) = (own.rest[k].1, sub(cur[k].1, at.camera));
+        for r in 0..3 {
+            let was = [row[r * 4], row[r * 4 + 1], row[r * 4 + 2]];
+            let m: V3 = std::array::from_fn(|c| (0..3).map(|i| was[i] * x.by[i][c]).sum());
+            row[r * 4..r * 4 + 3].copy_from_slice(&m);
+            row[r * 4 + 3] = to[r] - dot(m, rest);
+        }
+    }
+    Some(rows)
 }
 
 /// `rows` taken by `weight` to those of the bones `cur` (at rest in `rest`), `bones[i]` being that of segment `i`.
@@ -360,9 +449,18 @@ fn take_rows(rest: &[([f32; 4], V3)], cur: &[([f32; 4], V3)], bones: &[usize], c
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Atlas {
     pub tile: u32,
+    /// How high a tile is, as wide or not.
+    pub high: u32,
     pub columns: u32,
     pub rows: u32,
     pub texels: Vec<u8>,
+}
+
+impl Atlas {
+    /// Its tiles' size as the shader takes it: the width, and 4 096 times the height of those that are not square.
+    pub(crate) fn size(&self) -> f32 {
+        (self.tile + if self.high == self.tile { 0 } else { self.high * 4096 }) as f32
+    }
 }
 
 impl Vmdl {
@@ -413,6 +511,9 @@ impl Vmdl {
         if verts.chunks(VERTEX_BYTES).any(|v| v[28] as usize >= segments || v[29] as usize >= segments) {
             return Err("a vertex bound to a missing segment".into());
         }
+        if verts.chunks(VERTEX_BYTES).any(|v| v[43] == 1 && (v[24] as usize >= segments || v[25] as usize >= segments)) {
+            return Err("a vertex bound to a missing further segment".into());
+        }
         at += vertices * stride;
         let idx: Vec<u32> = b.get(at..at + indices * 4).ok_or("short file")?.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
         if idx.iter().any(|&i| i as usize >= vertices) {
@@ -420,18 +521,20 @@ impl Vmdl {
         }
         at += indices * 4;
         let atlas = if version == 2 {
-            let (tile, columns, rows) = (u32_at(at)?, u32_at(at + 4)?, u32_at(at + 8)?);
-            if !(1..=4096).contains(&tile) || !(1..=16).contains(&columns) || !(1..=16).contains(&rows) {
+            let (size, columns, rows) = (u32_at(at)?, u32_at(at + 4)?, u32_at(at + 8)?);
+            // Its high half: how high a tile is, where it is not as wide.
+            let (tile, high) = (size & 0xFFFF, if size >> 16 == 0 { size } else { size >> 16 });
+            if !(1..=4095).contains(&tile) || !(1..=4095).contains(&high) || !(1..=16).contains(&columns) || !(1..=16).contains(&rows) {
                 return Err(format!("unexpected atlas: tiles of {tile}, {columns} x {rows}"));
             }
-            let bytes = (tile * columns * tile * rows * 4) as usize;
+            let bytes = tile as usize * columns as usize * high as usize * rows as usize * 4;
             let texels = b.get(at + 12..at + 12 + bytes).ok_or("short atlas")?.to_vec();
             let tiles = columns * rows;
             if verts.chunks(VERTEX_BYTES).any(|v| v[40] != 255 && u32::from(v[40]) >= tiles) {
                 return Err("a vertex on a missing atlas tile".into());
             }
             at += 12 + bytes;
-            Some(Atlas { tile, columns, rows, texels })
+            Some(Atlas { tile, high, columns, rows, texels })
         } else {
             None
         };
@@ -444,7 +547,7 @@ impl Vmdl {
             let len = u32_at(at + 4)? as usize;
             let text = std::str::from_utf8(b.get(at + 8..at + 8 + len).ok_or("short NODE block")?).map_err(|e| format!("NODE block not UTF-8: {e}"))?;
             let tiles = atlas.as_ref().map_or(0, |a| a.columns * a.rows);
-            if verts.chunks(VERTEX_BYTES).any(|v| u32::from(v[42]) >= tiles || u32::from(v[41]) > atlas.as_ref().map_or(0, |a| a.tile)) {
+            if verts.chunks(VERTEX_BYTES).any(|v| u32::from(v[42]) >= tiles || u32::from(v[41]) > atlas.as_ref().map_or(0, |a| a.high.max(if v[41] == 255 { 255 } else { 0 }))) {
                 return Err("a vertex without its ramp".into());
             }
             Some(Own::parse(text, &segs, &verts, idx.len())?)
@@ -758,7 +861,7 @@ pub(crate) fn quat_matrix(q: [f32; 4]) -> [[f32; 3]; 3] {
 
 const SOURCE: &str = r#"
 #define RS "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), CBV(b0), RootConstants(num32BitConstants=16, b1)"
-cbuffer Bones : register(b0) { float4 bones[192]; };
+cbuffer Bones : register(b0) { float4 bones[576]; };
 cbuffer View : register(b1) { row_major float4x4 clip; };
 struct I { float3 p : POSITION; float3 n : NORMAL; float4 c : COLOR; uint2 s : BLENDINDICES; float2 w : BLENDWEIGHT; };
 struct V { float4 at : SV_Position; float3 n : NORMAL; float4 c : COLOR; };
@@ -1067,7 +1170,7 @@ mod tests {
             let m = Vmdl::parse(&std::fs::read(&path).expect("readable")).unwrap_or_else(|e| panic!("{var}: {e}"));
             assert!(frames(&m.joints, &m.segments).is_some(), "{var}: its bind joints make frames");
             if let Some(a) = &m.atlas {
-                assert_eq!(a.texels.len() as u32, a.tile * a.columns * a.tile * a.rows * 4);
+                assert_eq!(a.texels.len() as u32, a.tile * a.columns * a.high * a.rows * 4);
             }
         }
     }
@@ -1451,7 +1554,7 @@ mod tests {
         let joints = skel.joints(pose).unwrap();
         let world = skel.fk(pose);
         let moved = (1..JOINTS.len()).filter_map(|j| pose.translations[j].map(|t| (j as u8, t))).collect();
-        let turns = larp_modmenu::clips::Turns { rotations: std::array::from_fn(|j| world[j].0), moved, nodes: None, face: Default::default() };
+        let turns = larp_modmenu::clips::Turns { rotations: std::array::from_fn(|j| world[j].0), moved, nodes: None, bent: Vec::new(), face: Default::default() };
         let mut skeleton = title;
         skeleton[0] = place;
         let turned = larp_modmenu::clips::turned(&turns, front, [place[0], place[1], place[2] + joints[0][2]], weight);
@@ -1670,7 +1773,7 @@ mod tests {
                                 let world = t.fk(&t.rest());
                                 let its = read.then(|| nodes.pose(&name, 200.0).map(|p| (own.nodes.fk(&p).iter().map(|b| b.0).collect::<Vec<_>>(), 1.0))).flatten();
                                 assert_eq!(its.is_some(), read, "{name}");
-                                let turns = larp_modmenu::clips::Turns { rotations: std::array::from_fn(|j| world[j].0), moved: Vec::new(), nodes: its, face: Default::default() };
+                                let turns = larp_modmenu::clips::Turns { rotations: std::array::from_fn(|j| world[j].0), moved: Vec::new(), bent: Vec::new(), nodes: its, face: Default::default() };
                                 let mut joints = title;
                                 let mut turned = larp_modmenu::clips::turned(&turns, [0.0, 1.0], place, w);
                                 turned.over = Some(Box::new(title));

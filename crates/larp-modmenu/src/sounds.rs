@@ -93,24 +93,30 @@ pub enum Answer {
 
 /// Every moment the plugin asks a sound for, beside those the movesets name themselves.
 #[cfg(test)]
-pub const ROLES: [&str; 52] = [
+pub const ROLES: [&str; 55] = [
     "technique_start", "kame_gather", "kame_cry", "kame_beam", "superkame_gather", "superkame_cry", "superkame_beam", "instant_gather", "instant_cry", "instant_beam",
     "spirit_bomb_line", "spirit_bomb_throw_line", "explosion", "explosion_small", "explosion_big", "charge_start", "charge_loop", "charge_cry", "max_power", "max_power_line", "ki_shot",
     "ki_shot_cry", "charged_shot_start", "charged_shot_line", "swing", "swing_heavy", "hit", "hit_heavy", "hit_lift", "hit_slam", "attack_cry", "guarded", "guarded_heavy", "hurt_cry",
     "hurt_heavy_cry", "vanish", "vanish_line", "step", "dash", "dash_line", "flight_up", "flight_down", "flight_fast", "landing", "landing_heavy", "recover", "transform_start",
     "transform_cry", "transform_done", "transform_line", "power_down", "hop",
+    // The name of a beam said in its stance, not as the hands go (VEGETA's FINAL FLASH).
+    "kame_call", "superkame_call", "instant_call",
 ];
 
 /// The moments that are somebody's voice, whoever makes the sound.
 fn speaks(role: &str) -> bool {
-    role.ends_with("_cry") || role.ends_with("_line")
+    role.ends_with("_cry") || role.ends_with("_line") || role.ends_with("_call")
 }
 
 /// The sound for `role` in `style`: its own, else (another KAMEHAMEHA) the form's first one's.
 fn pick<'a>(pack: &'a Pack, role: &str, style: &str) -> Option<(String, &'a Sound)> {
     let has = |role: &str| pack.0.get_key_value(role).filter(|(_, s)| s.styles.is_empty() || s.styles.iter().any(|x| x == style)).map(|(k, s)| (k.clone(), s));
     has(role).or_else(|| {
-        let part = role.strip_prefix("superkame_").or_else(|| role.strip_prefix("instant_"))?;
+        let (beam, part) = role.split_once('_').filter(|r| matches!(r.0, "superkame" | "instant"))?;
+        // Said already, in its stance.
+        if part == "cry" && has(&format!("{beam}_call")).is_some() {
+            return None;
+        }
         has(&format!("kame_{part}"))
     })
 }
@@ -126,22 +132,24 @@ fn answer(folder: &Path, pack: &Pack, role: &str, style: &str, lang: &str, turn:
     Answer::File(Found { path, gain: s.gain, family: s.family, after, role })
 }
 
-/// The player's own sounds, read once.
-fn own() -> Option<&'static (PathBuf, Pack)> {
-    static PACK: OnceLock<Option<(PathBuf, Pack)>> = OnceLock::new();
-    PACK.get_or_init(|| {
-        let folder = crate::clips::goku_folder()?.parent()?.join("voices");
+/// The player's own sounds for the fighter of that style, read once.
+fn own(style: &str) -> Option<&'static (PathBuf, Pack)> {
+    use crate::fighters::{FIGHTERS, of_style};
+    static PACKS: [OnceLock<Option<(PathBuf, Pack)>>; FIGHTERS.len()] = [const { OnceLock::new() }; FIGHTERS.len()];
+    let who = of_style(style);
+    PACKS[FIGHTERS.iter().position(|f| f == who)?].get_or_init(|| {
+        let folder = who.part("voices")?;
         let text = std::fs::read_to_string(folder.join("sounds.toml")).ok()?;
         match parse(&text) {
             Ok((p, wrong)) => {
-                tracing::info!(moments = p.0.len(), "mod menu: GOKU, the player's own sounds read");
+                tracing::info!(moments = p.0.len(), who = who.name, "mod menu: the player's own sounds read");
                 for why in wrong {
-                    tracing::warn!(%why, "mod menu: GOKU, a moment of the sounds file not taken: silent, the others play");
+                    tracing::warn!(%why, who = who.name, "mod menu: a moment of the sounds file not taken: silent, the others play");
                 }
                 Some((folder, p))
             }
             Err(why) => {
-                tracing::warn!(%why, "mod menu: GOKU, sounds file not sound: the plugin's own play");
+                tracing::warn!(%why, who = who.name, "mod menu: sounds file not sound: the plugin's own play");
                 None
             }
         }
@@ -151,15 +159,15 @@ fn own() -> Option<&'static (PathBuf, Pack)> {
 
 /// Whether the player's own sounds are there and wanted: then none of the plugin's own may be heard.
 pub fn wanted() -> bool {
-    crate::features::voices() != 0 && own().is_some()
+    crate::features::voices() != 0 && own(crate::fighters::form(crate::features::goku_form()).key).is_some()
 }
 
-/// What answers `role` for GOKU's form of `style`. Several files for one moment come in turn (never the same twice in a
+/// What answers `role` for the form of `style`. Several files for one moment come in turn (never the same twice in a
 /// row).
 pub fn of(role: &str, style: &str) -> Answer {
     static TURNS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
     let lang = crate::features::voices();
-    let Some((folder, pack)) = own().filter(|_| lang != 0) else { return Answer::Ours };
+    let Some((folder, pack)) = own(style).filter(|_| lang != 0) else { return Answer::Ours };
     let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
     let turn = turns.get_or_insert_with(HashMap::new).entry(role.to_owned()).or_default();
     *turn += 1;
@@ -168,7 +176,7 @@ pub fn of(role: &str, style: &str) -> Answer {
 
 /// When `role` is heard after its gesture began, if the player's own sounds say it.
 pub fn after(role: &str, style: &str) -> Option<u64> {
-    let (_, pack) = own().filter(|_| crate::features::voices() != 0)?;
+    let (_, pack) = own(style).filter(|_| crate::features::voices() != 0)?;
     pick(pack, role, style).map(|(_, s)| s.after_in.get(style).copied().unwrap_or(s.after))
 }
 
@@ -222,8 +230,10 @@ family = "impacts"
         let (p, wrong) = parse(&std::fs::read_to_string(folder.join("sounds.toml")).unwrap()).unwrap();
         assert!(wrong.is_empty(), "{wrong:?}");
         let mut silent = Vec::new();
+        // Whose list it is, by what it names.
+        let who = crate::fighters::FIGHTERS.iter().find(|f| folder.join(crate::fighters::FORMS[f.first].key).is_dir()).expect("somebody's");
         for role in ROLES {
-            for style in ["base", "ssj", "ssj2", "ssj3", "ssj4", "god", "blue", "ui", "mui"] {
+            for style in who.range().map(|i| crate::fighters::FORMS[i].key) {
                 for turn in 0..2 {
                     if answer(&folder, &p, role, style, "ja", turn) == Answer::Silence {
                         silent.push(format!("{role} {style}"));
@@ -232,6 +242,9 @@ family = "impacts"
             }
         }
         silent.dedup();
+        // What a Stand user does not do: GOKU's beams, ki shots and bombs.
+        let beams = ["kame_", "superkame_", "instant_", "ki_shot", "charged_shot", "spirit_bomb"];
+        silent.retain(|s| !who.costumes() || !beams.iter().any(|b| s.starts_with(b)));
         println!("{} moments, silent: {silent:?}", ROLES.len());
         assert!(!silent.iter().any(|s| !speaks(s.split(' ').next().unwrap()) && !s.starts_with("tech") && !s.starts_with("flight_loop")), "{silent:?}");
     }
@@ -253,6 +266,8 @@ family = "impacts"
         assert_eq!(of("superkame_cry", "ssj2", "ja"), "ssj2/ja/c.wav");
         assert_eq!(of("superkame_cry", "ssj", "ja"), "ssj/ja/a.wav", "no SUPER of its own: the form's first one's");
         assert_eq!(of("kame_cry", "ssj2", "ja"), "silence", "there in English only");
+        let (called, _) = parse(&format!("{PACK}[sound.superkame_call]\nfiles = [\"{{style}}/{{lang}}/d.wav\"]\nfamily = \"voices\"\nstyles = [\"ssj\"]\n")).unwrap();
+        assert!(pick(&called, "superkame_cry", "ssj").is_none() && pick(&called, "superkame_call", "ssj").is_some(), "its name is said once");
         assert_eq!(of("spirit_bomb_line", "ssj", "ja"), "silence");
         assert_eq!(of("hit", "ssj", "ja"), "common/hit.wav");
         assert_eq!(of("boom", "ssj", "ja"), "silence", "none of the plugin's among his");

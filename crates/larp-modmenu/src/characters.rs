@@ -46,16 +46,18 @@ pub fn first_model() -> Option<OsString> {
 }
 
 fn first_under(root: &std::path::Path) -> Option<OsString> {
-    ["gojo\\gojo", "goku\\goku", "sukuna\\sukuna"].iter().find_map(|n| {
-        let (name, file) = n.split_once('\\')?;
-        let path = root.join(name).join("models").join(format!("{file}.vmdl"));
-        path.is_file().then(|| path.into_os_string())
-    })
+    ["gojo", "goku", "sukuna", "vegeta", "jotaro", "dio"].iter().find_map(|name| model(root, name))
+}
+
+/// A character's first model: ours, else the one made from the player's own game.
+fn model(root: &std::path::Path, name: &str) -> Option<OsString> {
+    let models = root.join(name).join("models");
+    [models.join(format!("{name}.vmdl")), models.join("bt3").join(format!("{name}.vmdl"))].into_iter().find(|p| p.is_file()).map(PathBuf::into_os_string)
 }
 
 /// Whether a character's models are installed.
 pub fn there(name: &str) -> bool {
-    root().is_some_and(|r| r.join(name).join("models").join(format!("{name}.vmdl")).is_file())
+    root().is_some_and(|r| model(&r, name).is_some())
 }
 
 #[cfg(test)]

@@ -52,6 +52,8 @@ pub struct Body {
     pub paused: bool,
     /// What the adapter's own techniques did to it since the last pass.
     pub wound: Option<Wound>,
+    /// Its Stand out, where it is and how wide: what strikes it strikes this one, whose blows may leave from it.
+    pub other: Option<(V3, f32)>,
 }
 
 /// Who presses a body's buttons.
@@ -163,8 +165,11 @@ pub enum Said {
     Fired { ball: u32, shot: String, hand: u32, at: V3, way: V3 },
     /// A ball ended without touching anyone.
     Spent { ball: u32, at: V3 },
-    /// Someone hit, by a ball or a blow (`None`); `push` metres a second.
-    Hit { ball: Option<u32>, target: u64, damage: f32, push: f32, react: React, at: V3, way: V3, taken: Option<Taken> },
+    /// Someone hit, by a ball or a blow (`None`); `push` metres a second. `kept`: time stands still for them, the blow is
+    /// shown and takes nothing yet (one for all of them comes when time goes on).
+    Hit { ball: Option<u32>, target: u64, damage: f32, push: f32, react: React, at: V3, way: V3, taken: Option<Taken>, kept: bool },
+    /// Time stands still for all but this one, for so long; 0: it goes on.
+    Stop { seconds: f32 },
     /// The body is his again.
     Over,
     /// What a button, or the technique of a slot, asks is not done ([`why`]).
@@ -207,6 +212,16 @@ pub struct Taken {
     pub evaded: bool,
     /// Its last.
     pub out: bool,
+    pub kept: bool,
+}
+
+/// Time stands still: by this one, for this one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stopped {
+    #[default]
+    No,
+    His,
+    Held,
 }
 
 /// What a body's own movement is worth now.
@@ -277,6 +292,8 @@ pub struct Answer {
     pub dealt: f32,
     /// The buttons its pilot has down.
     pub pressed: u32,
+    pub stopped: Stopped,
+    pub stop_s: f32,
 }
 
 /// What a technique the adapter does itself asks of him.

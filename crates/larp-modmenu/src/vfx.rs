@@ -332,6 +332,11 @@ pub struct Effect {
 }
 
 impl Effect {
+    /// Whether `event` begins anything in it.
+    pub fn has(&self, event: Event) -> bool {
+        self.parts.iter().any(|p| p.on == event)
+    }
+
     /// Whether `part` is a layer of the great ball this effect is: the ball itself, the glow in it and the cards round it,
     /// as long as it is gathered, thrown or held.
     fn body(&self, part: &Part) -> bool {
@@ -416,6 +421,20 @@ impl Library {
             aura.bolt = t.get("bolt").map(|v| pictures(&numbers(v))).unwrap_or_default();
         }
         Ok(Library { effects, aura: Arc::new(aura), sheet })
+    }
+
+    /// Another fighter's effects with these. What both have (the impacts, the aura's kit) is the same: this one's.
+    fn join(&mut self, other: Library) {
+        let first = self.sheet.join(&other.sheet);
+        for (name, mut effect) in other.effects {
+            if self.effects.contains_key(&name) {
+                continue;
+            }
+            for p in Arc::get_mut(&mut effect).into_iter().flat_map(|e| &mut e.parts) {
+                p.picture.iter_mut().chain(p.cards.iter_mut().map(|c| &mut c.picture)).for_each(|n| *n += first);
+            }
+            self.effects.insert(name, effect);
+        }
     }
 
     pub fn effect(&self, name: &str) -> Option<Arc<Effect>> {
@@ -2147,9 +2166,6 @@ pub fn sort(quads: &mut [Quad], eye: V3) {
     quads.sort_by(|a, b| far(b).total_cmp(&far(a)));
 }
 
-fn folder() -> Option<PathBuf> {
-    crate::characters::folder("goku", "fx", "LARP_MOD_VFX")
-}
 
 static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
 
@@ -2157,27 +2173,38 @@ static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
 pub fn load() -> Option<&'static Library> {
     LIBRARY
         .get_or_init(|| {
-            let dir = folder()?;
-            let (text, pictures) = (dir.join("bt3.toml"), dir.join("bt3.vspr"));
-            if !text.is_file() {
-                return None;
-            }
-            let read = || -> Result<Library, String> {
-                let sheet = Sheet::parse(std::fs::read(&pictures).map_err(|e| format!("{}: {e}", pictures.display()))?)?;
-                Library::parse(&std::fs::read_to_string(&text).map_err(|e| e.to_string())?, sheet)
-            };
-            match read() {
-                Ok(l) => {
-                    tracing::info!(path = %text.display(), effects = l.effects.len(), pictures = l.sheet.count(), "mod menu: the layered effects read");
-                    Some(l)
-                }
-                Err(err) => {
-                    tracing::warn!(path = %text.display(), %err, "mod menu: the layered effects not read; ours are shown instead");
-                    None
+            let mut all: Option<Library> = None;
+            for its in crate::fighters::FIGHTERS.iter().filter_map(|f| read(f.part("fx")?)) {
+                match &mut all {
+                    Some(all) => all.join(its),
+                    None => all = Some(its),
                 }
             }
+            all
         })
         .as_ref()
+}
+
+/// One fighter's.
+fn read(dir: PathBuf) -> Option<Library> {
+    let (text, pictures) = (dir.join("bt3.toml"), dir.join("bt3.vspr"));
+    if !text.is_file() {
+        return None;
+    }
+    let read = || -> Result<Library, String> {
+        let sheet = Sheet::parse(std::fs::read(&pictures).map_err(|e| format!("{}: {e}", pictures.display()))?)?;
+        Library::parse(&std::fs::read_to_string(&text).map_err(|e| e.to_string())?, sheet)
+    };
+    match read() {
+        Ok(l) => {
+            tracing::info!(path = %text.display(), effects = l.effects.len(), pictures = l.sheet.count(), "mod menu: the layered effects read");
+            Some(l)
+        }
+        Err(err) => {
+            tracing::warn!(path = %text.display(), %err, "mod menu: the layered effects not read; ours are shown instead");
+            None
+        }
+    }
 }
 
 /// Starts [`load`] on a thread of its own, once.

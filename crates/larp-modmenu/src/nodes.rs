@@ -17,15 +17,54 @@ use crate::scene::JOINTS;
 use crate::skel::{Bone, IDENTITY, Pose, Quat, Skeleton, V3, conj, mul, normalize, rotate, slerp};
 
 /// The most nodes a body has (the renderer's segments).
-pub const MOST: usize = 64;
+pub const MOST: usize = 192;
+
+/// The ground in a clip: its pelvis is the origin, standing.
+const GROUND: f32 = -0.95;
+
+/// A node out of its place, or stretched: the Stands' blows (a fist twice as large on an arm half as long again, a finger
+/// that goes metres ahead). A point at rest goes to the node's place, then its turn of `by` times what it is from there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bent {
+    pub node: u16,
+    /// In the frame of the one that carries it.
+    pub place: V3,
+    pub by: [[f32; 3]; 3],
+}
+
+impl Bent {
+    fn none(skeleton: &Skeleton, node: u16) -> Bent {
+        Bent { node, place: skeleton.bones[usize::from(node)].rest_translation, by: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
+    }
+
+    fn to(self, b: &Bent, k: f32) -> Bent {
+        let go = |a: f32, b: f32| a + (b - a) * k;
+        Bent { node: self.node, place: std::array::from_fn(|i| go(self.place[i], b.place[i])), by: std::array::from_fn(|r| std::array::from_fn(|c| go(self.by[r][c], b.by[r][c]))) }
+    }
+}
+
+/// What is bent in `a` on its way to what is in `b`, `k` of it: a node only one of them bends goes from or to its place.
+pub fn bent_between(skeleton: &Skeleton, a: &[Bent], b: &[Bent], k: f32) -> Vec<Bent> {
+    if k >= 1.0 || a.is_empty() && b.is_empty() {
+        return b.to_vec();
+    }
+    let find = |l: &[Bent], n: u16| l.iter().find(|x| x.node == n).copied();
+    let mut out: Vec<Bent> = a.iter().filter(|x| usize::from(x.node) < skeleton.len()).map(|x| x.to(&find(b, x.node).unwrap_or_else(|| Bent::none(skeleton, x.node)), k)).collect();
+    out.extend(b.iter().filter(|x| usize::from(x.node) < skeleton.len() && find(a, x.node).is_none()).map(|x| Bent::none(skeleton, x.node).to(x, k)));
+    out
+}
 
 /// A body's nodes and how each clip turns them.
 pub struct Nodes {
     pub skeleton: Skeleton,
+    /// How tall it is beside a body whose hips are the title's, for which the clips are made (VEGETA: 0.863 of GOKU).
+    pub size: f32,
     /// The joint of the drawing ([`JOINTS`]) each node stands for, if any.
     joints: Vec<Option<usize>>,
     /// Clip: where its rows begin, its frames, the nodes it turns.
     clips: HashMap<String, (usize, usize, Vec<usize>)>,
+    /// Clip: where the rows of what it bends begin (three a node a frame), which nodes.
+    bent: HashMap<String, (usize, Vec<u16>)>,
     rows: Vec<[i16; 4]>,
 }
 
@@ -163,6 +202,10 @@ impl Nodes {
         let t = text.parse::<toml::Table>().map_err(|e| e.to_string())?;
         let skeleton = skeleton_of(&t)?;
         let n = skeleton.len();
+        let size = t.get("size").and_then(|v| v.as_float()).map_or(1.0, |s| s as f32);
+        if !(0.3..=3.0).contains(&size) {
+            return Err(format!("{size} times a body"));
+        }
         let joints = t.get("joints").and_then(|v| v.as_array()).ok_or("no joints")?;
         if joints.len() != n {
             return Err("as many joints as nodes".into());
@@ -179,7 +222,16 @@ impl Nodes {
             }
             clips.insert(name.clone(), (*first, *frames, turned));
         }
-        Ok(Nodes { skeleton, joints, clips, rows })
+        let mut bent = HashMap::new();
+        for (name, v) in t.get("bent").and_then(|v| v.as_table()).into_iter().flatten() {
+            let v: Vec<usize> = v.as_array().into_iter().flatten().filter_map(|x| usize::try_from(x.as_integer()?).ok()).collect();
+            let ([first, which @ ..], Some((_, frames, _))) = (v.as_slice(), clips.get(name)) else { return Err(format!("{name}: bent without its rows")) };
+            if which.iter().any(|k| *k >= n) || first + frames * which.len() * 3 > rows.len() {
+                return Err(format!("{name}: bent past the end"));
+            }
+            bent.insert(name.clone(), (*first, which.iter().map(|k| *k as u16).collect()));
+        }
+        Ok(Nodes { skeleton, size, joints, clips, bent, rows })
     }
 
     pub fn has(&self, clip: &str) -> bool {
@@ -197,12 +249,37 @@ impl Nodes {
             let at = |f: usize| normalize(self.rows[first + f * turned.len() + k].map(|v| f32::from(v) / 32767.0));
             pose.rotations[*node] = slerp(at(a), at(b), f);
         }
+        for x in self.bent(clip, ms) {
+            pose.translations[usize::from(x.node)] = Some(x.place);
+        }
         Some(pose)
     }
 
+    /// What `clip` bends `ms` into it.
+    pub fn bent(&self, clip: &str, ms: f32) -> Vec<Bent> {
+        /// A row's numbers: places in quarters of a millimetre, sizes in 1024ths.
+        const PLACE: f32 = 1.0 / 4096.0;
+        const SIZE: f32 = 1.0 / 1024.0;
+        let (Some((first, which)), Some((_, frames, _))) = (self.bent.get(clip), self.clips.get(clip)) else { return Vec::new() };
+        let x = (ms.max(0.0) * 0.06).min((frames - 1) as f32);
+        let (a, f) = (x.floor() as usize, x.fract());
+        let b = (a + 1).min(frames - 1);
+        let at = |f: usize, k: usize| -> Bent {
+            let r = &self.rows[first + (f * which.len() + k) * 3..][..3];
+            let v: [f32; 12] = std::array::from_fn(|i| f32::from(r[i / 4][i % 4]));
+            let rest = self.skeleton.bones[usize::from(which[k])].rest_translation;
+            Bent { node: which[k], place: std::array::from_fn(|i| rest[i] + v[i] * PLACE), by: std::array::from_fn(|r| std::array::from_fn(|c| v[3 + r * 3 + c] * SIZE)) }
+        };
+        (0..which.len()).map(|k| at(a, k).to(&at(b, k), f)).collect()
+    }
+
     /// `joints` moved to where `world` has the body's own, by `share` (the first stays: where the body is comes from the
-    /// clip); those it has no node for go with the joint that carries them.
+    /// clip, at its own height over the ground); those it has no node for go with the joint that carries them.
     pub fn place(&self, world: &[(Quat, V3)], joints: &mut crate::clips::Skeleton, share: f32) {
+        let lower = (GROUND - joints[0][2]) * (1.0 - self.size) * share;
+        for j in joints.iter_mut() {
+            j[2] += lower;
+        }
         let root = joints[0];
         let mut own = [None; JOINTS.len()];
         for (node, j) in self.joints.iter().enumerate() {
@@ -267,10 +344,21 @@ fn read(path: &Path) -> Result<Nodes, String> {
 
 /// Where each bone is at rest and in `world` (turns only, the root's place given): what the drawing turns the model by.
 pub fn posed(skeleton: &Skeleton, world: &[Quat], root: V3) -> Vec<(Quat, V3)> {
+    posed_bent(skeleton, world, &[], root)
+}
+
+/// The same with some of them out of their place (what stretches them is the drawing's).
+pub fn posed_bent(skeleton: &Skeleton, world: &[Quat], bent: &[Bent], root: V3) -> Vec<(Quat, V3)> {
+    let mut places: Vec<V3> = skeleton.bones.iter().map(|b| b.rest_translation).collect();
+    for x in bent {
+        if let Some(p) = places.get_mut(usize::from(x.node)) {
+            *p = x.place;
+        }
+    }
     let mut out: Vec<(Quat, V3)> = Vec::with_capacity(world.len());
-    for (b, q) in skeleton.bones.iter().zip(world) {
+    for ((b, q), place) in skeleton.bones.iter().zip(world).zip(places) {
         let at = b.parent.map_or(root, |p| {
-            let d = rotate(out[p].0, b.rest_translation);
+            let d = rotate(out[p].0, place);
             std::array::from_fn(|k| out[p].1[k] + d[k])
         });
         out.push((*q, at));
@@ -371,6 +459,42 @@ mod tests {
         assert!((joints[1][1] - 1.7).abs() < 1e-3 && (joints[1][2] - 3.2).abs() < 1e-3);
         assert!((joints[2][2] - joints[1][2] - 0.3).abs() < 1e-3, "the neck went with the chest");
         assert_eq!(joints[0], [1.0, 2.0, 3.0]);
+    }
+
+    /// A node pushed out and made larger in a clip: there at its moment, half of it half way, none of it in another clip.
+    #[test]
+    fn a_node_is_stretched_and_put_back() {
+        let t = "nodes = [\"a\", \"b\", \"c\"]\nparents = [-1, 0, 1]\njoints = [0, -1, 1]\nplaces = [[0, 0, 0], [0.0, 0.0, 0.2], [0.0, 0.0, 0.5]]\n[clips]\npunch = [0, 2]\n[bent]\npunch = [0, 2]\n";
+        let mut b = b"VTRN".to_vec();
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&(t.len() as u32).to_le_bytes());
+        b.extend_from_slice(t.as_bytes());
+        for r in [[0i16, 0, 0, 1024, 0, 0, 0, 1024, 0, 0, 0, 1024], [0, 4096, 0, 2048, 0, 0, 0, 2048, 0, 0, 0, 3072]] {
+            b.extend(r.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        let n = Nodes::parse(&b).expect("sound");
+        let end = n.bent("punch", 1000.0);
+        assert_eq!((end.len(), end[0].node, end[0].place), (1, 2, [0.0, 1.0, 0.3]));
+        assert_eq!(end[0].by, [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 3.0]]);
+        assert_eq!(n.skeleton.fk(&n.pose("punch", 1000.0).unwrap())[2].1, [0.0, 1.0, 0.5]);
+        let half = bent_between(&n.skeleton, &end, &[], 0.5);
+        assert_eq!((half[0].place, half[0].by[2][2]), ([0.0, 0.5, 0.3], 2.0));
+        assert!(n.bent("kick", 0.0).is_empty() && bent_between(&n.skeleton, &end, &[], 1.0).is_empty());
+        let world = posed_bent(&n.skeleton, &[IDENTITY; 3], &end, [1.0, 0.0, 0.0]);
+        assert_eq!((world[1].1, world[2].1), ([1.0, 0.0, 0.2], [1.0, 1.0, 0.5]));
+    }
+
+    #[test]
+    fn a_shorter_body_has_its_feet_on_the_same_ground() {
+        let mut n = Nodes::parse(&small()).expect("sound");
+        n.size = 0.8;
+        let rest = n.skeleton.fk(&n.skeleton.rest());
+        for (up, hips) in [(0.0, -0.19), (GROUND, GROUND), (1.0, 0.61)] {
+            let mut joints = [[0.0, 0.0, up]; JOINTS.len()];
+            n.place(&rest, &mut joints, 1.0);
+            assert!((joints[0][2] - hips).abs() < 1e-4, "{up}: {}", joints[0][2]);
+            assert!((joints[1][2] - hips - 0.5).abs() < 1e-4, "its own bones keep their lengths");
+        }
     }
 
     #[test]

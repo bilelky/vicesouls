@@ -217,16 +217,16 @@ impl Model {
     /// The colour at texture coordinates `uv` of atlas tile `tile` (bilinear, wrapping in the tile), else the vertex's.
     fn texel(&self, uv: [f32; 2], tile: u8, fallback: [f32; 4]) -> [f32; 4] {
         let Some(a) = self.vmdl.atlas.as_ref().filter(|_| tile != 255) else { return fallback };
-        let size = a.tile as usize;
+        let (size, high) = (a.tile as usize, a.high as usize);
         let width = size * a.columns as usize;
-        let origin = ((tile as usize % a.columns as usize) * size, (tile as usize / a.columns as usize) * size);
+        let origin = ((tile as usize % a.columns as usize) * size, (tile as usize / a.columns as usize) * high);
         let fx = uv[0].rem_euclid(1.0) * size as f32 - 0.5;
-        let fy = uv[1].rem_euclid(1.0) * size as f32 - 0.5;
+        let fy = uv[1].rem_euclid(1.0) * high as f32 - 0.5;
         let (lx, ly) = (fx.floor(), fy.floor());
         let (tx, ty) = (fx - lx, fy - ly);
         let ax = (lx as i64).rem_euclid(size as i64) as usize;
-        let ay = (ly as i64).rem_euclid(size as i64) as usize;
-        let (bx, by) = ((ax + 1) % size, (ay + 1) % size);
+        let ay = (ly as i64).rem_euclid(high as i64) as usize;
+        let (bx, by) = ((ax + 1) % size, (ay + 1) % high);
         let get = |x: usize, y: usize| {
             let o = ((origin.1 + y) * width + origin.0 + x) * 4;
             let t = &a.texels[o..o + 4];

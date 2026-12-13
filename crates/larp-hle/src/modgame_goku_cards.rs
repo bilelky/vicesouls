@@ -4,7 +4,9 @@
 //! player wants our own effects (EFFECTS in the menu) or when his files are not there: [`own`] says it.
 use super::*;
 use larp_modmenu::clips::{self, Skeleton};
+use larp_modmenu::fighters::{self, FORMS};
 use larp_modmenu::vfx::{self, Arcs, Aura, Body, Event, Places, Play, View};
+use std::sync::OnceLock;
 
 /// The keys of what is held.
 pub(super) const RECHARGE: u64 = 1;
@@ -88,15 +90,12 @@ fn stage<T>(f: impl FnOnce(&mut Stage) -> T) -> T {
 /// characters he chose in his modded copy (13/12).
 pub(super) fn own(form: usize) -> Option<&'static str> {
     vfx::warm();
-    let name = *larp_modmenu::forms::KEYS.get(form)?;
-    (larp_modmenu::features::bt3_effects() && vfx::library()?.effect(OWN[form]).is_some()).then_some(name)
+    // Said by its recharge being in the file, looked for once: asked at every pass, of every body.
+    static THERE: OnceLock<[bool; FORMS.len()]> = OnceLock::new();
+    let library = vfx::library()?;
+    let there = THERE.get_or_init(|| std::array::from_fn(|i| library.effect(&format!("{}_charge", FORMS[i].key)).is_some()));
+    (larp_modmenu::features::bt3_effects() && *there.get(form)?).then_some(FORMS[form].key)
 }
-
-/// What says that a form's effects are in the file.
-const OWN: [&str; 9] = ["base_charge", "ssj_charge", "ssj2_charge", "ssj3_charge", "ssj4_charge", "god_charge", "blue_charge", "ui_charge", "mui_charge"];
-/// Each form's aura among the file's: what the game's own table says of the first five, of BLUE and of UI SIGN (the modded
-/// copy's: blue). GOD's is gold there and MUI's blue: ours are the red and gold flame and the silver one, as in DRAGON BALL SUPER.
-const AURAS: [usize; 9] = [5, 8, 8, 9, 10, 11, 0, 0, 12];
 
 impl Stage {
     fn dice(&mut self) -> u32 {
@@ -120,7 +119,8 @@ pub(super) fn hold(key: u64, name: &str, hold: Hold, at: [f32; 3], head: Option<
     })
 }
 
-/// As [`hold`], of what `event` begins in it alone: a ball thrown has no more of what gathered it.
+/// As [`hold`], of what `event` begins in it alone: a ball thrown has no more of what gathered it. Nothing begins by it, it
+/// is not thrown (FINAL EXPLOSION, let out where he stands): it stays on whom gathered it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn hold_from(key: u64, name: &str, event: Event, at: [f32; 3], aim: [f32; 3], scale: f32, now: u64) {
     stage(|s| {
@@ -128,7 +128,7 @@ pub(super) fn hold_from(key: u64, name: &str, event: Event, at: [f32; 3], aim: [
             (h.at, h.aim, h.scale, h.seen) = (at, aim, scale, now);
             return;
         }
-        let Some(effect) = vfx::library().and_then(|l| l.effect(name)) else { return };
+        let Some(effect) = vfx::library().and_then(|l| l.effect(name)).filter(|e| e.has(event)) else { return };
         let seed = s.dice();
         s.held.push(Held { key, play: Play::moment(&effect, event, seed, f32::MAX), hold: Hold::Point, at, head: None, aim, scale, seen: now });
     });
@@ -242,9 +242,9 @@ fn impact(react: remote::React, level: f32, last: bool) -> (&'static str, Event)
 }
 
 /// The lightning that always runs on his body, whatever his ki and whether he has his aura: SSJ2 and SSJ3, as the first
-/// game's files have it. SSJ4 had it for one batch at the player's request; he took it back (13/12).
+/// game's files have it, VEGETA's SSJ2 too. SSJ4 had it for one batch at the player's request; he took it back (13/12).
 pub(super) fn sparks(form: usize) -> bool {
-    matches!(form, 2 | 3)
+    fighters::form(form).sparks
 }
 
 /// A form's aura on a body: whether it is lit and how tall (0 to 1), from his ki and from what he does (`busy`: gathering,
@@ -252,7 +252,7 @@ pub(super) fn sparks(form: usize) -> bool {
 /// INSTINCT always have theirs, standing still as fighting, as tall as with all his ki (the player, 13/12: his wish, not the
 /// game's, which lights them as the others).
 pub(super) fn aura_of(form: usize, ki: f32, busy: bool) -> (bool, f32) {
-    let always = matches!(form, 7 | 8);
+    let always = fighters::form(form).always;
     let level = if always { 1.0 } else { 0.55 + 0.9 * (ki - 0.5) };
     (always || ki >= 0.5 || busy, level.clamp(if busy { 0.6 } else { 0.0 }, 1.0))
 }
@@ -261,7 +261,7 @@ pub(super) fn aura_of(form: usize, ki: f32, busy: bool) -> (bool, f32) {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn aura(who: usize, form: usize, lit: bool, level: f32, peak: bool, dash: bool, now: u64) {
     stage(|s| {
-        s.lit[who].wish = Wish { style: AURAS[form.min(AURAS.len() - 1)], lit, level, peak, dash, bolts: sparks(form), seen: now };
+        s.lit[who].wish = Wish { style: fighters::form(form).aura, lit, level, peak, dash, bolts: sparks(form), seen: now };
     });
 }
 
@@ -376,18 +376,12 @@ mod tests {
     /// ULTRA INSTINCT is lit with no ki at all and standing still, at one height; the others as the first game has it.
     #[test]
     fn ultra_instinct_always_has_its_aura() {
-        for form in 0..9 {
-            let always = form >= 7;
+        for form in 0..FORMS.len() {
+            let always = form == 7 || form == 8;
             assert_eq!(aura_of(form, 0.0, false).0, always, "{form}");
             assert_eq!(aura_of(form, 0.0, false) == aura_of(form, 1.0, false), always, "{form}");
             assert!(aura_of(form, 0.0, true).0 && aura_of(form, 0.0, true).1 >= 0.6);
-            assert_eq!(sparks(form), form == 2 || form == 3);
+            assert_eq!(sparks(form), matches!(FORMS[form].key, "ssj2" | "ssj3" | "vssj2"));
         }
-    }
-
-    #[test]
-    fn every_form_has_its_name() {
-        assert!(OWN.iter().zip(larp_modmenu::forms::KEYS).all(|(o, k)| *o == format!("{k}_charge")));
-        assert!(own(OWN.len()).is_none());
     }
 }

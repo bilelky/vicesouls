@@ -24,6 +24,9 @@ pub fn path(index: u32) -> Option<std::path::PathBuf> {
     if let Some(look) = index.checked_sub(LOOKS) {
         return crate::features::gojo_look_path(look as usize).map(Into::into);
     }
+    if index >= crate::held::FIRST {
+        return crate::held::path(index);
+    }
     let name = PROPS.get(index as usize)?;
     let file = crate::characters::folder("sukuna", "props", "LARP_MOD_PROPS")?.join(format!("{name}.vmdl"));
     file.is_file().then_some(file)

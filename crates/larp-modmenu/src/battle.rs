@@ -2,6 +2,7 @@
 //! is, its form, who presses its buttons, how long its life is. The menu writes it here, the game adapter reads it at each
 //! pass. Nothing of it is kept from one session to the next.
 
+use crate::fighters;
 use crate::remote::Pilot;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -16,8 +17,8 @@ pub const KI: usize = 5;
 pub const UP_TO: usize = 6;
 pub const LINES: usize = 7;
 
-/// Every form has a moveset of its own (13/12: the four modern ones too).
-pub const FORMS: usize = crate::features::GOKU_FORMS.len();
+/// Every form has a moveset of its own (13/12: the modern ones too), every fighter's may be the opponent's.
+pub const FORMS: usize = fighters::FORMS.len();
 const PILOTS: [(&str, Pilot); 4] = [("STANDS STILL", Pilot::Still), ("GUARDS", Pilot::Guard), ("ATTACKS ONLY", Pilot::Attack), ("FIGHTS", Pilot::Fight)];
 /// The names are ours: five levels, as many as the first game has.
 const LEVELS: [(&str, f32); 5] = [("VERY WEAK", 0.0), ("WEAK", 0.25), ("MEDIUM", 0.5), ("STRONG", 0.75), ("VERY STRONG", 1.0)];
@@ -29,7 +30,16 @@ static RESET: AtomicBool = AtomicBool::new(false);
 static CHOSEN: [AtomicU32; LINES] = [AtomicU32::new(0), AtomicU32::new(3), AtomicU32::new(1), AtomicU32::new(2), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 
 fn counts(line: usize) -> usize {
-    [FORMS, PILOTS.len(), LEVELS.len(), LIVES.len(), 2, 2, FORMS][line]
+    // As far as the forms of the one chosen go.
+    let most = || Some(fighters::of(at(FORM))).filter(|f| !f.costumes()).map_or(1, |f| f.forms);
+    match line {
+        FORM => FORMS,
+        PILOT => PILOTS.len(),
+        LEVEL => LEVELS.len(),
+        LIFE => LIVES.len(),
+        UP_TO => most(),
+        _ => 2,
+    }
 }
 
 fn at(line: usize) -> usize {
@@ -44,15 +54,20 @@ pub fn step(line: usize, by: i32) {
     }
 }
 
+/// The highest form it may take: the fighter's own, counted from his first.
+fn highest() -> usize {
+    fighters::of(at(FORM)).first + at(UP_TO)
+}
+
 /// A line's value as the menu shows it.
 pub fn label(line: usize) -> String {
     let i = at(line);
     match line {
-        FORM => crate::features::GOKU_FORMS[i].0.to_owned(),
+        FORM => format!("{} : {}", fighters::of(i).name, fighters::form(i).name),
         PILOT => PILOTS[i].0.to_owned(),
         LEVEL => LEVELS[i].0.to_owned(),
         UP_TO if i == 0 => "NEVER".to_owned(),
-        UP_TO => format!("UP TO {}", crate::features::GOKU_FORMS[i].0),
+        UP_TO => format!("UP TO {}", fighters::form(highest()).name),
         LIFE => format!("{} BARS", LIVES[i] / 10_000.0),
         _ => ["OFF", "ON"][i].to_owned(),
     }
@@ -93,16 +108,16 @@ pub fn rises(to: Option<usize>) {
 /// The form it takes when `left` of its life is left (0 to 1): the next one up to the highest it may take, its life cut
 /// in as many parts as it has forms to show. Our own rule: the first game's opponents follow each fight's script.
 pub fn next_form(left: f32) -> Option<usize> {
-    next_of(at(FORM), form(), at(UP_TO), left)
+    next_of(at(FORM), form(), highest(), left)
 }
 
 /// The one it may take next, whatever its life: its model is read before.
 pub fn next_any() -> Option<usize> {
-    next_of(at(FORM), form(), at(UP_TO), 0.0).filter(|_| on())
+    next_of(at(FORM), form(), highest(), 0.0).filter(|_| on())
 }
 
 fn next_of(first: usize, now: usize, most: usize, left: f32) -> Option<usize> {
-    let parts = most.checked_sub(first)?;
+    let parts = most.checked_sub(first).filter(|_| !fighters::of(first).costumes())?;
     let done = now.checked_sub(first)?;
     (done < parts && left <= 1.0 - (done + 1) as f32 / (parts + 1) as f32).then_some(now + 1)
 }
@@ -184,5 +199,21 @@ mod tests {
             step(line, 1);
             assert_eq!(label(line), first);
         }
+        // One fighter never turns into another (here: what is chosen is shared by the whole test).
+        let vegeta = fighters::FIGHTERS[1].first;
+        for _ in 0..vegeta {
+            step(FORM, 1);
+        }
+        step(UP_TO, -1);
+        let last = vegeta + fighters::FIGHTERS[1].forms - 1;
+        assert_eq!((highest(), next_form(0.0)), (last, Some(vegeta + 1)));
+        assert_eq!(label(UP_TO), "UP TO ULTRA EGO");
+        rises(Some(last));
+        assert_eq!(next_form(0.0), None);
+        step(UP_TO, 1);
+        for _ in 0..vegeta {
+            step(FORM, -1);
+        }
+        assert_eq!((at(FORM), at(UP_TO), form()), (0, 0, 0));
     }
 }

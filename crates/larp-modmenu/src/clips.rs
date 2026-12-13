@@ -279,34 +279,35 @@ impl Clip {
 }
 
 /// Where the clips are: `LARP_MOD_ANIMS`, else `characters\sukuna\anims` found from GOJO's model
-/// (`characters\gojo\models\gojo.vmdl`); GOKU's (named `gk_...`, 11/12) in `characters\goku\anims`
-/// (`LARP_GOKU_ANIMS`).
+/// (`characters\gojo\models\gojo.vmdl`); a BT3 fighter's (named `gk_<style>_...`, GOKU's other ones `gk_...`) in his own
+/// folder (`crate::fighters`).
 fn folder(name: &str) -> Option<PathBuf> {
-    let goku = name.starts_with("gk_");
-    if goku { crate::characters::folder("goku", "anims", "LARP_GOKU_ANIMS") } else { crate::characters::folder("sukuna", "anims", "LARP_MOD_ANIMS") }
+    let fighter = name.starts_with("gk_");
+    if fighter { crate::fighters::of_clip(name).part("anims") } else { crate::characters::folder("sukuna", "anims", "LARP_MOD_ANIMS") }
 }
 
-/// The names that are another file's clip (`aliases.toml` beside GOKU's clips: forms that move alike share one file).
+/// The names that are another file's clip (`aliases.toml` beside a fighter's clips: forms that move alike share one file).
 fn alias(name: &str) -> Option<&'static str> {
-    static NAMES: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
-    let read = || toml::from_str(&std::fs::read_to_string(folder("gk_")?.join("aliases.toml")).ok()?).ok();
-    if !name.starts_with("gk_") { None } else { NAMES.get_or_init(|| read().unwrap_or_default()).get(name).map(String::as_str) }
+    use crate::fighters::{FIGHTERS, of_clip};
+    static NAMES: [std::sync::OnceLock<HashMap<String, String>>; FIGHTERS.len()] = [const { std::sync::OnceLock::new() }; FIGHTERS.len()];
+    if !name.starts_with("gk_") {
+        return None;
+    }
+    let who = of_clip(name);
+    let read = || toml::from_str(&std::fs::read_to_string(who.part("anims")?.join("aliases.toml")).ok()?).ok();
+    let at = FIGHTERS.iter().position(|f| f == who)?;
+    NAMES[at].get_or_init(|| read().unwrap_or_default()).get(name).map(String::as_str)
 }
 
-/// GOKU's clips' folder.
-pub fn goku_folder() -> Option<PathBuf> {
-    folder("gk_")
-}
-
-/// GOKU's clips whose names begin with `prefix`, read ahead on a thread of their own (a form taken: none of its moves
+/// The clips of a fighter's style (`gk_<style>_`), read ahead on a thread of their own (a form taken: none of its moves
 /// waits for the disk).
 pub fn preload(prefix: String) {
-    let Some(folder) = goku_folder() else { return };
+    let Some(folder) = folder(&prefix) else { return };
     let _ = std::thread::Builder::new().name("vicesouls clips".into()).spawn(move || {
         let began = std::time::Instant::now();
         let names = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".vanm")?.to_owned()));
         let n = names.filter(|n| n.starts_with(&prefix)).filter(|n| clip(n).is_some()).count();
-        tracing::info!(prefix, clips = n, ms = began.elapsed().as_millis() as u64, "mod menu: GOKU, clips read ahead");
+        tracing::info!(prefix, clips = n, ms = began.elapsed().as_millis() as u64, "mod menu: clips read ahead");
     });
 }
 
@@ -365,6 +366,7 @@ struct Playing {
     over: Option<Box<(Skeleton, Option<crate::skel::Pose>, f32)>>,
     /// How the body's own nodes were turned then, if it has its own.
     over_nodes: Option<crate::skel::Pose>,
+    over_bent: Vec<crate::nodes::Bent>,
     /// The trunk and arms turned up (radians) to the aim; version 2 clips only.
     lean: f32,
     /// The whole body turned up (radians) about its pelvis, to the way it flies.
@@ -394,6 +396,7 @@ impl Playing {
             blend_out: BLEND,
             over: None,
             over_nodes: None,
+            over_bent: Vec::new(),
             lean: 0.0,
             tilt: 0.0,
             planted: false,
@@ -414,6 +417,8 @@ pub struct Player {
 pub static HIS: Player = Player::new(crate::features::goku_nodes);
 /// The one he fights ([`crate::battle`]).
 pub static RIVAL: Player = Player::new(crate::battle::nodes);
+/// Their Stands ([`crate::stands`]): the player's, the other's.
+pub static STANDS: [Player; 2] = [Player::new(crate::stands::his), Player::new(crate::stands::its)];
 
 impl Player {
     pub const fn new(nodes: fn() -> Option<Arc<crate::nodes::Nodes>>) -> Player {
@@ -437,13 +442,14 @@ impl Player {
         let mut playing = self.playing.lock().unwrap_or_else(|e| e.into_inner());
         let was = playing.as_ref().and_then(|p| sample(p, now, nodes.as_deref()).map(|s| (s, (p.lean, p.tilt))));
         let (lean, tilt) = was.as_ref().map_or((0.0, 0.0), |w| w.1);
-        let (over, over_nodes) = was.map_or((None, None), |(s, _)| (Some(Box::new((s.pose, s.local, s.weight))), s.nodes));
+        let (over, over_nodes, over_bent) = was.map_or((None, None, Vec::new()), |(s, _)| (Some(Box::new((s.pose, s.local, s.weight))), s.nodes, s.bent));
         *playing = Some(Playing {
             looped: how.looped,
             blend_in: how.fade,
             blend_out: how.out,
             over,
             over_nodes,
+            over_bent,
             lean,
             tilt,
             planted: how.planted,
@@ -817,6 +823,8 @@ pub struct Turns {
     pub moved: Vec<(u8, [f32; 3])>,
     /// The body's own nodes in the model's frame, for a model that has its own ([`crate::nodes`]), and their share.
     pub nodes: Option<(Vec<crate::skel::Quat>, f32)>,
+    /// Those of them out of their place or stretched.
+    pub bent: Vec<crate::nodes::Bent>,
     pub face: crate::nodes::Face,
 }
 
@@ -847,6 +855,7 @@ struct Sample {
     pose: Skeleton,
     local: Option<crate::skel::Pose>,
     nodes: Option<crate::skel::Pose>,
+    bent: Vec<crate::nodes::Bent>,
     world: World,
     weight: f32,
 }
@@ -897,6 +906,7 @@ fn sample(p: &Playing, now: u64, nodes: Option<&crate::nodes::Nodes>) -> Option<
     }
     let mut world = None;
     let mut own: Option<(crate::skel::Pose, f32)> = None;
+    let mut bent = Vec::new();
     if let (Some(r), Some(l)) = (turned, local.as_mut()) {
         // A pose already leant (`over` holds it as it was drawn) is leant by what is missing of it only.
         let lean = if share >= 1.0 && fading.is_some() { p.lean * k } else { p.lean };
@@ -925,6 +935,15 @@ fn sample(p: &Playing, now: u64, nodes: Option<&crate::nodes::Nodes>) -> Option<
         };
         let mut turns = None;
         if let (Some((l, by)), Some(n)) = (own.as_mut(), nodes) {
+            bent = n.bent(&p.name, ms);
+            if was.is_some() {
+                // What the clip before had bent goes back to its place, or to where this one has it.
+                bent = crate::nodes::bent_between(&n.skeleton, &p.over_bent, &bent, k);
+                l.translations.iter_mut().for_each(|t| *t = None);
+                for x in &bent {
+                    l.translations[usize::from(x.node)] = Some(x.place);
+                }
+            }
             if lean != 0.0 {
                 lean_pose(&n.skeleton, l, lean);
             }
@@ -935,7 +954,7 @@ fn sample(p: &Playing, now: u64, nodes: Option<&crate::nodes::Nodes>) -> Option<
             n.place(&at, &mut pose, *by);
             turns = Some((at.iter().map(|a| a.0).collect(), *by));
         }
-        world = Some((Turns { rotations: r.order.map(|i| at[i].0), moved, nodes: turns, face: crate::nodes::face(Some(&p.name), now) }, share));
+        world = Some((Turns { rotations: r.order.map(|i| at[i].0), moved, nodes: turns, bent: bent.clone(), face: crate::nodes::face(Some(&p.name), now) }, share));
     }
     if let Some((was, was_local, _)) = fading {
         if share < 1.0 || was_local.is_none() || local.is_none() {
@@ -944,7 +963,7 @@ fn sample(p: &Playing, now: u64, nodes: Option<&crate::nodes::Nodes>) -> Option<
             }
         }
     }
-    Some(Sample { pose, local, nodes: own.map(|o| o.0), world, weight: weight_in.min(weight_out) })
+    Some(Sample { pose, local, nodes: own.map(|o| o.0), bent, world, weight: weight_in.min(weight_out) })
 }
 
 /// The trunk then the arms of `pose` turned by `pitch` about the body's right: the trunk its share, the arms the rest.
@@ -966,7 +985,7 @@ pub fn turned(world: &Turns, front: [f32; 2], root: [f32; 3], weight: f32) -> cr
     let heading = crate::skel::about([0.0, 0.0, 1.0], (-front[0]).atan2(front[1]));
     let turn = |q: &crate::skel::Quat| crate::skel::normalize(crate::skel::mul(heading, *q));
     let nodes = world.nodes.as_ref().map(|(q, share)| (q.iter().map(turn).collect(), *share));
-    crate::scene::Turned { rotations: world.rotations.each_ref().map(turn), moved: world.moved.clone(), root, weight, nodes, face: world.face, over: None }
+    crate::scene::Turned { rotations: world.rotations.each_ref().map(turn), moved: world.moved.clone(), root, weight, nodes, bent: world.bent.clone(), face: world.face, over: None }
 }
 
 /// `pose` (the model's frame) set on `skeleton` (the title's joints, world) with `weight`: about the title's pelvis,

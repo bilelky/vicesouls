@@ -8,7 +8,7 @@ use super::*;
 use larp_modmenu::battle;
 use larp_modmenu::clips::{Phase, RIVAL as PLAYER, Skeleton};
 use larp_modmenu::remote::{Answer, Body, Pilot, React, Said, Target, Thrown, Wound};
-use larp_modmenu::{clips, features, forms, hud};
+use larp_modmenu::{clips, fighters, forms, hud};
 
 type Handle = (u64, u64);
 
@@ -244,6 +244,7 @@ pub(super) fn ready(own: &forms::Form, set: u32, styles: Vec<String>, c: Handle,
         aim: if way.iter().all(|v| v.is_finite()) { way } else { r.front },
         hands: [palm(r.at, r.front, true, now), palm(r.at, r.front, false, now)],
         wound: r.wound.take(),
+        other: stand::other(1),
         ..Default::default()
     };
     Ready { body, target: Target { id: BODY, thing: false, radius: 0.4, at: r.at, facing: r.front }, at: r.at, whole }
@@ -347,6 +348,8 @@ pub(super) fn end() {
     r.quiet();
     battle::rises(None);
     PLAYER.clear();
+    stand::clear(1);
+    things::clear(1);
     hud::set_rival(None);
     tracing::info!("mod menu: BATTLE off");
 }
@@ -443,8 +446,10 @@ impl Rival {
                 let beam = words.next() == Some("beam");
                 self.effect = cards::Worn::told(self.effect.take(), key, (effect, event, beam), &self.clip, at, way, Some(him), now);
             }
+            (Some("blast"), Some(size), None) => fight::blast(him, size.parse().unwrap_or(1.0), || its_moment("explosion_big", self.form), now),
             (Some("impact"), Some(how), None) => {
                 let heavy = how == "heavy";
+                let him = stand::meets(0, him);
                 if cards::own(self.form).is_some() {
                     cards::burst("hit6", Event::Start, [him[0], him[1], him[2] + 0.25], way, if heavy { 1.5 } else { 1.0 }, 0.5);
                 }
@@ -452,8 +457,15 @@ impl Rival {
             }
             (Some("ball"), Some(effect), Some("held")) if cards::own(self.form).is_some() => self.grip = Some(fight::Grip::new(effect, him)),
             (Some("ball"), Some(_), Some(event)) => self.grip = self.grip.take().and_then(|mut g| g.told(event, cards::RIVAL | cards::GRIP, now).then_some(g)),
+            (Some("stand"), Some(how), None) => {
+                stand::call(1, match how {
+                    "call" => Some(true),
+                    "dismiss" => Some(false),
+                    _ => None,
+                });
+            }
             (Some("form"), Some(key), None) => {
-                let to = forms::KEYS.iter().position(|k| *k == key);
+                let to = forms::named(key);
                 battle::show_form(to);
                 if to.is_some() && cards::own(self.form).is_some() {
                     cards::on_body("turn_ssj", 1, at, 1.2);
@@ -471,14 +483,20 @@ impl Rival {
             return;
         }
         let (scale, radius) = fight::shot_size(shot);
-        let bomb = shot == "tech3" && self.style == "base";
+        let thrown = forms::form(self.form).and_then(|f| f.ball).filter(|_| shot == "tech3");
+        let bomb = thrown.is_some();
         let looks = form_fx(self.form);
-        let ball = Ball { at, way, speed: 0.0, radius: if bomb { 7.0 } else { radius }, colour: ki_colour(self.form), born: now, life: 10_000, kind: if bomb { fight::BOMB } else { 0 }, fx: looks.ball, fx_scale: scale, key: 0, burst: looks.burst };
+        let ball = Ball { at, way, speed: 0.0, radius: thrown.unwrap_or(radius), colour: ki_colour(self.form), born: now, life: 10_000, kind: if bomb { fight::BOMB } else { 0 }, fx: looks.ball, fx_scale: scale, key: 0, burst: looks.burst, thing: things::shot(self.form, shot) };
         let charged = shot.starts_with("charged");
         if charged {
             cards::rename(cards::RIVAL | cards::SHOT, card(number));
         }
+        let thing = ball.thing.is_some();
         self.shots.push(Shot { number, ball, charged });
+        if thing {
+            its_moment("thrown", self.form);
+            return;
+        }
         self.shows_shot(self.shots.len() - 1, now);
         if !bomb {
             cards::signal(card(number), Event::Fire);
@@ -488,6 +506,9 @@ impl Rival {
 
     fn shows_shot(&self, i: usize, now: u64) {
         let s = &self.shots[i];
+        if s.ball.thing.is_some() {
+            return;
+        }
         let Some(own) = cards::own(self.form) else { return };
         if s.ball.kind == fight::BOMB {
             cards::hold_from(card(s.number), &format!("{own}_tech3"), Event::Fire, s.ball.at, s.ball.way, 1.0, now);
@@ -634,7 +655,16 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
                     ray.ball = None;
                 }
             }
-            Said::Hit { ball, target, push, react, at, way, .. } => {
+            Said::Stop { seconds } => {
+                if seconds > 0.0 {
+                    stop::begins(1, r.at, seconds, now);
+                    its_moment("time_stops", r.form);
+                } else {
+                    stop::ends(now);
+                    its_moment("time_goes_on", r.form);
+                }
+            }
+            Said::Hit { ball, target, push, react, at, way, kept, .. } => {
                 match ball {
                     Some(n) => {
                         if !r.strikes(n, at)
@@ -642,6 +672,9 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
                         {
                             if s.ball.kind != fight::BOMB || !held_off {
                                 fight::bursts(&s.ball, r.form, at, c, now);
+                                if s.ball.thing.is_some() {
+                                    its_moment("thrown_hit", r.form);
+                                }
                             }
                         }
                     }
@@ -653,7 +686,7 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
                     }
                 }
                 // A passer-by or a car in its way: pushed, let fall, no more.
-                if let Some((h, _, vehicle)) = whose(target).filter(|x| x.0 != c && x.0 != HANDLE && react != React::Bind)
+                if let Some((h, _, vehicle)) = whose(target).filter(|x| x.0 != c && x.0 != HANDLE && react != React::Bind && !kept)
                     && (vehicle || fight::fall(h, 1_200, 3_000))
                 {
                     gojo_throw(h.0, h.1, add3([0.0, 0.0, 2.0], way, push.min(12.0)));
@@ -779,13 +812,17 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
             r.landed.push((number, hit));
             if let Some(s) = r.spent(number) {
                 fight::bursts(&s.ball, r.form, hit, c, now);
-                gojo_boom_shaking(hit, true, 0.06);
+                if s.ball.thing.is_some() {
+                    its_moment("thrown_wall", r.form);
+                } else {
+                    gojo_boom_shaking(hit, true, 0.06);
+                }
             }
             continue;
         }
         (r.shots[i].ball.at, r.shots[i].ball.way) = (there.at, there.way);
         r.shows_shot(i, now);
-        if cards::own(r.form).is_none() {
+        if cards::own(r.form).is_none() && r.shots[i].ball.thing.is_none() {
             orbs.push(glow(there.at, r.shots[i].ball.radius * 0.8, r.shots[i].ball.colour, 1.4, 0.0));
         }
     }
@@ -812,7 +849,7 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
         let (right, left) = (palm(r.at, r.front, true, now), palm(r.at, r.front, false, now));
         let hands = add3(right, sub3(left, right), 0.5);
         cards::hold(cards::RIVAL | cards::BEAM, &ray.card, cards::Hold::Hands, hands, ray.head, if ray.head.is_some() { ray.way } else { r.front }, ray.scale, now);
-        gojo_light(hands, (120, 200, 255), 5.0, 6.0);
+        gojo_light(hands, beam_light(r.form), 5.0, 6.0);
     }
     if r.busy && (r.clip.ends_with("_kic_start") || r.clip.ends_with("_kic_hold")) && let Some(own) = cards::own(r.form) {
         cards::hold(cards::RIVAL | cards::SHOT, &format!("{own}_bigball"), cards::Hold::Point, palm(r.at, r.front, true, now), None, r.front, fight::ball_size(1.0 + 0.8 * r.charge), now);
@@ -844,6 +881,10 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
         let (lit, level) = cards::aura_of(r.form, ki, bright);
         cards::aura(1, r.form, lit, level, r.recharging || r.tank.powered, dashes, now);
     }
+    // Its Stand, for him.
+    let user = stand::User { who: 1, form: r.form, at: r.at, front: r.front, what: fight::moves_of(&r.clip).filter(|_| r.busy), ms: answer.clip_ms as f32, foe: Some(him), gone: r.away.is_some() || r.over.is_some() };
+    fight::stand_seen(stand::step(user, now), 1, r.form, now);
+    things::step(1, r.form, fight::moves_of(&r.clip).filter(|_| r.busy), answer.clip_ms as f32, r.at, r.front, r.origin, r.shots.iter().map(|s| &s.ball), now);
     // The end, then its gauges.
     if r.over.is_none() && (answer.out || his.2) {
         r.over = Some((now, answer.out));
@@ -862,7 +903,7 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
         _ => "",
     };
     hud::set_rival(Some(hud::Rival {
-        name: format!("GOKU  {}", features::GOKU_FORMS[r.form].0.to_uppercase()),
+        name: format!("{}  {}", fighters::of(r.form).name, fighters::form(r.form).name),
         life: answer.life,
         life_most: answer.life_most,
         tank: r.tank,

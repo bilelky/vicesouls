@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{PCSTR, s};
 
 use crate::host::{Host, HostList};
-use crate::skinned::{ActorRows, Posed, VERTEX_BYTES, Vmdl, actor_rows, frames};
+use crate::skinned::{GLOW_STRIDE, MODEL_STRIDE, Posed, Shared, VERTEX_BYTES, Vmdl, actor_rows, frames, shaded};
 
 /// LOCAL (Vodka, 10/12/2026): the upscaling as `crate::dlss::dispatch` reads it from the title's FidelityFX dispatch
 /// (Darner had it from its Streamline path): its colour, depth and motion vectors, and the camera's figures used here.
@@ -78,21 +78,16 @@ const MOST_GUARDS: usize = 8;
 // burst threw some 80 drops and bits (05/12 night; 8 x 104 x 6 400 bytes of constants, 5.3 MB); 320 for GOKU's
 // particles (12/12: the San Andreas effects engine keeps up to 200 of them, larp-modmenu fx.rs).
 const MOST_ORBS: usize = 320;
-/// The draws of one recording at most: the characters, the glows, SUKUNA's props (8) and puppets (4).
-const MOST_EXTRAS: usize = 12;
-const MOST: usize = MOST_GUARDS + MOST_ORBS + MOST_EXTRAS;
+/// The draws of one recording at most: the characters, the glows, the rigid models (24) and SUKUNA's puppets (4).
+const MOST_EXTRAS: usize = MOST_PROPS + 4;
+/// The rigid models: SUKUNA's, and what the two who fight throw.
+const MOST_PROPS: usize = 24;
 /// The tile a glowing sphere's vertices carry: drawn emissive, in the colour its draw gives (bone row 3).
 const GLOW_TILE: u8 = 254;
 const SLOTS: usize = 8;
-/// One guard's constants: two matrices, three float4s, the current and previous bone rows ([`SEGMENTS`] x 3 float4),
-/// then each segment's bind axis and its fitting ([`SEGMENTS`] float4 each).
-const SEGMENTS: usize = crate::skinned::MAX_SEGMENTS;
-const DRAW_BYTES: usize = 64 * 2 + 16 * 3 + SEGMENTS * 48 * 2 + SEGMENTS * 16 * 2;
-/// Offsets in floats of the previous bone rows, the axes and the fits.
-const PREV_AT: usize = 44 + SEGMENTS * 12;
-const AXES_AT: usize = PREV_AT + SEGMENTS * 12;
-const FIT_AT: usize = AXES_AT + SEGMENTS * 4;
-const DRAW_STRIDE: usize = DRAW_BYTES.next_multiple_of(256);
+/// Room for one picture's constants: the characters and the rigid models, whole, then the glows.
+const MOST_MODELS: usize = MOST_GUARDS + MOST_EXTRAS;
+const SLOT_BYTES: usize = MOST_MODELS * MODEL_STRIDE + MOST_ORBS * GLOW_STRIDE;
 
 const RENDER_TARGET: u32 = 0x4;
 const DEPTH_WRITE: u32 = 0x10;
@@ -107,17 +102,21 @@ cbuffer Draw : register(b0) {
     float4 jitter;                 // xy: the title's jitter as a clip offset; zw: render size
     float4 look;                   // x: light scale, y: tile size, z: atlas columns, w: has an atlas (2: cel shaded)
     float4 copied;                 // x: row pitch of the colour's copy, yz: its size, w: has a copy
-    float4 bones[192];
-    float4 prev_bones[192];
-    float4 axes[64];               // each segment's bind axis (unit) and its origin's position along it
-    float4 fit[64];                // x: how much the part between its two joints is stretched, y: its bind length (0: none)
+    // Eight a segment: its three rows now, its three rows at the picture before, its bind axis (unit) with its origin's
+    // position along it, and its fitting (x: how much the part between its two joints is stretched, y: its bind length,
+    // 0: none).
+    float4 segments[1536];
 };
+// The rows of a glow (five, over the first two segments).
+#define ROW(i) segments[(i) / 3 * 8 + (i) % 3]
 ByteAddressBuffer atlas : register(t0);
 ByteAddressBuffer scene : register(t1);
 struct I {
     float3 p : POSITION; float3 n : NORMAL; float4 c : COLOR; uint2 s : BLENDINDICES; float2 w : BLENDWEIGHT;
     float2 uv : TEXCOORD;
-    uint4 tile : TILE;             // x: the picture; of a cel shaded model, y: its ramp + 1, z: the tile the ramps are in
+    // x: the picture; of a cel shaded model, y: its ramp + 1 (255: z is the picture it shows away from the light), z: the
+    // tile the ramps are in, w: 1 where four segments carry it.
+    uint4 tile : TILE;
     uint copy : SV_InstanceID;     // 1: the outline of a cel shaded model
 };
 struct V {
@@ -126,22 +125,32 @@ struct V {
     nointerpolation uint4 tile : TILE; nointerpolation float lum : LUMINANCE; nointerpolation float4 glow : GLOW;
     float3 obj : TEXCOORD4; nointerpolation uint line_ : LINE;
 };
-float3 place_now(uint s, float4 p) { return float3(dot(bones[s * 3], p), dot(bones[s * 3 + 1], p), dot(bones[s * 3 + 2], p)); }
-float3 place_before(uint s, float4 p) { return float3(dot(prev_bones[s * 3], p), dot(prev_bones[s * 3 + 1], p), dot(prev_bones[s * 3 + 2], p)); }
+float3 place_now(uint s, float4 p) { s *= 8; return float3(dot(segments[s], p), dot(segments[s + 1], p), dot(segments[s + 2], p)); }
+float3 place_before(uint s, float4 p) { s *= 8; return float3(dot(segments[s + 3], p), dot(segments[s + 4], p), dot(segments[s + 5], p)); }
 // A bind-pose point fitted to the skeleton drawn on (segment s): the part between the segment's joints stretched
 // along it to the drawn length, what lies past its end joint (a skull, a collar, a hand) moved as a whole.
 float3 bend(uint s, float3 p) {
-    float len = fit[s].y;
-    if (len <= 0) return p;
-    float u = dot(axes[s].xyz, p) - axes[s].w;
-    float du = u <= 0 ? 0 : min(u, len) * (fit[s].x - 1);
-    return p + axes[s].xyz * du;
+    float4 axis = segments[s * 8 + 6], fit = segments[s * 8 + 7];
+    if (fit.y <= 0) return p;
+    float u = dot(axis.xyz, p) - axis.w;
+    float du = u <= 0 ? 0 : min(u, fit.y) * (fit.x - 1);
+    return p + axis.xyz * du;
 }
 float3 skin_now(I i, float4 p) {
+    if (i.tile.w == 1) {
+        // Four segments: the last two and their weights are in the colour's place (such a body has nodes of its own, never
+        // stretched).
+        uint4 more = (uint4)(i.c * 255 + 0.5);
+        return place_now(i.s.x, p) * i.w.x + place_now(i.s.y, p) * i.w.y + place_now(more.x, p) * i.c.z + place_now(more.y, p) * i.c.w;
+    }
     if (p.w == 0) return place_now(i.s.x, p) * i.w.x + place_now(i.s.y, p) * i.w.y;
     return place_now(i.s.x, float4(bend(i.s.x, p.xyz), 1)) * i.w.x + place_now(i.s.y, float4(bend(i.s.y, p.xyz), 1)) * i.w.y;
 }
 float3 skin_before(I i, float4 p) {
+    if (i.tile.w == 1) {
+        uint4 more = (uint4)(i.c * 255 + 0.5);
+        return place_before(i.s.x, p) * i.w.x + place_before(i.s.y, p) * i.w.y + place_before(more.x, p) * i.c.z + place_before(more.y, p) * i.c.w;
+    }
     return place_before(i.s.x, float4(bend(i.s.x, p.xyz), 1)) * i.w.x + place_before(i.s.y, float4(bend(i.s.y, p.xyz), 1)) * i.w.y;
 }
 // The log-average luminance of 8 x 8 points of the title's colour (pre-exposed, linear).
@@ -167,19 +176,19 @@ V vs(I i) {
     V v;
     v.at = now + float4(jitter.xy * now.w, 0, 0);
     v.n = skin_now(i, float4(i.n, 0));
-    v.c = i.c;
+    v.c = i.tile.w == 1 ? float4(1, 1, 1, 1) : i.c;
     v.uv = i.uv;
     v.now = now.xyw;
     v.before = before.xyw;
     v.tile = i.tile;
     v.lum = scene_luminance();
     v.rel = p;
-    v.glow = i.tile.x == 254 ? bones[3] : float4(0, 0, 0, 0);
+    v.glow = i.tile.x == 254 ? ROW(3) : float4(0, 0, 0, 0);
     v.obj = i.p;
     // A glow (not a ring): its whole shell at the depth of its centre, so that what stands behind its middle does not
     // cut its halo (the camera inside it: the shell's own depth).
-    if (i.tile.x == 254 && (bones[4].x < 2.5 || bones[4].x > 8.5)) {
-        float4 cc = mul(clip, float4(bones[0].w, bones[1].w, bones[2].w, 1));
+    if (i.tile.x == 254 && (ROW(4).x < 2.5 || ROW(4).x > 8.5)) {
+        float4 cc = mul(clip, float4(ROW(0).w, ROW(1).w, ROW(2).w, 1));
         if (cc.w > 0.2) v.at.z = saturate(cc.z / cc.w) * v.at.w;
     }
     v.line_ = i.copy;
@@ -199,18 +208,23 @@ V vs(I i) {
     return v;
 }
 float4 texel(uint2 at) {
-    uint width = (uint)(look.y * look.z);
+    uint width = ((uint)look.y & 4095) * (uint)look.z;
     uint w = atlas.Load((at.y * width + at.x) * 4);
     return float4(w & 255, (w >> 8) & 255, (w >> 16) & 255, w >> 24) / 255.0;
 }
 // Bilinear, wrapping inside the tile.
+uint2 tile_size() {
+    uint wide = (uint)look.y & 4095, high = (uint)look.y >> 12;
+    return uint2(wide, high == 0 ? wide : high);
+}
 float4 sample_tile(float2 uv, uint tile) {
-    uint size = (uint)look.y, columns = (uint)look.z;
+    uint2 size = tile_size();
+    uint columns = (uint)look.z;
     uint2 origin = uint2(tile % columns, tile / columns) * size;
     float2 f = frac(uv) * size - 0.5;
     float2 lo = floor(f);
     float2 t = f - lo;
-    uint2 a = (uint2)(((int2)lo + (int)size) % (int)size);
+    uint2 a = (uint2)(((int2)lo + (int2)size) % (int2)size);
     uint2 b = (a + 1) % size;
     float4 top = lerp(texel(origin + uint2(a.x, a.y)), texel(origin + uint2(b.x, a.y)), t.x);
     float4 bottom = lerp(texel(origin + uint2(a.x, b.y)), texel(origin + uint2(b.x, b.y)), t.x);
@@ -256,12 +270,12 @@ float sparks(float3 q, float cells, float share, float tm) {
 // worked out per pixel from where the pixel's ray passes its centre (`d`: that distance over the radius; `ang`: the
 // angle round the centre as seen from the camera; `q`: the point of the ball's near face, turning with time), and
 // blended over the scene: light added (premultiplied: the alpha only darkens, the red's black ring).
-// Looks (bones[4].x): 0 BLUE, 1 RED, 2 PURPLE, 3 RING, 4 VOID, 5 FLASH, 6 STREAKS, 7 SCORCH, 8 LINES, 9 BARRIER, 10 BOLTS,
+// Looks (ROW(4).x): 0 BLUE, 1 RED, 2 PURPLE, 3 RING, 4 VOID, 5 FLASH, 6 STREAKS, 7 SCORCH, 8 LINES, 9 BARRIER, 10 BOLTS,
 // 11 ARC;
-// bones[4].y the seconds, bones[4].z the radius in metres, bones[4].w a look's own value.
+// ROW(4).y the seconds, ROW(4).z the radius in metres, ROW(4).w a look's own value.
 O glow(V v) {
-    float kind = bones[4].x, tm = bones[4].y, radius = max(bones[4].z, 1e-3);
-    float3 centre = float3(bones[0].w, bones[1].w, bones[2].w);
+    float kind = ROW(4).x, tm = ROW(4).y, radius = max(ROW(4).z, 1e-3);
+    float3 centre = float3(ROW(0).w, ROW(1).w, ROW(2).w);
     float3 dir = normalize(v.rel);
     float3 col = v.glow.rgb;
     float3 light = 0;
@@ -272,15 +286,15 @@ O glow(V v) {
         // centre to the end of its longer side. Where the view ray meets that plane.
         float t0 = dot(centre, dir);
         if (length(v.rel) < t0) discard;
-        float3 n = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
-        float3 eu = normalize(float3(bones[0].x, bones[1].x, bones[2].x));
-        float3 ev = normalize(float3(bones[0].y, bones[1].y, bones[2].y));
+        float3 n = normalize(float3(ROW(0).z, ROW(1).z, ROW(2).z));
+        float3 eu = normalize(float3(ROW(0).x, ROW(1).x, ROW(2).x));
+        float3 ev = normalize(float3(ROW(0).y, ROW(1).y, ROW(2).y));
         float dn = dot(dir, n);
         if (abs(dn) < 1e-4) discard;
         float t = dot(centre, n) / dn;
         if (t <= 0) discard;
         float3 local = dir * t - centre;
-        uint id = (uint)bones[4].w;
+        uint id = (uint)ROW(4).w;
         if (id >= atlas.Load(8)) discard;
         uint base = atlas.Load(12 + id * 8), wh = atlas.Load(16 + id * 8);
         uint w = wh & 0xFFFF, h = wh >> 16;
@@ -307,11 +321,11 @@ O glow(V v) {
         // Colour r its red, g over 0.5 a red-hot core (else black at the core in a red glow); own value its seed.
         float t = dot(centre, dir);
         if (length(v.rel) < t) discard;
-        float3 axis = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
+        float3 axis = normalize(float3(ROW(0).z, ROW(1).z, ROW(2).z));
         float3 e1 = normalize(cross(axis, abs(axis.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
         float3 e2 = cross(axis, e1);
         float grow = saturate(col.b);
-        float seed = bones[4].w * 37.0;
+        float seed = ROW(4).w * 37.0;
         float tick = floor(tm * 12.0);
         float on = step(0.12, hash31(float3(seed, tick, 2)));
         float wide = 0.006 + 0.004 * radius;
@@ -416,7 +430,7 @@ O glow(V v) {
     } else if (kind > 8.5) {
         // BARRIER: INFINI GOJO's aura (the player, 04/12: "une sorte de barrière, barrière aura", no blue): a clear
         // shell round the player seen by its rim, a slow shimmer on it; a blow makes a ring run out over it from where
-        // it came (its axis, column 2; bones[4].w how fresh the blow is, 1 just struck).
+        // it came (its axis, column 2; ROW(4).w how fresh the blow is, 1 just struck).
         float t = dot(centre, dir);
         if (length(v.rel) < t) discard;
         float3 p = dir * max(t, 0) - centre;
@@ -427,8 +441,8 @@ O glow(V v) {
         float3 n = (dir * (max(t, 0) - z * radius) - centre) / radius;
         float rim = pow(saturate(1 - z), 3) * step(d, 1.0) + exp(-pow((d - 1.0) / 0.025, 2)) * 0.9;
         float shimmer = 0.55 + 0.45 * fbm(n * 4.0 + float3(0, 0, tm * 0.5));
-        float3 axis = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
-        float fresh = saturate(bones[4].w);
+        float3 axis = normalize(float3(ROW(0).z, ROW(1).z, ROW(2).z));
+        float fresh = saturate(ROW(4).w);
         float ang = acos(clamp(dot(n, axis), -1, 1));
         float ripple = fresh * exp(-pow((ang - (1 - fresh) * 1.9) / 0.16, 2)) * step(d, 1.0);
         float glint = fresh * exp(-ang * 3.0) * step(d, 1.0) * 0.6;
@@ -446,7 +460,7 @@ O glow(V v) {
         // thirds of the shell's), each a little tilted, of its own length, height and thickness, pointed at both ends.
         // The shell, round the box, is only the canvas: the pixel's ray is cut with the box, its near side drawn by the
         // shell's near face and its far side by its far face (the body hides it).
-        float3 c2 = float3(bones[0].z, bones[1].z, bones[2].z);
+        float3 c2 = float3(ROW(0).z, ROW(1).z, ROW(2).z);
         float tall = max(length(c2), 1e-3);
         float3 axis = c2 / tall;
         float come = saturate(col.r), seed = col.g * 97.0;
@@ -505,7 +519,7 @@ O glow(V v) {
     } else if (kind > 6.5) {
         // SCORCH: a burnt patch on the ground where a technique burst (the player, 04/12): where the ray crosses its
         // plane (its axis, column 2), a ragged dark disc, blacker at the heart, a few embers glowing in it.
-        float3 axis = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
+        float3 axis = normalize(float3(ROW(0).z, ROW(1).z, ROW(2).z));
         float across = dot(dir, axis);
         if (abs(across) < 1e-3) discard;
         float hit = dot(centre, axis) / across;
@@ -535,7 +549,7 @@ O glow(V v) {
         if (outside ? length(v.rel) > t : length(v.rel) < t) discard;
         if (kind > 5.5) {
             // STREAKS: black, lines of red, blue and white running out from the axis (column 2), as through a tunnel.
-            float3 axis = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
+            float3 axis = normalize(float3(ROW(0).z, ROW(1).z, ROW(2).z));
             float3 e1 = normalize(cross(axis, abs(axis.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
             float3 e2 = cross(axis, e1);
             float a = (atan2(dot(dir, e2), dot(dir, e1)) + 3.14159265) * 38.0;
@@ -557,13 +571,13 @@ O glow(V v) {
         } else {
             // VOID (the Unlimited Void of the GTA V Gojo mod's video, 04/12): black space, stars, white ink clouds
             // drifting, an eclipse along the axis (column 2): a black disc in a bright, coloured ring.
-            float3 axis = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
+            float3 axis = normalize(float3(ROW(0).z, ROW(1).z, ROW(2).z));
             float stars = sparks(dir, 70, 0.07, tm) + 0.6 * sparks(dir * 1.7 + 3.1, 140, 0.05, tm * 1.3);
             float ink = fbm(dir * 2.6 + float3(0, 0, tm * 0.04));
             float clouds = smoothstep(0.56, 0.6, ink) * smoothstep(-0.35, 0.1, dir.z);
             float c = acos(clamp(dot(dir, axis), -1, 1));
             // The eclipse's size (radians): its own value when given (06/12: the black hole of the 1205 video), 0.15.
-            float er = bones[4].w > 0.01 ? bones[4].w : 0.15;
+            float er = ROW(4).w > 0.01 ? ROW(4).w : 0.15;
             float disc = smoothstep(er + 0.005, er - 0.005, c);
             float corona = exp(-pow((c - er - 0.01) / (0.012 * er / 0.15), 2)) * 2.0 + exp(-max(c - er - 0.01, 0) * 9 * 0.15 / er) * 0.6 * step(er, c);
             float3 rim = lerp(float3(0.35, 0.6, 1.0), float3(1.0, 0.35, 0.5), 0.5 + 0.5 * sin(atan2(dot(dir, cross(axis, float3(0, 0, 1))), dir.z) * 2 + tm));
@@ -575,7 +589,7 @@ O glow(V v) {
         }
     } else if (kind > 2.5) {
         // RING: where the ray crosses the ring's plane (its axis, column 2), a thin torn band at the radius.
-        float3 axis = normalize(float3(bones[0].z, bones[1].z, bones[2].z));
+        float3 axis = normalize(float3(ROW(0).z, ROW(1).z, ROW(2).z));
         float across = dot(dir, axis);
         if (abs(across) < 1e-3) discard;
         float hit = dot(centre, axis) / across;
@@ -688,12 +702,17 @@ O ps(V v) {
     if (look.w > 1.5 && v.tile.y != 0) {
         // Cel shaded as the source does: its ramp for this picture, read by how the point faces a light that stands by
         // the camera, to its right, is taken from the picture's own colour.
-        float3 centre = float3(bones[0].w, bones[1].w, bones[2].w);
+        float3 centre = float3(ROW(0).w, ROW(1).w, ROW(2).w);
         float3 lamp = normalize(normalize(-centre) + 0.7 * normalize(clip[0].xyz));
         float turned_ = saturate(0.5 + 0.5 * dot(normalize(v.n), lamp));
-        uint columns = (uint)look.z;
-        uint2 at = uint2(v.tile.z % columns, v.tile.z / columns) * (uint)look.y + uint2((uint)(turned_ * 255), v.tile.y - 1);
-        base.rgb = saturate(base.rgb - texel(at).rgb);
+        if (v.tile.y == 255) {
+            // The Storm games and those made as them: one picture in the light, another out of it, a hard edge between.
+            base.rgb = lerp(sample_tile(v.uv, v.tile.z).rgb, base.rgb, smoothstep(0.47, 0.50, turned_));
+        } else {
+            uint columns = (uint)look.z;
+            uint2 at = uint2(v.tile.z % columns, v.tile.z / columns) * tile_size() + uint2((uint)(turned_ * 255), v.tile.y - 1);
+            base.rgb = saturate(base.rgb - texel(at).rgb);
+        }
         if (v.line_ == 1) base.rgb = saturate(base.rgb - 0.78);
         O c;
         c.colour = float4(pow(base.rgb, 2.2) * CEL_LIGHT * v.lum * look.x, 1);
@@ -990,7 +1009,7 @@ impl InScene {
         let (orb_vertices, orb_indices) = sphere(16, 24);
         let orb_index_bytes: Vec<u8> = orb_indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let orb = (upload(&orb_vertices)?, upload(&orb_index_bytes)?, orb_vertices.len() as u32, orb_indices.len() as u32);
-        let constants = host.upload_buffer(crate::hostmem::Pool::Upload, (SLOTS * MOST * DRAW_STRIDE) as u64).ok_or("constant buffer not made")?;
+        let constants = host.upload_buffer(crate::hostmem::Pool::Upload, (SLOTS * SLOT_BYTES) as u64).ok_or("constant buffer not made")?;
         // SAFETY: the vertex shader's own bytes, alive through the call.
         let root: ID3D12RootSignature = unsafe {
             host.device
@@ -1461,13 +1480,15 @@ impl InScene {
         let atlas = self.model.atlas.as_ref();
         let look = [
             light_scale(),
-            atlas.map_or(1.0, |a| a.tile as f32),
+            atlas.map_or(1.0, |a| a.size()),
             atlas.map_or(1.0, |a| a.columns as f32),
-            atlas.map_or(0.0, |_| if self.model.own.is_some() { 2.0 } else { 1.0 }),
+            shaded(&self.model),
         ];
         let copied = copy.as_ref().map_or([0.0; 4], |(_, pitch)| [*pitch as f32, width as f32, height as f32, 1.0]);
         self.turn = (self.turn + 1) % SLOTS;
-        let slot = self.turn * MOST * DRAW_STRIDE;
+        let shared = Shared { clip, prev_clip, jitter: [jitter[0], jitter[1], width as f32, height as f32], copied };
+        // Where the next draw's constants go.
+        let mut free = self.turn * SLOT_BYTES;
         let (mut drawn, mut morphs_drawn) = (0, 0);
         {
             // SAFETY: an open list; the textures in the layouts drawn in; constants written in a slot not read by a list in
@@ -1554,11 +1575,11 @@ impl InScene {
                             l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                             l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
                             let a = o.model.atlas.as_ref();
-                            [look[0], a.map_or(1.0, |a| a.tile as f32), a.map_or(1.0, |a| a.columns as f32), a.map_or(0.0, |_| if o.model.own.is_some() { 2.0 } else { 1.0 })]
+                            [look[0], a.map_or(1.0, |a| a.size()), a.map_or(1.0, |a| a.columns as f32), shaded(&o.model)]
                         }
                         None => look,
                     };
-                    let Some(ActorRows { rows, prev_rows, fit, source }) = actor_rows(
+                    let Some(rows) = actor_rows(
                         model,
                         bind,
                         Posed { joints: skeleton.0, turned: skeleton.1, camera: scene.camera },
@@ -1566,33 +1587,13 @@ impl InScene {
                     ) else {
                         continue;
                     };
-                    if let Some(source) = source {
+                    if let Some(source) = rows.source {
                         larp_modmenu::nodes::tell(if own.is_some() { 1 } else { who }, source);
                     }
-                    let mut c = vec![0f32; DRAW_BYTES / 4];
-                    c[0..16].copy_from_slice(clip.as_flattened());
-                    c[16..32].copy_from_slice(prev_clip.as_flattened());
-                    c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
-                    c[36..40].copy_from_slice(&look_of);
-                    c[40..44].copy_from_slice(&copied);
-                    let flat: Vec<f32> = rows.iter().flatten().copied().collect();
-                    c[44..44 + flat.len()].copy_from_slice(&flat);
-                    let flat: Vec<f32> = prev_rows.iter().flatten().copied().collect();
-                    c[PREV_AT..PREV_AT + flat.len()].copy_from_slice(&flat);
-                    for (i, ((frame, origin), &k)) in bind.iter().zip(&fit).enumerate().take(SEGMENTS) {
-                        let x = frame[0];
-                        let length = {
-                            let s = model.segments[i];
-                            let d = [0, 1, 2].map(|a| model.joints[s[1] as usize][a] - model.joints[s[0] as usize][a]);
-                            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-                        };
-                        let at = AXES_AT + i * 4;
-                        c[at..at + 4].copy_from_slice(&[x[0], x[1], x[2], x[0] * origin[0] + x[1] * origin[1] + x[2] * origin[2]]);
-                        let at = FIT_AT + i * 4;
-                        c[at..at + 4].copy_from_slice(&[k, if k != 1.0 { length } else { 0.0 }, 0.0, 0.0]);
-                    }
-                    let at = slot + drawn * DRAW_STRIDE;
-                    std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
+                    let c = shared.character(look_of, model, bind, &rows);
+                    let at = free;
+                    free += MODEL_STRIDE;
+                    std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
                     l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
                     // A cel shaded model twice: itself and its outline.
                     let copies = if model.own.is_some() { 2 } else { 1 };
@@ -1603,28 +1604,20 @@ impl InScene {
                 }
                 // SUKUNA's rigid models (11/12): each drawn by the model's pipeline with its own buffers, every vertex on segment 0,
                 // whose rows are the prop's matrix about the camera.
-                for (id, m) in scene.props.iter().take(8) {
+                for (id, m) in scene.props.iter().take(MOST_PROPS) {
                     let Some(Some(prop)) = self.props.get(id) else { continue };
                     let atlas = prop.model.atlas.as_ref();
-                    let look = [light_scale(), atlas.map_or(1.0, |a| a.tile as f32), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
+                    let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
                     l.IASetVertexBuffers(
                         0,
                         Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: prop.vertices.GetGPUVirtualAddress(), SizeInBytes: prop.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
                     );
                     l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: prop.indices.GetGPUVirtualAddress(), SizeInBytes: (prop.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                     l.SetGraphicsRootShaderResourceView(1, prop.atlas.GetGPUVirtualAddress());
-                    let mut c = vec![0f32; DRAW_BYTES / 4];
-                    c[0..16].copy_from_slice(clip.as_flattened());
-                    c[16..32].copy_from_slice(prev_clip.as_flattened());
-                    c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
-                    c[36..40].copy_from_slice(&look);
-                    c[40..44].copy_from_slice(&copied);
-                    for (r, row) in m.iter().enumerate() {
-                        c[44 + r * 4..48 + r * 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - scene.camera[r]]);
-                        c[PREV_AT + r * 4..PREV_AT + r * 4 + 4].copy_from_slice(&[row[0], row[1], row[2], row[3] - prev_camera[r]]);
-                    }
-                    let at = slot + drawn * DRAW_STRIDE;
-                    std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
+                    let c = shared.prop(look, m, scene.camera, prev_camera);
+                    let at = free;
+                    free += MODEL_STRIDE;
+                    std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
                     l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
                     l.DrawIndexedInstanced(prop.model.indices.len() as u32, 1, 0, 0, 0);
                     drawn += 1;
@@ -1642,22 +1635,15 @@ impl InScene {
                 if let Some(sprites) = &self.sprites {
                     l.SetGraphicsRootShaderResourceView(1, sprites.GetGPUVirtualAddress());
                 }
-                    let rows = |o: &[f32; larp_modmenu::scene::ORB_FLOATS], camera: [f32; 3]| -> [f32; 20] { orb_rows(o, camera, glow) };
                     for (k, o) in scene.orbs.iter().take(MOST_ORBS).enumerate() {
                         if !o.iter().all(|f| f.is_finite()) || o[3] <= 0.0 || (o[8] == larp_modmenu::scene::ORB_SPRITE && self.sprites.is_none()) {
                             continue;
                         }
                         let before = self.previous_orbs.get(k).filter(|_| self.previous.is_some()).unwrap_or(o);
-                        let mut c = vec![0f32; DRAW_BYTES / 4];
-                        c[0..16].copy_from_slice(clip.as_flattened());
-                        c[16..32].copy_from_slice(prev_clip.as_flattened());
-                        c[32..36].copy_from_slice(&[jitter[0], jitter[1], width as f32, height as f32]);
-                        c[36..40].copy_from_slice(&look);
-                        c[40..44].copy_from_slice(&copied);
-                        c[44..64].copy_from_slice(&rows(o, scene.camera));
-                        c[PREV_AT..PREV_AT + 20].copy_from_slice(&rows(before, prev_camera));
-                        let at = slot + drawn * DRAW_STRIDE;
-                        std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
+                        let c = shared.glow(look, &orb_rows(o, scene.camera, glow), &orb_rows(before, prev_camera, glow));
+                        let at = free;
+                        free += GLOW_STRIDE;
+                        std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
                         l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
                         l.DrawIndexedInstanced(self.orb.3, 1, 0, 0, 0);
                         drawn += 1;
@@ -1786,11 +1772,19 @@ mod tests {
     }
 
     #[test]
-    fn a_guards_constants_fit_their_stride() {
-        // Matrices (32 floats), three float4s, then 192 + 192 bone rows, 64 axes, 64 fits (64 segments, for
-        // the models with nodes of their own): the layout of `Draw`.
-        assert_eq!(super::DRAW_BYTES, (32 + 12 + 768 * 2 + 256 * 2) * 4);
-        assert_eq!((super::PREV_AT, super::AXES_AT, super::FIT_AT), (44 + 768, 44 + 1536, 44 + 1536 + 256), "offsets in floats");
-        assert!(super::DRAW_STRIDE % 256 == 0 && super::DRAW_STRIDE >= super::DRAW_BYTES);
+    fn a_glows_constants_are_read_where_they_are_written() {
+        use crate::skinned::{GLOW_STRIDE, HEAD, MAX_SEGMENTS, MODEL_STRIDE, SEGMENT, Shared};
+        let shared = Shared { clip: [[0.0; 4]; 4], prev_clip: [[0.0; 4]; 4], jitter: [0.0; 4], copied: [0.0; 4] };
+        let (now, before): ([f32; 20], [f32; 20]) = (std::array::from_fn(|i| i as f32), std::array::from_fn(|i| 100.0 + i as f32));
+        let c = shared.glow([0.0; 4], &now, &before);
+        // `ROW(i)` in the shader; `place_before` reads three further on.
+        for i in 0..5 {
+            let at = HEAD + (i / 3 * 8 + i % 3) * 4;
+            assert_eq!(c[at..at + 4], now[i * 4..i * 4 + 4], "row {i}");
+            assert_eq!(c[at + 12..at + 16], before[i * 4..i * 4 + 4], "row {i} of the picture before");
+        }
+        assert!(c.len() * 4 <= GLOW_STRIDE && GLOW_STRIDE == 512);
+        assert!(MODEL_STRIDE >= (HEAD + MAX_SEGMENTS * SEGMENT) * 4 && MODEL_STRIDE <= 65536);
+        assert!(super::SOURCE.contains(&format!("float4 segments[{}];", MAX_SEGMENTS * SEGMENT / 4)));
     }
 }

@@ -501,6 +501,8 @@ pub struct Turned {
     pub weight: f32,
     /// The turns of the body's own nodes (world), for a model that has its own ([`crate::nodes`]), and their share.
     pub nodes: Option<(Vec<[f32; 4]>, f32)>,
+    /// Those of them out of their place or stretched.
+    pub bent: Vec<crate::nodes::Bent>,
     /// The face it has, for a model that has several.
     pub face: crate::nodes::Face,
     /// The title's own pose it comes over or leaves, whole, while it does not cover it: the skeleton has both mixed, joint

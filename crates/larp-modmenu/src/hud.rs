@@ -653,8 +653,13 @@ fn laid(g: &Gauges, refused: Option<u64>, clock: u64, width: u32, height: u32) -
 /// The drawing with a form's techniques in every state there is, for a look at it off the game (`signs`: `xbox`,
 /// `keyboard`, else a PlayStation pad's; `free`: his ki without end).
 pub fn sample(width: u32, height: u32, signs: Option<&str>, free: bool) -> Vec<Shape> {
+    sample_of(width, height, signs, free, None)
+}
+
+/// The same with the form `name` and the techniques of a moveset's text (`moves/<form>.toml`).
+pub fn sample_of(width: u32, height: u32, signs: Option<&str>, free: bool, of: Option<(&str, &str)>) -> Vec<Shape> {
     let t = |slot, name: &str, kind: &str, energy, stocks, powered, target, why| Technique { slot, name: name.into(), kind: kind.into(), energy, stocks, powered, target, running: false, why };
-    let seen = Seen {
+    let mut seen = Seen {
         form: "SUPER SAIYAN 2".into(),
         techniques: vec![
             t(0, "Kamehameha", "special", 60.0, 0.0, false, false, 0),
@@ -670,13 +675,23 @@ pub fn sample(width: u32, height: u32, signs: Option<&str>, free: bool) -> Vec<S
         state: "FLYING  24 M".into(),
         old: false,
     };
+    let mut note = (50, "METEOR CRASH : NO TARGET");
+    if let Some((name, moves)) = of {
+        let table: toml::Table = moves.parse().expect("a moveset");
+        let of = |t: &toml::Value, k: &str| t.get(k).and_then(|v| v.as_integer().map(|i| i as f32).or(v.as_float().map(|f| f as f32))).unwrap_or(0.0);
+        let says = |t: &toml::Value, k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        seen.form = name.into();
+        // Costs are in the file's own units: a thousand a point shown.
+        seen.techniques = table["technique"].as_array().expect("techniques").iter().map(|x| t(of(x, "slot") as u32, &says(x, "name"), &says(x, "kind"), of(x, "energy") / 1000.0, of(x, "stocks"), x.get("powered").is_some(), x.get("target").is_some(), 0)).collect();
+        note = (50, "");
+    }
     let tank = Tank { energy: 72.0, energy_most: 100.0, stocks: 2.5, stocks_most: 6.0, power: 0.4, ..Default::default() };
     let signs = match signs {
         Some("xbox") => Signs::Xbox,
         Some("keyboard") => Signs::Keyboard,
         _ => Signs::PlayStation,
     };
-    drawing(&Gauges { life: 0.8, tank, free }, &seen, Some((50, "METEOR CRASH : NO TARGET")), 1.0, signs, 0, width, height)
+    drawing(&Gauges { life: 0.8, tank, free }, &seen, Some(note).filter(|n| !n.1.is_empty()), 1.0, signs, 0, width, height)
 }
 
 #[cfg(test)]

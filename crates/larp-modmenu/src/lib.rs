@@ -26,6 +26,7 @@ pub mod clips;
 pub mod config;
 pub mod controls;
 pub mod features;
+pub mod fighters;
 pub mod forms;
 pub mod fx;
 pub mod moves;
@@ -42,11 +43,13 @@ pub mod remote;
 mod outfits;
 pub mod peds;
 pub mod places;
+pub mod held;
 pub mod props;
 pub mod scene;
 pub mod skel;
 pub mod sounds;
 pub mod sprites;
+pub mod stands;
 pub mod vfx;
 mod pages;
 pub mod prefs;
@@ -567,7 +570,14 @@ impl Menu {
             }
             ToggleId::Form(i) => {
                 features::set_goku_form(i as usize);
-                self.say(if features::goku_skin() { "FORM TAKEN" } else { "FORM KEPT FOR WHEN YOU PLAY GOKU" });
+                let who = fighters::of(i as usize).name;
+                self.say(if features::goku_skin() { "FORM TAKEN".to_owned() } else { format!("FORM KEPT FOR WHEN YOU PLAY {who}") });
+            }
+            ToggleId::Fighter(i) => {
+                let on = features::play_fighter(i as usize);
+                let who = fighters::FIGHTERS[i as usize].name;
+                tracing::info!(who, on, "mod menu: the fighter played");
+                self.say(format!("{who} : {}", if on { "YES" } else { "NO" }));
             }
             ToggleId::Advanced => {
                 self.config.advanced = !self.config.advanced;
@@ -701,6 +711,7 @@ impl Menu {
             ToggleId::Feature(f) => features::is_set(f),
             ToggleId::FreeKi => features::ki_free(),
             ToggleId::Form(i) => features::goku_form() == i as usize,
+            ToggleId::Fighter(i) => features::plays_fighter(i as usize),
             ToggleId::Advanced => self.config.advanced,
             ToggleId::Battle => battle::on(),
         }
@@ -765,6 +776,7 @@ pub fn handle(event: Event) {
     let (open, changed) = m.handle(event, is_open());
     if open && !is_open() {
         m.notice = None;
+        sprites::read_ahead();
     }
     OPEN.store(open, Ordering::Relaxed);
     if changed {
@@ -1492,8 +1504,12 @@ mod tests {
         open
     }
 
+    /// Held by the tests that make a menu, put a skin on or ask what one takes: those settings are the whole program's.
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn opens_navigates_and_closes() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = Menu::new(Config::default());
         assert!(walk(&mut m, &[Event::Toggle]));
         assert!(!walk(&mut m, &[Event::Toggle, Event::Toggle]));
@@ -1509,6 +1525,7 @@ mod tests {
 
     #[test]
     fn the_main_page_is_the_players_and_hides_the_tools() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let listed = || pages::rows(PageId::Main).into_iter().map(|r| r.label).collect::<Vec<_>>();
         pages::ADVANCED.store(false, Ordering::Relaxed);
         assert_eq!(listed(), ["CHARACTERS", "TRANSFORMATIONS", "GAMEPLAY", "CUSTOM BATTLE", "APPEARANCE", "SETTINGS", "ABOUT", "CLOSE"]);
@@ -1524,17 +1541,27 @@ mod tests {
 
     #[test]
     fn a_form_is_picked_by_its_name_and_marked() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = Menu::new(Config::default());
         m.stack = vec![(PageId::Main, 0), (PageId::Transformations, 0)];
         let rows = pages::rows(PageId::Transformations);
-        assert_eq!(rows.len(), features::GOKU_FORMS.len() + 2);
-        for (i, row) in rows.iter().take(features::GOKU_FORMS.len()).enumerate() {
+        assert_eq!(rows.len(), fighters::FIGHTERS[0].forms + 2);
+        for (i, row) in rows.iter().take(fighters::FIGHTERS[0].forms).enumerate() {
             m.set_cursor(i);
             m.handle(Event::Select, true);
             assert_eq!(features::goku_form(), i, "{}", row.label);
             assert!(m.toggled(ToggleId::Form(i as u8)) && !m.toggled(ToggleId::Form(((i + 1) % 9) as u8)));
         }
-        features::set_goku_form(0);
+        // VEGETA played: his seven forms, his first one taken; GOKU's line puts GOKU back, picked again nobody.
+        m.toggle(ToggleId::Fighter(1));
+        let rows = pages::rows(PageId::Transformations);
+        assert_eq!((rows.len(), rows[6].label.as_str(), features::goku_form()), (9, "ULTRA EGO", 9));
+        assert!(m.toggled(ToggleId::Fighter(1)) && !m.toggled(ToggleId::Fighter(0)) && features::played() == "VEGETA, BASE");
+        assert!(!features::his(features::FunAction::GokuTeleport) && features::his(features::FunAction::GokuTransform));
+        m.toggle(ToggleId::Fighter(0));
+        assert!(m.toggled(ToggleId::Fighter(0)) && features::goku_form() == 0 && features::his(features::FunAction::GokuTeleport));
+        m.toggle(ToggleId::Fighter(0));
+        assert!(!features::goku_skin());
     }
 
     #[test]
@@ -1552,6 +1579,7 @@ mod tests {
 
     #[test]
     fn unavailable_functions_only_say_so() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = Menu::new(Config::default());
         let page = PageId::Fun;
         m.stack = vec![(PageId::Main, 0), (page, 0)];
@@ -1577,6 +1605,7 @@ mod tests {
 
     #[test]
     fn settings_stay_in_bounds() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = Menu::new(Config::default());
         for _ in 0..10 {
             m.change(SettingId::Scale, 1);
@@ -1594,6 +1623,7 @@ mod tests {
 
     #[test]
     fn gojo_page_shows_the_pad_buttons_that_work_in_aligned_columns() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 16, b: 32, lb: 64, rb: 128, x: 1024, y: 2048, l3: 256, r3: 512 };
         let named = |b: &str| match b {
             "UP" => bits.up,
@@ -1673,6 +1703,7 @@ mod tests {
 
     #[test]
     fn every_line_of_every_page_fits_and_can_be_drawn() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let mut m = Menu::new(Config::default());
         m.status = "FPS 24.8  RAM FREE 6100 MB".to_owned();
         for page in pages::ALL {
@@ -1750,6 +1781,7 @@ mod tests {
 
     #[test]
     fn gojo_keeps_its_keys_and_shift_and_ctrl_from_the_title() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         let held = vec![0x57, 0xA0, 0x11, 0x41, 0x71];
         // SKIN GOJO off: everything as held.
         assert_eq!(title_keys(held.clone(), &[], false), held);
@@ -1762,6 +1794,7 @@ mod tests {
 
     #[test]
     fn darner_mouse_and_keyboard_loses_gojo_keys_only() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
         // bindings.ini: View = V, A = Shift, LS = Ctrl are GOJO's with its skin; moving (Z on AZERTY), jumping
         // (Space) and the mouse buttons stay the title's.
         for vk in [0x56, 0x57, 0x58, 0x43, 0x71, 0x10, 0x11, 0xA0, 0xA3] {
@@ -1850,8 +1883,5 @@ mod tests {
             let keyed = [0x57u16, 0x58, 0x43, 0x56].iter().any(|k| [(false, false), (true, false), (false, true), (true, true)].iter().any(|m| goku_key(*k, m.0, m.1) == Some(f)));
             assert!(keyed, "{f:?} has a key");
         }
-        // The forms: nine, base first without aura.
-        assert_eq!(features::GOKU_FORMS.len(), 9);
-        assert_eq!(features::GOKU_FORMS[0].2, [0.0; 3]);
     }
 }

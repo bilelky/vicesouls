@@ -53,7 +53,8 @@ const MOST: u8 = 150;
 static VOLUMES: [AtomicU8; FAMILIES.len()] = [const { AtomicU8::new(u8::MAX) }; FAMILIES.len()];
 
 fn path() -> Option<PathBuf> {
-    Some(crate::clips::goku_folder()?.parent()?.join("goku.toml"))
+    // The name is from before there was another fighter; what he chose there serves them all.
+    Some(crate::fighters::home()?.join("goku.toml"))
 }
 
 fn table(path: &Path) -> toml::Table {

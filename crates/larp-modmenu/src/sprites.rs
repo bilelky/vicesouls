@@ -38,6 +38,36 @@ impl Sheet {
         Ok(Sheet { bytes, names })
     }
 
+    /// `other`'s sprites after these: the first of them is the one numbered as this sheet's count was. A name both have stays
+    /// this one's.
+    pub fn join(&mut self, other: &Sheet) -> u32 {
+        let table = |b: &[u8], n: usize, shift: usize| -> Vec<u8> {
+            (0..n).flat_map(|i| {
+                let at = 12 + i * 8;
+                let from = u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize + shift;
+                [&(from as u32).to_le_bytes()[..], &b[at + 4..at + 8]].concat()
+            }).collect()
+        };
+        let (n, m) = (self.count() as usize, other.count() as usize);
+        let (mine, its) = (12 + n * 40, 12 + m * 40);
+        // The pixels on a four bytes' boundary, as the files have them.
+        let pad = (4 - (self.bytes.len() - mine) % 4) % 4;
+        let first = 12 + (n + m) * 40;
+        let mut bytes = [b"VSPR".as_slice(), &1u32.to_le_bytes(), &((n + m) as u32).to_le_bytes()].concat();
+        bytes.extend(table(&self.bytes, n, first - mine));
+        bytes.extend(table(&other.bytes, m, first + self.bytes.len() - mine + pad - its));
+        bytes.extend_from_slice(&self.bytes[12 + n * 8..mine]);
+        bytes.extend_from_slice(&other.bytes[12 + m * 8..its]);
+        bytes.extend_from_slice(&self.bytes[mine..]);
+        bytes.resize(bytes.len() + pad, 0);
+        bytes.extend_from_slice(&other.bytes[its..]);
+        for (name, i) in &other.names {
+            self.names.entry(name.clone()).or_insert(i + n as u32);
+        }
+        self.bytes = bytes;
+        n as u32
+    }
+
     pub fn count(&self) -> u32 {
         u32::from_le_bytes(self.bytes[8..12].try_into().unwrap())
     }
@@ -74,6 +104,15 @@ pub fn sheet() -> Option<&'static Sheet> {
         .as_ref()
 }
 
+/// Has the sheet read by a thread of its own, once: the menu opens, a character may be chosen next, and reading its
+/// hundreds of megabytes then held the picture still (0.3 s in the player's session, 13/12).
+pub fn read_ahead() {
+    static ASKED: std::sync::Once = std::sync::Once::new();
+    ASKED.call_once(|| {
+        let _ = std::thread::Builder::new().name("vicesouls-sprites".into()).spawn(|| sheet().is_some());
+    });
+}
+
 /// A sprite for the scene's `orbs`: `name` drawn `half` metres from its centre to the end of its longer side, tinted
 /// by `colour` at `strength`, lying in the plane across `axis` (zero: facing the camera, upright), turned by `roll`
 /// radians in that plane; `solid`: blended over the scene (blood, smoke), else its light added (flames, slashes).
@@ -106,6 +145,23 @@ mod tests {
         }
         b.extend_from_slice(&[255; 12]);
         b
+    }
+
+    #[test]
+    fn two_sheets_joined_keep_every_pixel_where_the_table_says() {
+        let (mut a, mut other) = (Sheet::parse(sheet_bytes()).unwrap(), sheet_bytes());
+        let n = other.len();
+        other[n - 12..].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let b = Sheet::parse(other).unwrap();
+        assert_eq!(a.join(&b), 2);
+        // Checked again as a file is, and each sprite's pixels its own.
+        let joined = Sheet::parse(a.bytes.clone()).unwrap();
+        assert_eq!((joined.count(), a.index("slash"), a.bytes.len()), (4, Some(0), 12 + 4 * 40 + 24));
+        let pixels = |i: usize| {
+            let at = u32::from_le_bytes(a.bytes[12 + i * 8..16 + i * 8].try_into().unwrap()) as usize;
+            a.bytes[at..at + 4].to_vec()
+        };
+        assert_eq!((pixels(1), pixels(2), pixels(3)), (vec![255; 4], vec![1, 2, 3, 4], vec![9, 10, 11, 12]));
     }
 
     #[test]

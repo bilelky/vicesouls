@@ -5332,11 +5332,17 @@ fn models_step() {
         morphs: goku::morphs_now(),
         frame: native(N_FRAME_COUNT, &[]).map_or(0, |r| r[0] as u32),
     };
+    scene.props.extend(goku::things_now());
     let rival = goku::puppet();
     if let Some((model, joints, turned)) = &rival {
         scene.puppets_turned = vec![None; scene.puppets.len()];
         scene.puppets.push((*model, *joints));
         scene.puppets_turned.push(turned.clone());
+    }
+    for (model, joints, turned) in goku::stands() {
+        scene.puppets_turned.resize(scene.puppets.len(), None);
+        scene.puppets.push((model, joints));
+        scene.puppets_turned.push(turned);
     }
     let its = rival.as_ref().map(|r| &r.1);
     if goku::gone() && !scene.skeletons.is_empty() {
