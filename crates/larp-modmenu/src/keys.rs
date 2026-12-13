@@ -1,5 +1,5 @@
 //! LOCAL (VICE SOULS, 13/12/2026): each character's keys, chosen by the player in the menu (GOJO SATORU > KEYS, SUKUNA >
-//! KEYS) and kept in the file `LARP_MOD_KEYS` names.
+//! KEYS, SETTINGS > KEYS OF GOKU) and kept in the file `LARP_MOD_KEYS` names.
 //!
 //! A key is a Windows virtual key (the letter as the keyboard's layout names it), with [`KEY_SHIFT`] and [`KEY_CTRL`]
 //! added when it is pressed with them. Only what differs from the first keys is written, so a first key that follows the
@@ -24,6 +24,8 @@ use crate::{KEY_CTRL, KEY_SHIFT};
 pub enum Power {
     Fun(F),
     Switch(Feature),
+    /// A command of GOKU's fight read while it is held (its place in `controls::KEY_NAMES`): never with Shift nor Ctrl.
+    Held(usize),
 }
 
 /// A line of a character's keys: its name in the file, on the page, what it asks for, its first key.
@@ -92,25 +94,68 @@ const SUKUNA: &[Line] = &[
     switch("walk-on-water", "WALK ON WATER", Feature::GojoWaterWalk, F2 | KEY_SHIFT),
 ];
 
+const fn held(file: &'static str, label: &'static str, at: usize) -> Line {
+    Line { file, label, power: Power::Held(at), first: 0 }
+}
+
+/// GOKU's: the commands of his fight, then his techniques outside the panel. The first keys of the former are those of his
+/// settings' file (`[keys]` of `goku.toml`, where they were chosen before 1.7).
+const GOKU: &[Line] = &[
+    held("special-1", "SPECIAL 1", 1),
+    held("special-2", "SPECIAL 2", 2),
+    held("ultimate", "ULTIMATE", 3),
+    held("support-1", "SUPPORT 1", 4),
+    held("support-2", "SUPPORT 2", 5),
+    held("panel", "TECHNIQUES PANEL", 0),
+    held("recharge", "RECHARGE KI", 11),
+    held("dash", "DASH / DODGE", 8),
+    held("guard", "GUARD", 9),
+    held("lock", "LOCK ON", 6),
+    held("other-target", "OTHER TARGET", 7),
+    held("fast-flight", "FAST FLIGHT", 10),
+    fun("ki-blast", "KI BLAST", F::GokuKiBlast, LEFT_OF_X),
+    fun("combo", "COMBO", F::GokuCombo, V | KEY_CTRL),
+    fun("transform", "TRANSFORM", F::GokuTransform, C | KEY_SHIFT),
+    fun("power-down", "POWER DOWN", F::GokuPowerDown, C | KEY_CTRL),
+    fun("transmission", "TRANSMISSION", F::GokuTeleport, V),
+    fun("flight", "FLIGHT", F::GokuFlight, V | KEY_SHIFT),
+    fun("ki-barrage", "KI BARRAGE", F::GokuKiBarrage, LEFT_OF_X | KEY_SHIFT),
+    fun("kiai", "KIAI", F::GokuKiai, LEFT_OF_X | KEY_CTRL),
+    fun("kamehameha", "KAMEHAMEHA", F::GokuKamehameha, X),
+    fun("super-kamehameha", "SUPER KAMEHA", F::GokuSuperKamehameha, X | KEY_SHIFT),
+    fun("instant-kamehameha", "INSTANT KAMEHA", F::GokuInstantKamehameha, X | KEY_CTRL),
+    fun("spirit-bomb", "SPIRIT BOMB", F::GokuSpiritBomb, C),
+];
+
 /// The characters that have keys: their name in the file and their lines.
-pub(crate) const CHARACTERS: [(&str, &[Line]); 2] = [("gojo", GOJO), ("sukuna", SUKUNA)];
+pub(crate) const CHARACTERS: [(&str, &[Line]); 3] = [("gojo", GOJO), ("sukuna", SUKUNA), ("goku", GOKU)];
 pub(crate) const GOJO_AT: u8 = 0;
 pub(crate) const SUKUNA_AT: u8 = 1;
+pub(crate) const GOKU_AT: u8 = 2;
 
 /// The character whose keys are in use: the one worn (GOJO's with none, for the pages).
 fn worn() -> u8 {
-    if crate::features::is_set(Feature::SukunaSkin) { SUKUNA_AT } else { GOJO_AT }
+    if crate::features::goku_skin() {
+        GOKU_AT
+    } else if crate::features::is_set(Feature::SukunaSkin) {
+        SUKUNA_AT
+    } else {
+        GOJO_AT
+    }
 }
 
 pub(crate) fn lines(who: u8) -> &'static [Line] {
     CHARACTERS.get(who as usize).map_or(&[], |c| c.1)
 }
 
-/// The letter on the key left of X, kept by [`layout`]; 0 until then.
+/// The letter on the key left of X, kept by [`layout`]; 0 until then. Then those that walk: forward, back, left, right
+/// (Z, S, Q, D on an AZERTY keyboard; W, S, A, D on a QWERTY one).
 static LEFT: AtomicU16 = AtomicU16::new(0);
+static WALK: [AtomicU16; 4] = [const { AtomicU16::new(0) }; 4];
 
+/// The letters at `places` (scan codes) on the keyboard as the game's window has it.
 #[cfg(all(windows, not(test)))]
-fn left_of_x() -> u16 {
+fn letters<const N: usize>(places: [u32; N]) -> [u16; N] {
     #[link(name = "user32")]
     unsafe extern "system" {
         fn GetForegroundWindow() -> isize;
@@ -118,27 +163,43 @@ fn left_of_x() -> u16 {
         fn GetKeyboardLayout(thread: u32) -> isize;
         fn MapVirtualKeyExW(code: u32, kind: u32, layout: isize) -> u32;
     }
-    const SCAN_LEFT_OF_X: u32 = 0x2C;
     const SCAN_TO_KEY: u32 = 1;
     // SAFETY: plain queries; a null window, or one of another program, gives the calling thread's layout.
-    let vk = unsafe {
+    unsafe {
         let mut process = 0;
         let thread = GetWindowThreadProcessId(GetForegroundWindow(), &mut process);
-        let thread = if process == std::process::id() { thread } else { 0 };
-        MapVirtualKeyExW(SCAN_LEFT_OF_X, SCAN_TO_KEY, GetKeyboardLayout(thread))
-    } as u16;
-    // A layout with X, C or V there, or nothing that can be chosen: Z.
-    if key_name(vk).is_some() && ![X, C, V].contains(&vk) { vk } else { 0x5A }
+        let layout = GetKeyboardLayout(if process == std::process::id() { thread } else { 0 });
+        places.map(|p| MapVirtualKeyExW(p, SCAN_TO_KEY, layout) as u16)
+    }
 }
 
 #[cfg(any(not(windows), test))]
-fn left_of_x() -> u16 {
-    0x57
+fn letters<const N: usize>(places: [u32; N]) -> [u16; N] {
+    places.map(|p| match p {
+        0x2C => 0x57,
+        0x11 => 0x5A,
+        0x1F => 0x53,
+        0x1E => 0x51,
+        _ => 0x44,
+    })
 }
 
 /// Reads the keyboard's layout again (the key threads, when the game's window gets the focus).
 pub fn layout() {
-    LEFT.store(left_of_x(), Ordering::Relaxed);
+    let [left, walk @ ..] = letters([0x2C, 0x11, 0x1F, 0x1E, 0x20]);
+    for (to, key) in WALK.iter().zip(walk) {
+        to.store(key, Ordering::Relaxed);
+    }
+    // A layout with X, C or V there, or nothing that can be chosen: Z.
+    LEFT.store(if key_name(left).is_some() && ![X, C, V].contains(&left) { left } else { 0x5A }, Ordering::Relaxed);
+}
+
+/// The keys that walk: forward, back, left, right.
+pub(crate) fn walking() -> [u8; 4] {
+    if LEFT.load(Ordering::Relaxed) == 0 {
+        layout();
+    }
+    std::array::from_fn(|i| WALK[i].load(Ordering::Relaxed) as u8)
 }
 
 /// A first key as it is on this keyboard.
@@ -150,6 +211,14 @@ fn on_this_keyboard(key: u16) -> u16 {
         layout();
     }
     LEFT.load(Ordering::Relaxed) | key & BOTH
+}
+
+/// The first key of a line.
+fn first_key(line: &Line) -> u16 {
+    match line.power {
+        Power::Held(i) => crate::controls::first_key(i).into(),
+        _ => on_this_keyboard(line.first),
+    }
 }
 
 /// The name of a key alone, as the file and the page say it; `None`: a key that cannot be chosen. The menu's own keys
@@ -186,6 +255,38 @@ fn name(key: Option<u16>) -> String {
     let Some(key) = key else { return "NONE".into() };
     let alone = key_name(key & 0xFF).unwrap_or_default();
     format!("{}{}{alone}", if key & KEY_CTRL != 0 { "CTRL+" } else { "" }, if key & KEY_SHIFT != 0 { "SHIFT+" } else { "" })
+}
+
+/// The same for the page: a key Windows only numbers says its sign on this keyboard.
+fn shown(key: Option<u16>) -> String {
+    let said = name(key);
+    let Some((before, number)) = said.split_once("KEY") else { return said };
+    let sign = match u16::from_str_radix(number, 16).ok().map(sign) {
+        Some(0xB2) => "SMALL 2".to_owned(),
+        Some(c @ 0x21..0x7F) => char::from(c as u8).to_string(),
+        _ => return said,
+    };
+    format!("{before}{sign}")
+}
+
+/// The character a key types alone.
+#[cfg(all(windows, not(test)))]
+fn sign(key: u16) -> u32 {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MapVirtualKeyW(code: u32, kind: u32) -> u32;
+    }
+    // SAFETY: a plain query.
+    unsafe { MapVirtualKeyW(key.into(), 2) }
+}
+
+#[cfg(any(not(windows), test))]
+fn sign(key: u16) -> u32 {
+    match key {
+        0xDE => 0xB2,
+        0xE2 => 0x3C,
+        _ => 0,
+    }
 }
 
 /// The key `text` names: `Some(None)` for none at all, `None` when it names nothing.
@@ -259,18 +360,25 @@ impl Keys {
     fn key(&self, who: u8, i: usize) -> Option<u16> {
         match self.chosen.get(who as usize).and_then(|c| c.get(i)) {
             Some(Some(chosen)) => *chosen,
-            _ => lines(who).get(i).map(|l| on_this_keyboard(l.first)),
+            _ => lines(who).get(i).map(first_key),
         }
     }
 
     fn put(&mut self, who: u8, i: usize, key: Option<u16>) {
-        let first = on_this_keyboard(lines(who)[i].first);
+        let first = first_key(&lines(who)[i]);
         self.chosen[who as usize][i] = (key != Some(first)).then_some(key);
     }
 
     /// What `key` (with Shift and Ctrl) asks for. A key pressed with Shift or Ctrl that nothing has with them is the key
     /// without: running holds Shift.
     fn pressed(&self, who: u8, key: u16) -> Option<Power> {
+        // Once he fights, the combo's key alone goes on with it (V, which takes him elsewhere otherwise).
+        if who == GOKU_AT && crate::features::fighting() {
+            let combo = lines(who).iter().position(|l| l.power == Power::Fun(F::GokuCombo)).and_then(|i| self.key(who, i));
+            if combo.is_some_and(|c| key == c & 0xFF) {
+                return Some(Power::Fun(F::GokuCombo));
+            }
+        }
         [key, key & !KEY_SHIFT, key & !KEY_CTRL, key & !BOTH]
             .into_iter()
             .find_map(|k| (0..lines(who).len()).find(|i| self.key(who, *i) == Some(k)))
@@ -281,6 +389,8 @@ impl Keys {
     /// alone to another alone, what the two keys do with Shift and Ctrl goes along.
     fn choose(&mut self, who: u8, i: usize, key: Option<u16>) -> String {
         let label = lines(who)[i].label;
+        let is_held = |j: usize| matches!(lines(who)[j].power, Power::Held(_));
+        let key = key.map(|k| if is_held(i) { k & 0xFF } else { k });
         let old = self.key(who, i);
         let now: Vec<_> = (0..lines(who).len()).map(|j| self.key(who, j)).collect();
         // The line that had the key, to be said.
@@ -305,12 +415,12 @@ impl Keys {
             _ => {
                 self.put(who, i, key);
                 if let Some(j) = other {
-                    self.put(who, j, old);
+                    self.put(who, j, old.filter(|o| !is_held(j) || o & BOTH == 0));
                 }
             }
         }
         match other {
-            Some(j) => format!("{label} : {}, {} : {}", name(key), lines(who)[j].label, name(old)),
+            Some(j) => format!("{label} : {}, {} : {}", name(key), lines(who)[j].label, name(self.key(who, j))),
             None => format!("{label} : {}", name(key)),
         }
     }
@@ -333,7 +443,6 @@ pub(crate) fn pressed(key: u16) -> Option<Power> {
 }
 
 /// What `key` asks for, of the character `who`.
-#[cfg(test)]
 pub(crate) fn pressed_by(who: u8, key: u16) -> Option<Power> {
     keys().pressed(who, key)
 }
@@ -344,9 +453,27 @@ pub(crate) fn taken(vk: u8) -> bool {
     (0..lines(who).len()).any(|i| keys.key(who, i).is_some_and(|k| k & 0xFF == u16::from(vk)))
 }
 
+/// The key of `power` for `who` now (with Shift and Ctrl).
+pub(crate) fn of(who: u8, power: Power) -> Option<u16> {
+    let i = lines(who).iter().position(|l| l.power == power)?;
+    keys().key(who, i)
+}
+
+/// GOKU's keys read while held, in the order of `controls::KEY_NAMES` (0: none).
+pub(crate) fn held_keys<const N: usize>() -> [u8; N] {
+    let keys = keys();
+    let mut all = [0; N];
+    for (i, line) in GOKU.iter().enumerate() {
+        if let Power::Held(at) = line.power {
+            all[at] = keys.key(GOKU_AT, i).unwrap_or(0) as u8;
+        }
+    }
+    all
+}
+
 /// The key of a line, in words.
 pub(crate) fn said(who: u8, i: usize) -> String {
-    name(keys().key(who, i))
+    shown(keys().key(who, i))
 }
 
 /// The key of `power` on the pages of `who`, in words.
@@ -474,7 +601,7 @@ mod tests {
     #[test]
     fn first_keys_are_all_different_and_have_names() {
         let keys = Keys::first();
-        for who in [GOJO_AT, SUKUNA_AT] {
+        for who in [GOJO_AT, SUKUNA_AT, GOKU_AT] {
             let all: Vec<_> = (0..lines(who).len()).map(|i| keys.key(who, i).unwrap()).collect();
             for (i, k) in all.iter().enumerate() {
                 assert!(!all[..i].contains(k), "{}", lines(who)[i].label);
@@ -531,6 +658,26 @@ mod tests {
         assert_eq!(keys.pressed(GOJO_AT, F2), Some(Power::Fun(F::GojoBlueMax)));
         let all: Vec<_> = (0..GOJO.len()).filter_map(|i| keys.key(GOJO_AT, i)).collect();
         assert!(all.iter().enumerate().all(|(i, k)| !all[..i].contains(k)));
+    }
+
+    #[test]
+    fn a_numbered_key_says_its_sign() {
+        assert_eq!([0xDE, 0xE2 | KEY_SHIFT, 0x42].map(|k| shown(Some(k))), ["SMALL 2", "SHIFT+<", "B"]);
+    }
+
+    #[test]
+    fn goku_s_held_commands_change_with_his_techniques() {
+        let mut keys = Keys::first();
+        let (dash, special, kame) = (at(GOKU_AT, "dash"), at(GOKU_AT, "special-1"), at(GOKU_AT, "super-kamehameha"));
+        // A command held has no Shift: the key alone is taken, and its owner gets the command's.
+        assert_eq!(keys.choose(GOKU_AT, dash, Some(G | KEY_SHIFT)), "DASH / DODGE : G");
+        assert_eq!(keys.choose(GOKU_AT, special, Some(G)), "SPECIAL 1 : G, DASH / DODGE : 1");
+        assert_eq!(keys.key(GOKU_AT, dash), Some(0x31));
+        // A technique with Shift gives its key to no held command.
+        assert_eq!(keys.choose(GOKU_AT, kame, Some(G)), "SUPER KAMEHA : G, SPECIAL 1 : NONE");
+        assert_eq!(keys.pressed(GOKU_AT, G), Some(Power::Fun(F::GokuSuperKamehameha)));
+        assert_eq!(Keys::parse(&keys.text()), keys);
+        assert!(keys.text().contains("[goku]\nspecial-1 = \"NONE\"\n"), "{}", keys.text());
     }
 
     #[test]

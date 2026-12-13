@@ -38,6 +38,10 @@ impl Sheet {
         Ok(Sheet { bytes, names })
     }
 
+    pub fn count(&self) -> u32 {
+        u32::from_le_bytes(self.bytes[8..12].try_into().unwrap())
+    }
+
     pub fn index(&self, name: &str) -> Option<u32> {
         self.names.get(name).copied()
     }
@@ -47,8 +51,7 @@ fn path() -> Option<std::path::PathBuf> {
     if let Some(v) = std::env::var_os("LARP_MOD_SPRITES").filter(|v| !v.is_empty()) {
         return Some(v.into());
     }
-    let gojo = std::path::PathBuf::from(std::env::var_os("LARP_MOD_MODEL")?);
-    Some(gojo.parent()?.parent()?.parent()?.join("sukuna").join("fx").join("sprites.vspr"))
+    Some(crate::characters::root()?.join("sukuna").join("fx").join("sprites.vspr"))
 }
 
 /// The sheet, read once; `None` when there is none or it is not sound.

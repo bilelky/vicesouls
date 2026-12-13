@@ -6,6 +6,7 @@
 //! [ui]
 //! scale = 1          # 1 to 4, a multiple of the size that follows the picture's height
 //! anchor = "left"    # left, center or right
+//! advanced = false   # the ADVANCED page shown
 //! ```
 
 use std::path::PathBuf;
@@ -46,16 +47,21 @@ impl Anchor {
 pub struct Config {
     pub scale: u32,
     pub anchor: Anchor,
+    pub advanced: bool,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { scale: 1, anchor: Anchor::Left }
+        Config { scale: 1, anchor: Anchor::Left, advanced: false }
     }
 }
 
+/// The file `LARP_MOD_MENU_CONFIG` names, else `menu.toml` beside the characters' folders: the universal launcher names none, and the menu's size was lost at each start.
 pub(crate) fn path() -> Option<PathBuf> {
-    std::env::var_os("LARP_MOD_MENU_CONFIG").map(PathBuf::from)
+    if let Some(named) = std::env::var_os("LARP_MOD_MENU_CONFIG") {
+        return Some(named.into());
+    }
+    Some(crate::characters::root()?.join("menu.toml")).filter(|p| p.parent().is_some_and(|d| d.is_dir()))
 }
 
 /// The settings in `text` (the defaults where it says nothing or something wrong).
@@ -75,6 +81,7 @@ pub fn parse(text: &str) -> Config {
                 _ => Anchor::Left,
             };
         }
+        c.advanced = ui.get("advanced").and_then(|v| v.as_bool()).unwrap_or(false);
     }
     c
 }
@@ -82,9 +89,10 @@ pub fn parse(text: &str) -> Config {
 /// The settings as a file says them.
 pub fn text(c: &Config) -> String {
     format!(
-        "# VICTORY PERSONAL MOD MENU: the menu's own settings (written by the menu or the launcher).\n[ui]\nscale = {}\nanchor = \"{}\"\n",
+        "# VICE SOULS: the menu's own settings, written by the menu.\n[ui]\nscale = {}\nanchor = \"{}\"\nadvanced = {}\n",
         c.scale,
-        c.anchor.key()
+        c.anchor.key(),
+        c.advanced
     )
 }
 
@@ -98,7 +106,7 @@ pub(crate) fn load() -> Config {
 
 /// Writes the settings; `Ok(None)` when no file is named.
 pub(crate) fn save(c: &Config) -> std::io::Result<Option<PathBuf>> {
-    let Some(p) = path() else { return Ok(None) };
+    let Some(p) = path().filter(|_| !cfg!(test)) else { return Ok(None) };
     std::fs::write(&p, text(c))?;
     Ok(Some(p))
 }
@@ -109,9 +117,11 @@ mod tests {
 
     #[test]
     fn settings_round_trip_and_bad_values_fall_back() {
-        let c = Config { scale: 3, anchor: Anchor::Right };
+        let c = Config { scale: 3, anchor: Anchor::Right, advanced: true };
         assert_eq!(parse(&text(&c)), c);
-        assert_eq!(parse("[ui]\nscale = 99\nanchor = \"nowhere\""), Config { scale: 4, anchor: Anchor::Left });
+        assert_eq!(parse("[ui]\nscale = 99\nanchor = \"nowhere\""), Config { scale: 4, anchor: Anchor::Left, advanced: false });
+        // A file of before 1.7 has no word of the tools: hidden.
+        assert!(!parse("[ui]\nscale = 2\nanchor = \"center\"\n").advanced);
         assert_eq!(parse("not toml at all ="), Config::default());
     }
 }

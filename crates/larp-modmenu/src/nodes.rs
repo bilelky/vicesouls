@@ -1,0 +1,394 @@
+//! LOCAL (GOKU, 12/12/2026): a body moved by its own nodes. BT3's own models of GOKU's forms (tools/providers/
+//! bt3_models.py, from the player's own files: `characters\goku\models\bt3\<form>.vmdl`) have more bones than the 64
+//! joints every other model is drawn on: a lower spine, collarbones, half pelvises, SUPER SAIYAN 4's tail. Beside each,
+//! a `.vtrn` holds how its movements turn them in every clip the plugin plays, as the source has them. While such a
+//! model is shown, [`crate::clips`] takes the pose from there, and the joints everything else goes by (the hands the ki
+//! gathers in, the ground under the feet) from that body.
+//!
+//! Such a body is never drawn on joints that are not its own (the player, 12/12: tiny wrists, joints out of place as soon
+//! as the title posed it): whatever the pose comes from, its bones keep their lengths and only their turns are taken
+//! ([`Source`] says from where).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use crate::scene::JOINTS;
+use crate::skel::{Bone, IDENTITY, Pose, Quat, Skeleton, V3, conj, mul, normalize, rotate, slerp};
+
+/// The most nodes a body has (the renderer's segments).
+pub const MOST: usize = 64;
+
+/// A body's nodes and how each clip turns them.
+pub struct Nodes {
+    pub skeleton: Skeleton,
+    /// The joint of the drawing ([`JOINTS`]) each node stands for, if any.
+    joints: Vec<Option<usize>>,
+    /// Clip: where its rows begin, its frames, the nodes it turns.
+    clips: HashMap<String, (usize, usize, Vec<usize>)>,
+    rows: Vec<[i16; 4]>,
+}
+
+/// Each joint's parent among [`JOINTS`].
+fn joint_parents() -> &'static [Option<usize>] {
+    static PARENTS: std::sync::OnceLock<Vec<Option<usize>>> = std::sync::OnceLock::new();
+    PARENTS.get_or_init(|| JOINTS.iter().map(|(n, _)| crate::skel::vs64_parent(n).and_then(|p| JOINTS.iter().position(|(m, _)| *m == p))).collect())
+}
+
+/// The nodes of a table (`nodes`, `parents`, `places`, `roles`): shared by the turns' file and the model's block.
+pub fn skeleton_of(t: &toml::Table) -> Result<Skeleton, String> {
+    let list = |k: &str| t.get(k).and_then(|v| v.as_array()).ok_or(format!("no {k}"));
+    let (names, parents, places) = (list("nodes")?, list("parents")?, list("places")?);
+    let n = names.len();
+    if n == 0 || n > MOST || parents.len() != n || places.len() != n {
+        return Err(format!("{n} nodes, {} parents, {} places", parents.len(), places.len()));
+    }
+    let mut at: Vec<V3> = Vec::with_capacity(n);
+    for p in places {
+        let v: Vec<f32> = p.as_array().into_iter().flatten().filter_map(|x| x.as_float().or(x.as_integer().map(|i| i as f64))).map(|x| x as f32).collect();
+        let v: V3 = v.try_into().map_err(|_| "a place without its three numbers".to_owned())?;
+        if !v.iter().all(|x| x.is_finite() && x.abs() < 10.0) {
+            return Err("a place out of range".into());
+        }
+        at.push(v);
+    }
+    let roles = t.get("roles").and_then(|v| v.as_array());
+    let mut bones = Vec::with_capacity(n);
+    for i in 0..n {
+        let parent = match parents[i].as_integer().ok_or("a parent that is no number")? {
+            -1 if i == 0 => None,
+            p if p >= 0 && (p as usize) < i => Some(p as usize),
+            p => return Err(format!("node {i}: parent {p}")),
+        };
+        let from = parent.map_or([0.0; 3], |p| at[p]);
+        bones.push(Bone {
+            name: names[i].as_str().ok_or("a node without its name")?.to_owned(),
+            parent,
+            role: roles.and_then(|r| r.get(i)).and_then(|v| v.as_str()).unwrap_or_default().to_owned(),
+            rest_rotation: IDENTITY,
+            rest_translation: std::array::from_fn(|k| at[i][k] - from[k]),
+        });
+    }
+    Ok(Skeleton { name: "nodes".into(), bones })
+}
+
+/// Where a pose drawn on a body with nodes of its own comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// The source's own movement, every node of it.
+    Native,
+    /// A clip of the plugin's made for other bones, its turns put on these.
+    Adapted,
+    /// The title's character's pose, its turns put on these bones.
+    Title,
+    /// One of them fading into another, on these bones.
+    Between,
+}
+
+impl Source {
+    /// The weight of the clip over the title's pose, whether the nodes have turns of their own in it and their share.
+    pub fn of(weight: f32, share: Option<f32>) -> Source {
+        match (weight, share) {
+            (w, _) if w <= 0.001 => Source::Title,
+            (w, Some(s)) if w * s >= 0.999 => Source::Native,
+            (w, None) if w >= 0.999 => Source::Adapted,
+            _ => Source::Between,
+        }
+    }
+
+    pub fn said(self) -> &'static str {
+        match self {
+            Source::Native => "BT3 native",
+            Source::Adapted => "a clip adapted to BT3's bones",
+            Source::Title => "GTA pose retargeted on BT3's bones",
+            Source::Between => "between two, on BT3's bones",
+        }
+    }
+}
+
+/// The source told last for him (0) and the one he fights (1), the poses drawn from each since.
+static TOLD: Mutex<[Option<Source>; 2]> = Mutex::new([None; 2]);
+
+/// What the pose drawn now comes from, for the log: told when it changes, the fades left out.
+pub fn tell(who: usize, source: Source) {
+    let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(last) = told.get_mut(who) else { return };
+    if source != Source::Between && *last != Some(source) {
+        *last = Some(source);
+        let player = if who == 0 { &crate::clips::HIS } else { &crate::clips::RIVAL };
+        tracing::info!(who, source = source.said(), clip = %player.name().unwrap_or_default(), "mod menu: a BT3 body's pose");
+    }
+}
+
+/// A model's `NODE` block.
+pub struct Block {
+    pub nodes: Skeleton,
+    /// Whether each node stands for a joint of the title's; the others (a lower spine, collarbones, half pelvises, a tail)
+    /// go with the one that carries them when nothing says how they turn.
+    pub stands: Vec<bool>,
+    /// How many of the model's indices are the body's, the first ones.
+    pub body: u32,
+    /// Where each face's are and how many, its eyes open and closed.
+    pub faces: Vec<[(u32, u32); 2]>,
+}
+
+/// [`Block`] from its text, for a model of `indices` indices.
+pub fn block(text: &str, indices: usize) -> Result<Block, String> {
+    let t = text.parse::<toml::Table>().map_err(|e| e.to_string())?;
+    let number = |v: &toml::Value| v.as_integer().and_then(|v| u32::try_from(v).ok());
+    let range = |v: &toml::Value| {
+        let v = v.as_array()?;
+        let (a, n) = (number(v.first()?)?, number(v.get(1)?)?);
+        (a as usize + n as usize <= indices && n % 3 == 0).then_some((a, n))
+    };
+    let body = t.get("body").and_then(number).filter(|n| *n as usize <= indices && n % 3 == 0).ok_or("no body")?;
+    let face = |v: &toml::Value| v.as_array().and_then(|v| Some([range(v.first()?)?, range(v.get(1)?)?]));
+    let faces: Option<Vec<_>> = t.get("faces").and_then(|v| v.as_array()).ok_or("no faces")?.iter().map(face).collect();
+    let nodes = skeleton_of(&t)?;
+    let stands: Vec<bool> = match t.get("joints").and_then(|v| v.as_array()) {
+        Some(j) if j.len() == nodes.len() => j.iter().map(|j| j.as_integer().is_some_and(|j| j >= 0)).collect(),
+        _ => return Err("as many joints as nodes".into()),
+    };
+    Ok(Block { nodes, stands, body, faces: faces.ok_or("a face past the indices")? })
+}
+
+impl Nodes {
+    pub fn parse(b: &[u8]) -> Result<Nodes, String> {
+        let u = |at: usize| b.get(at..at + 4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).ok_or("short file");
+        if b.get(..4) != Some(b"VTRN") || u(4)? != 2 {
+            return Err("not a version 2 .vtrn".into());
+        }
+        let len = u(8)? as usize;
+        let text = std::str::from_utf8(b.get(12..12 + len).ok_or("short table")?).map_err(|e| e.to_string())?;
+        let t = text.parse::<toml::Table>().map_err(|e| e.to_string())?;
+        let skeleton = skeleton_of(&t)?;
+        let n = skeleton.len();
+        let joints = t.get("joints").and_then(|v| v.as_array()).ok_or("no joints")?;
+        if joints.len() != n {
+            return Err("as many joints as nodes".into());
+        }
+        let joints = joints.iter().map(|j| j.as_integer().and_then(|j| usize::try_from(j).ok()).filter(|j| *j < JOINTS.len())).collect();
+        let rows: Vec<[i16; 4]> = b[12 + len..].chunks_exact(8).map(|c| std::array::from_fn(|k| i16::from_le_bytes([c[k * 2], c[k * 2 + 1]]))).collect();
+        let mut clips = HashMap::new();
+        for (name, v) in t.get("clips").and_then(|v| v.as_table()).ok_or("no clips")? {
+            let v: Vec<usize> = v.as_array().into_iter().flatten().filter_map(|x| usize::try_from(x.as_integer()?).ok()).collect();
+            let [first, frames, turned @ ..] = v.as_slice() else { return Err(format!("{name}: no rows")) };
+            let turned = turned.to_vec();
+            if *frames == 0 || turned.iter().any(|k| *k >= n) || first + frames * turned.len() > rows.len() {
+                return Err(format!("{name}: rows past the end"));
+            }
+            clips.insert(name.clone(), (*first, *frames, turned));
+        }
+        Ok(Nodes { skeleton, joints, clips, rows })
+    }
+
+    pub fn has(&self, clip: &str) -> bool {
+        self.clips.contains_key(clip)
+    }
+
+    /// How `clip` turns the nodes `ms` into it (60 steps a second, held at its last); `None`: not a clip of theirs.
+    pub fn pose(&self, clip: &str, ms: f32) -> Option<Pose> {
+        let (first, frames, turned) = self.clips.get(clip)?;
+        let x = (ms.max(0.0) * 0.06).min((frames - 1) as f32);
+        let (a, f) = (x.floor() as usize, x.fract());
+        let b = (a + 1).min(frames - 1);
+        let mut pose = self.skeleton.rest();
+        for (k, node) in turned.iter().enumerate() {
+            let at = |f: usize| normalize(self.rows[first + f * turned.len() + k].map(|v| f32::from(v) / 32767.0));
+            pose.rotations[*node] = slerp(at(a), at(b), f);
+        }
+        Some(pose)
+    }
+
+    /// `joints` moved to where `world` has the body's own, by `share` (the first stays: where the body is comes from the
+    /// clip); those it has no node for go with the joint that carries them.
+    pub fn place(&self, world: &[(Quat, V3)], joints: &mut crate::clips::Skeleton, share: f32) {
+        let root = joints[0];
+        let mut own = [None; JOINTS.len()];
+        for (node, j) in self.joints.iter().enumerate() {
+            if let Some(j) = j {
+                own[*j] = Some(node);
+            }
+        }
+        let was = *joints;
+        for j in 1..JOINTS.len() {
+            let to = match (own[j], joint_parents()[j]) {
+                (Some(n), _) => std::array::from_fn(|k| root[k] + world[n].1[k]),
+                (None, Some(p)) => std::array::from_fn(|k| joints[p][k] + was[j][k] - was[p][k]),
+                (None, None) => continue,
+            };
+            joints[j] = if own[j].is_some() { std::array::from_fn(|k| was[j][k] + (to[k] - was[j][k]) * share) } else { to };
+        }
+    }
+}
+
+/// Every body asked for, by its file: `None` for one that is not there or not sound, nothing while it is read.
+static READ: Mutex<Option<HashMap<PathBuf, Option<Option<Arc<Nodes>>>>>> = Mutex::new(None);
+
+/// The nodes of the model at `path` (its `.vmdl`), read on a thread of its own the first time: `None` until they are
+/// there, and for a model that has none.
+pub fn of(path: &Path) -> Option<Arc<Nodes>> {
+    let mut all = READ.lock().unwrap_or_else(|e| e.into_inner());
+    let all = all.get_or_insert_with(HashMap::new);
+    if let Some(known) = all.get(path) {
+        return known.clone().flatten();
+    }
+    all.insert(path.to_owned(), None);
+    let path = path.to_owned();
+    let _ = std::thread::Builder::new().name("vicesouls nodes".into()).spawn(move || {
+        let nodes = read(&path);
+        if let Err(err) = &nodes {
+            tracing::warn!(path = %path.display(), %err, "mod menu: a body's own movements not read; its clips are played on its joints");
+        }
+        READ.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(path, Some(nodes.ok().map(Arc::new)));
+    });
+    None
+}
+
+/// The body the offline films show, whatever the menu says.
+static FILMED: Mutex<Option<Arc<Nodes>>> = Mutex::new(None);
+
+/// From now on he is drawn with the model at `path` (a film); whether it has nodes of its own.
+pub fn film(path: &Path) -> bool {
+    let nodes = read(path).ok().map(Arc::new);
+    let own = nodes.is_some();
+    *FILMED.lock().unwrap_or_else(|e| e.into_inner()) = nodes;
+    own
+}
+
+pub(crate) fn filmed() -> Option<Arc<Nodes>> {
+    FILMED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn read(path: &Path) -> Result<Nodes, String> {
+    let file = path.with_extension("vtrn");
+    Nodes::parse(&std::fs::read(&file).map_err(|e| e.to_string())?)
+}
+
+/// Where each bone is at rest and in `world` (turns only, the root's place given): what the drawing turns the model by.
+pub fn posed(skeleton: &Skeleton, world: &[Quat], root: V3) -> Vec<(Quat, V3)> {
+    let mut out: Vec<(Quat, V3)> = Vec::with_capacity(world.len());
+    for (b, q) in skeleton.bones.iter().zip(world) {
+        let at = b.parent.map_or(root, |p| {
+            let d = rotate(out[p].0, b.rest_translation);
+            std::array::from_fn(|k| out[p].1[k] + d[k])
+        });
+        out.push((*q, at));
+    }
+    out
+}
+
+/// The turns between `a` and `b` (the body's, not each node's against the one that carries it), `k` of the way: each
+/// joint goes from how the first bends it to how the second does, so that none is ever bent further than both.
+pub fn between(skeleton: &Skeleton, a: &[Quat], b: &[Quat], k: f32) -> Vec<Quat> {
+    let mut out: Vec<Quat> = Vec::with_capacity(a.len());
+    for (i, bone) in skeleton.bones.iter().enumerate() {
+        out.push(match bone.parent {
+            Some(p) => normalize(mul(out[p], slerp(mul(conj(a[p]), a[i]), mul(conj(b[p]), b[i]), k))),
+            None => slerp(a[i], b[i], k),
+        });
+    }
+    out
+}
+
+/// The turns of `a` gone on as they went since `b`, a step further (the picture ahead of the last one told).
+pub fn ahead(now: &mut [Quat], before: &[Quat]) {
+    for (q, was) in now.iter_mut().zip(before) {
+        if crate::skel::angle(*was, *q) < 40.0 {
+            *q = normalize(mul(mul(*q, conj(*was)), *q));
+        }
+    }
+}
+
+/// The faces of such a model: its mouth (an index of the source's shapes) and whether the eyes are closed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Face {
+    pub mouth: u8,
+    pub closed: bool,
+}
+
+/// Shapes of the mouth: shut, teeth clenched, then three to speak with, then a shout (the forms that have one; the
+/// others clench their teeth).
+pub const SHUT: u8 = 0;
+pub const CLENCHED: u8 = 1;
+pub const SHOUT: u8 = 5;
+
+impl Face {
+    /// The same while a voice runs: a mouth at rest takes the three shapes it has to speak with, in turn.
+    pub fn speaking(self, now: u64) -> Face {
+        Face { mouth: if self.mouth == SHUT { 2 + ((now / 110) % 3) as u8 } else { self.mouth }, ..self }
+    }
+}
+
+/// The face he has at `now` in `clip`. OURS, not the source's (there, the voice's own track moves the mouth, and the
+/// eyes blink by chance): shut at rest; teeth clenched while he strikes, is struck or gathers his ki; a shout when the
+/// beam leaves or the form changes; a blink every three to five seconds.
+pub fn face(clip: Option<&str>, now: u64) -> Face {
+    let beat = now / 4000;
+    let closed = now % 4000 > 1000 + (beat.wrapping_mul(2_654_435_761) >> 7) % 2800 && now % 4000 < 1120 + (beat.wrapping_mul(2_654_435_761) >> 7) % 2800;
+    let move_ = clip.and_then(|c| c.splitn(3, '_').nth(2)).unwrap_or_default();
+    let any = |words: &[&str]| words.iter().any(|w| move_.split('_').any(|m| m == *w || m.trim_end_matches(|c: char| c.is_ascii_digit()) == *w));
+    let mouth = if any(&["thrust", "beam", "burst", "transform", "fire", "shout"]) {
+        SHOUT
+    } else if any(&["hit", "rush", "charge", "stance", "crush", "thrown", "blown", "hurt", "stun", "down", "fall", "struggle", "clash", "trade", "heavy", "smash", "slam", "lift"]) {
+        CLENCHED
+    } else {
+        SHUT
+    };
+    Face { mouth, closed: closed && mouth != SHOUT }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small() -> Vec<u8> {
+        let t = "nodes = [\"node_03\", \"node_10\", \"node_11\"]\nparents = [-1, 0, 1]\nroles = [\"hips\", \"\", \"chest\"]\njoints = [0, -1, 1]\nplaces = [[0, 0, 0], [0.0, 0.0, 0.2], [0.0, 0.0, 0.5]]\n[clips]\ngk_base_hover = [0, 2, 1]\n";
+        let mut b = b"VTRN".to_vec();
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&(t.len() as u32).to_le_bytes());
+        b.extend_from_slice(t.as_bytes());
+        let half = (std::f32::consts::FRAC_1_SQRT_2 * 32767.0) as i16;
+        for q in [[0, 0, 0, 32767], [half, 0, 0, half]] {
+            b.extend(q.iter().flat_map(|v: &i16| v.to_le_bytes()));
+        }
+        b
+    }
+
+    #[test]
+    fn a_node_our_skeleton_has_not_carries_what_is_above_it() {
+        let n = Nodes::parse(&small()).expect("sound");
+        assert!(n.has("gk_base_hover") && n.pose("gk_ssj_hover", 0.0).is_none());
+        let end = n.pose("gk_base_hover", 1000.0).unwrap();
+        // The lower spine turned a quarter about his right: the chest 0.2 up, then 0.3 back.
+        let at = n.skeleton.fk(&end)[2].1;
+        assert!((at[1] + 0.3).abs() < 1e-3 && (at[2] - 0.2).abs() < 1e-3, "{at:?}");
+        let mut joints = [[0.0; 3]; JOINTS.len()];
+        joints[0] = [1.0, 2.0, 3.0];
+        joints[1] = [1.0, 2.0, 3.5];
+        joints[2] = [1.0, 2.0, 3.8];
+        n.place(&n.skeleton.fk(&end), &mut joints, 1.0);
+        assert!((joints[1][1] - 1.7).abs() < 1e-3 && (joints[1][2] - 3.2).abs() < 1e-3);
+        assert!((joints[2][2] - joints[1][2] - 0.3).abs() < 1e-3, "the neck went with the chest");
+        assert_eq!(joints[0], [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn a_broken_file_is_refused() {
+        let mut b = small();
+        b.truncate(b.len() - 8);
+        assert!(Nodes::parse(&b).is_err());
+        assert!(Nodes::parse(b"VMDL").is_err());
+    }
+
+    #[test]
+    fn the_face_follows_what_he_does() {
+        assert_eq!(face(Some("gk_ssj_kame_thrust"), 0).mouth, SHOUT);
+        assert_eq!(face(Some("gk_ssj3_rush_4"), 0).mouth, CLENCHED);
+        assert_eq!(face(Some("gk_base_hover"), 0).mouth, SHUT);
+        assert_eq!([0, 110, 220, 330].map(|t| face(None, 0).speaking(t).mouth), [2, 3, 4, 2]);
+        assert_eq!(face(Some("gk_ssj3_rush_4"), 0).speaking(110).mouth, CLENCHED);
+        let shut = (0..40_000u64).step_by(10).filter(|t| face(None, *t).closed).count();
+        assert!((60..240).contains(&shut), "about ten blinks in forty seconds: {shut}");
+    }
+}

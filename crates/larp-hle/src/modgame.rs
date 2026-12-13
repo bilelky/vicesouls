@@ -306,7 +306,7 @@ static PENDING_ARG: AtomicUsize = AtomicUsize::new(0);
 /// it for its code) and its identification branch writes that code (`mov rcx, code; mov [rax], rcx`) within its
 /// first 0x100 bytes. Arguments are 8-byte slots (an entity or a vector is two: 16 bytes; a float is its bits in the
 /// low half).
-const NATIVES: [(u64, usize); 238] = [
+const NATIVES: [(u64, usize); 239] = [
     (0x2DFE_46C8_D8A0_DAA1, 0x0450_13E0), // GET_PLAYER_PED (player 0) -> the player's character
     (0x3BD9_0347_5A3C_78C9, 0x03C1_4370), // SET_ENTITY_INVINCIBLE (entity, on)
     (0x7463_9FCA_8E43_717C, 0x04BD_5550), // RESURRECT_PED (character)
@@ -668,6 +668,9 @@ const NATIVES: [(u64, usize); 238] = [
     (0xE0EF_4FFB_6A7C_23C7, 0x04A9_3EA0), // immobilizer bit 13 (vehicle, on): Kerosene's kImmobilizerA
     (0xEF71_85CF_3B34_C7C6, 0x04A9_3F00), // immobilizer bit 12 (vehicle, on): Kerosene's kImmobilizerB
     (0x42E6_5B68_B32C_7387, 0x03C0_6FF0), // DELETE_ENTITY (pointer to the entity)
+    // GOKU's blows (12/12): the body let fall for a while. Its arguments as VISE's public documentation says them; the
+    // handler found by its code in this build's image.
+    (0x54B6_2956_7F80_CD9A, 0x04BD_49E0), // _REQUEST_RAGDOLL_FOR_PED (character, pointer to its 128 bytes of parameters) -> bool
 ];
 const N_PLAYER_PED: usize = 0;
 const N_INVINCIBLE: usize = 1;
@@ -909,6 +912,7 @@ const N_HANDS_UP: usize = 234;
 const N_IMMOBILIZER_A: usize = 235;
 const N_IMMOBILIZER_B: usize = 236;
 const N_DELETE: usize = 237;
+const N_RAGDOLL: usize = 238;
 /// The test menu's `run`, for the next script pass.
 static NATIVE_RUN: AtomicBool = AtomicBool::new(false);
 
@@ -2097,7 +2101,7 @@ static FOCUS_SEEN: AtomicU64 = AtomicU64::new(0);
 /// How often what is held at every pass is held again (ms).
 const HELD_EVERY_MS: u64 = 40;
 /// The fun actions asked for (bits: `1 << FunAction`), the meteors left to fall (one per pass), and a seed for where.
-static NATIVE_FUN: AtomicU32 = AtomicU32::new(0);
+static NATIVE_FUN: AtomicU64 = AtomicU64::new(0);
 static METEORS_LEFT: AtomicU32 = AtomicU32::new(0);
 static METEOR_SEED: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
 /// When the next meteor may fall ([`waypoint_clock`] milliseconds): one every 150 ms, not one a pass (passes come
@@ -2142,8 +2146,16 @@ static SETTLE_AT: AtomicU32 = AtomicU32::new(0);
 static SETTLE_FALLS: AtomicU32 = AtomicU32::new(0);
 static SETTLE_UNTIL: AtomicU64 = AtomicU64::new(0);
 
+/// A test's own time instead (0: none).
+#[cfg(test)]
+static CLOCK: AtomicU64 = AtomicU64::new(0);
+
 /// Milliseconds since the first call (the waypoint teleport's clock).
 fn waypoint_clock() -> u64 {
+    #[cfg(test)]
+    if CLOCK.load(Ordering::Relaxed) != 0 {
+        return CLOCK.load(Ordering::Relaxed);
+    }
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
@@ -3094,6 +3106,7 @@ impl Game {
             | bit(Feature::GojoSkin, F_GOJO_SKIN)
             // SKIN SUKUNA hides the character and draws our model the same way (11/12).
             | bit(Feature::SukunaSkin, F_GOJO_SKIN)
+            | bit(Feature::GokuSkin, F_GOJO_SKIN)
             | bit(Feature::GojoInfinity, F_GOJO_INFINITY)
             | bit(Feature::GojoWaterWalk, F_GOJO_WATER);
         GOJO_SKIN_ON.store(wanted & F_GOJO_SKIN != 0, Ordering::Relaxed);
@@ -3499,7 +3512,7 @@ impl Game {
             fresh = true;
         }
         if fun != 0 {
-            NATIVE_FUN.fetch_or(fun as u32, Ordering::Relaxed);
+            NATIVE_FUN.fetch_or(fun, Ordering::Relaxed);
             fresh = true;
         }
         if world != 0 {
@@ -4456,7 +4469,9 @@ fn native(i: usize, args: &[u64]) -> Option<[u64; 4]> {
     // address in rcx), given the slots it reads and room for what it writes, as the title's scripts call it.
     let handler = unsafe { std::mem::transmute::<usize, extern "C" fn(*mut NativeCall)>(f) };
     let was = study::OURS.with(|o| o.replace(true));
+    let timed = larp_modmenu::perf::time(larp_modmenu::perf::Part::Natives);
     handler(&mut call);
+    drop(timed);
     study::OURS.with(|o| o.set(was));
     NATIVES_RUN.fetch_add(1, Ordering::Relaxed);
     Some(result)
@@ -4989,7 +5004,7 @@ fn models_step() {
     };
     // SKIN GOJO: the player's character alone (its guards keep their looks), hidden only when a model is there to
     // draw in its place; else the guards.
-    let skin = GOJO_SKIN_ON.load(Ordering::Relaxed) && std::env::var_os("LARP_MOD_MODEL").is_some();
+    let skin = GOJO_SKIN_ON.load(Ordering::Relaxed) && larp_modmenu::characters::first_model().is_some();
     let guards = if skin {
         native(N_PLAYER_PED, &[0]).map(|r| vec![(r[0], r[1])]).unwrap_or_default()
     } else {
@@ -5006,6 +5021,8 @@ fn models_step() {
     let mut maho_puppets: Vec<(u32, [[f32; 3]; larp_modmenu::scene::JOINTS.len()])> = Vec::new();
     let mut marks = Vec::new();
     let mut skeletons = Vec::new();
+    // The rotations of the clip drawn on each skeleton (12/12), when it carries some and they are wanted.
+    let mut turned_all: Vec<Option<larp_modmenu::scene::Turned>> = Vec::new();
     // The guards made invisible under our model: with LARP_MOD_MODEL set unless LARP_MOD_MODELS_HIDE=0, or with
     // LARP_MOD_MODELS_HIDE=1. Asked again every 60 passes (the title may show a ped again).
     static HIDDEN: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
@@ -5014,7 +5031,7 @@ fn models_step() {
     let hide = *HIDE.get_or_init(|| match std::env::var("LARP_MOD_MODELS_HIDE").ok().as_deref() {
         Some("1") => true,
         Some("0") => false,
-        _ => std::env::var_os("LARP_MOD_MODEL").is_some(),
+        _ => larp_modmenu::characters::first_model().is_some(),
     });
     if PASSES.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
         HIDDEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -5148,11 +5165,15 @@ fn models_step() {
         // SUKUNA's animations (11/12): the mod's baked clip set on the drawing, about the title's pelvis, facing the
         // way the skeleton faced when the clip began (the title's own pose under it may turn or sway).
         let mut clip_on = false;
+        let mut turned: Option<larp_modmenu::scene::Turned> = None;
         if made.is_some() && skin {
             let now = waypoint_clock();
-            match larp_modmenu::clips::playing(now) {
-                Some((pose, weight)) => {
+            let _timed = larp_modmenu::perf::time(larp_modmenu::perf::Part::Pose);
+            goku::pose_seen(&skeleton, now);
+            match larp_modmenu::clips::drawn(now) {
+                Some(larp_modmenu::clips::Drawn { pose, weight, world, planted }) => {
                     clip_on = true;
+                    let title = skeleton;
                     let mut front = f32::from_bits(SUKUNA_FRONT.load(Ordering::Relaxed));
                     if !front.is_finite() {
                         front = skeleton_heading(&skeleton).unwrap_or(0.0);
@@ -5179,6 +5200,24 @@ fn models_step() {
                         if let Some(p) = position_of(g0, g1) {
                             skeleton[0][2] = p[2];
                         }
+                    } else {
+                        // A technique's phases stand where the title's character does (its centre), not on its pelvis: the
+                        // title's own idle sways and dips under the drawing, and the feet slid and sank with it.
+                        if planted && let Some(p) = position_of(g0, g1) {
+                            for k in 0..3 {
+                                skeleton[0][k] += (p[k] - skeleton[0][k]) * weight;
+                            }
+                        }
+                        if larp_modmenu::scene::rotations_on()
+                            && let Some((world, share)) = &world
+                        {
+                            let root = [skeleton[0][0], skeleton[0][1], skeleton[0][2] + pose[0][2]];
+                            let mut t = larp_modmenu::clips::turned(world, [-s, c], root, weight * share);
+                            if weight < 0.999 && *share >= 0.999 {
+                                t.over = Some(Box::new(title));
+                            }
+                            turned = Some(t);
+                        }
                     }
                     larp_modmenu::clips::place(&mut skeleton, &pose, [-s, c], weight);
                 }
@@ -5190,6 +5229,12 @@ fn models_step() {
             if lift.is_finite() && lift != 0.0 {
                 for j in skeleton.iter_mut() {
                     j[2] += lift;
+                }
+                if let Some(t) = &mut turned {
+                    t.root[2] += lift;
+                    for j in t.over.iter_mut().flat_map(|o| o.iter_mut()) {
+                        j[2] += lift;
+                    }
                 }
             }
         }
@@ -5246,6 +5291,7 @@ fn models_step() {
                 }
             } else {
                 skeletons.push(skeleton);
+                turned_all.push(turned);
             }
             if hide || skin || is_maho {
                 let mut hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner());
@@ -5270,7 +5316,7 @@ fn models_step() {
     }
     let (cx, cy, cz) = vector(at);
     let (pitch, roll, yaw) = vector(rot);
-    let scene = larp_modmenu::scene::Scene {
+    let mut scene = larp_modmenu::scene::Scene {
         camera: [cx, cy, cz],
         rotation: [pitch, roll, yaw],
         fov: f32::from_bits(fov as u32),
@@ -5278,10 +5324,31 @@ fn models_step() {
         marks,
         props: sukuna_props_now(&skeletons),
         skeletons,
+        turned: turned_all,
         orbs: gojo_orbs_now(),
+        cards: Vec::new(),
         puppets: maho_puppets,
+        puppets_turned: Vec::new(),
+        morphs: goku::morphs_now(),
         frame: native(N_FRAME_COUNT, &[]).map_or(0, |r| r[0] as u32),
     };
+    let rival = goku::puppet();
+    if let Some((model, joints, turned)) = &rival {
+        scene.puppets_turned = vec![None; scene.puppets.len()];
+        scene.puppets.push((*model, *joints));
+        scene.puppets_turned.push(turned.clone());
+    }
+    let its = rival.as_ref().map(|r| &r.1);
+    if goku::gone() && !scene.skeletons.is_empty() {
+        // A scene of his technique has him out of sight (DRAGON FIST: he is the dragon).
+        scene.skeletons.remove(0);
+        if !scene.turned.is_empty() {
+            scene.turned.remove(0);
+        }
+        scene.cards = goku::cards_now(&scene.view(), [None, its]);
+    } else {
+        scene.cards = goku::cards_now(&scene.view(), [scene.skeletons.first(), its]);
+    }
     static LOGGED: AtomicU32 = AtomicU32::new(0);
     if !scene.marks.is_empty() && LOGGED.fetch_add(1, Ordering::Relaxed) % 600 == 0 {
         tracing::info!(camera = ?scene.camera, rotation = ?scene.rotation, fov = scene.fov, near = scene.near, marks = ?scene.marks, skeletons = ?scene.skeletons, "mod menu: our models' scene");
@@ -7585,7 +7652,7 @@ fn noclip_step(c0: u64, c1: u64) {
 
 /// The fun actions (see `features::FunAction`) at the character's place: an explosion 20 m in front, a meteor of
 /// the shower (12 to 40 m around, the character never under it), the pedestrians within 100 m removed.
-fn fun_step(fun: u32, c0: u64, c1: u64) {
+fn fun_step(fun: u64, c0: u64, c1: u64) {
     use larp_modmenu::features::FunAction;
     let (Some([xy, zw, ..]), Some([h, ..])) = (native(N_COORDS, &[c0, c1, 1]), native(N_HEADING, &[c0, c1])) else { return };
     let (x, y) = (f32::from_bits(xy as u32), f32::from_bits((xy >> 32) as u32));
@@ -8051,6 +8118,13 @@ fn norm3(a: [f32; 3]) -> [f32; 3] {
 static SUKUNA_FRONT: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 /// Which of DISMANTLE's two animations comes next (the mod alternates them).
 static SUKUNA_KAI: AtomicU32 = AtomicU32::new(0);
+
+/// GOKU (11/12/2026): his techniques, in a file of their own beside this one.
+#[path = "modgame_goku.rs"]
+mod goku;
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use goku::arena;
 
 /// A technique of SUKUNA's running (11/12, after the San Andreas mod's scripts, their timings as fractions of each
 /// animation turned into milliseconds; the damage by time, not by frame as theirs).
@@ -8752,10 +8826,7 @@ fn sukuna_sound(name: &str) {
 fn sukuna_sound_on(name: &str, channel: &'static AtomicU32) {
     static DIR: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     let dir = DIR.get_or_init(|| {
-        std::env::var_os("LARP_SUKUNA_SOUNDS").map(std::path::PathBuf::from).or_else(|| {
-            let gojo = std::path::PathBuf::from(std::env::var_os("LARP_GOJO_SOUNDS")?);
-            Some(gojo.parent()?.parent()?.join("sukuna").join("sounds"))
-        })
+        larp_modmenu::characters::sounds("sukuna", "LARP_SUKUNA_SOUNDS")
     });
     let Some(dir) = dir else { return };
     if let Some(file) = ["mp3", "wav"].iter().map(|e| dir.join(format!("{name}.{e}"))).find(|f| f.is_file()) {
@@ -8794,7 +8865,7 @@ fn sukuna_sound_stop() {
 /// The title's own melee turned into the mod's combos (the player, 11/12: "quand j'appuie sur carre, c'est pas comme
 /// dans la video"): with SKIN SUKUNA on and no technique running, a blow of the player's that lands on someone within
 /// 2.6 m starts COMBO on it. The action's bit, or 0.
-fn sukuna_melee(c0: u64, c1: u64) -> u32 {
+fn sukuna_melee(c0: u64, c1: u64) -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     let now = waypoint_clock();
     if !larp_modmenu::features::sukuna_skin() || now.saturating_sub(LAST.load(Ordering::Relaxed)) < 900 {
@@ -8811,7 +8882,7 @@ fn sukuna_melee(c0: u64, c1: u64) -> u32 {
         return 0;
     }
     LAST.store(now, Ordering::Relaxed);
-    1 << larp_modmenu::features::FunAction::SukunaCombo as u32
+    1u64 << larp_modmenu::features::FunAction::SukunaCombo as u32
 }
 
 /// The head and the four limbs burst (the player, 11/12: "on va faire exploser la tete et les 4 autres membres"), as
@@ -8868,7 +8939,7 @@ fn sukuna_cut_step(now: u64) {
 
 /// SUKUNA's techniques (11/12): asked for in `fun`, then stepped every pass until done. Each plays the mod's
 /// animation and sound, draws the mod's effect textures as sprites, and hurts by time.
-fn sukuna_step(fun: u32, c0: u64, c1: u64) {
+fn sukuna_step(fun: u64, c0: u64, c1: u64) {
     use larp_modmenu::features::FunAction as F;
     let now = waypoint_clock();
     // Adapted: DISMANTLE is the World Cutting Slash.
@@ -10256,7 +10327,7 @@ fn sukuna_step(fun: u32, c0: u64, c1: u64) {
     }
 }
 
-fn gojo_asked(fun: u32) -> bool {
+fn gojo_asked(fun: u64) -> bool {
     use larp_modmenu::features::FunAction as F;
     [F::GojoBlue, F::GojoRed, F::GojoPurple, F::GojoBlueBlast, F::GojoBlueMax, F::GojoRedPistol, F::GojoRedSmash, F::GojoRedMax, F::GojoTeleport, F::GojoTaunt, F::GojoTakedown, F::GojoDomain, F::GojoDomainFlash]
         .iter()
@@ -10479,7 +10550,7 @@ fn gojo_targets(c0: u64, c1: u64, around: [f32; 3], radius: f32, most: usize) ->
     let guards = GUARDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mine = native(N_VEHICLE_OF, &[c0, c1, 0]).map(|r| (r[0], r[1])).filter(|v| v.0 | v.1 != 0);
     let mut out: Vec<((u64, u64), [f32; 3], bool)> = Vec::new();
-    let sukuna = larp_modmenu::features::sukuna_skin();
+    let sukuna = larp_modmenu::features::sukuna_skin() || larp_modmenu::features::goku_skin();
     for h in character_pool() {
         if h == (c0, c1) || guards.contains(&h) {
             continue;
@@ -10770,7 +10841,7 @@ fn gojo_line(now: u64) -> Option<String> {
     name
 }
 
-fn gojo_step(fun: u32, c0: u64, c1: u64, god: bool, no_ragdoll: bool) {
+fn gojo_step(fun: u64, c0: u64, c1: u64, god: bool, no_ragdoll: bool) {
     use larp_modmenu::features::FunAction as F;
     let now = waypoint_clock();
     gojo_doom_step(now);
@@ -12900,7 +12971,12 @@ fn gojo_blast(t: &mut Technique, c0: u64, c1: u64, at: [f32; 3], reach: f32, spe
 
 /// Where a ray from `from` to `to` first hits (the player left out): the point and the surface's normal.
 fn gojo_probe(c0: u64, c1: u64, from: [f32; 3], to: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
-    let [test, ..] = native(N_PROBE, &[pack(from[0], from[1]), from[2].to_bits() as u64, pack(to[0], to[1]), to[2].to_bits() as u64, u32::MAX as u64, c0, c1, 7])?;
+    gojo_probe_of(u32::MAX as u64, (c0, c1), from, to)
+}
+
+/// [`gojo_probe`] for some kinds of things only (the title's bits), `but` left out.
+fn gojo_probe_of(kinds: u64, but: (u64, u64), from: [f32; 3], to: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+    let [test, ..] = native(N_PROBE, &[pack(from[0], from[1]), from[2].to_bits() as u64, pack(to[0], to[1]), to[2].to_bits() as u64, kinds, but.0, but.1, 7])?;
     // The result's places: its own buffers (16-byte vectors, the entity's 16 bytes), zeroed (as shots_step does).
     #[repr(C, align(16))]
     struct Place([u64; 4]);
@@ -14378,7 +14454,10 @@ fn barrier_orb(b: &Barrier, now: u64) -> Option<[f32; larp_modmenu::scene::ORB_F
 
 /// The glows to draw now: the technique's, then the lasting powers' flashes still on.
 fn gojo_orbs_now() -> Vec<[f32; larp_modmenu::scene::ORB_FLOATS]> {
-    let mut orbs = GOJO_ORBS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // GOKU's first: his effects' particles keep their places in the list from one frame to the next (the drawing's
+    // motion vectors follow each by its place).
+    let mut orbs = goku::GOKU_ORBS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    orbs.extend(GOJO_ORBS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
     orbs.extend(SUKUNA_ORBS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
     orbs.extend(MAHORAGA_ORBS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
     orbs.extend(SUKUNA_WHEEL_ORBS.lock().unwrap_or_else(|e| e.into_inner()).iter().copied());
@@ -14565,7 +14644,7 @@ fn gojo_passive(c0: u64, c1: u64, skin: bool, infinity: bool, water: bool, god: 
         let fighting = hit.or(melee).or_else(|| s.close.first().copied());
         drop(s);
         // Not with SKIN SUKUNA: its melee is the mod's combos (GOJO's blows threw the player during them).
-        if !larp_modmenu::features::sukuna_skin() {
+        if !larp_modmenu::features::sukuna_skin() && !larp_modmenu::features::goku_skin() {
             gojo_combo_step(c0, c1, now, fighting, hit.is_some());
         }
     }
@@ -15189,7 +15268,7 @@ fn run_natives() {
     if asked & F_WANTED != 0 {
         native(N_MAX_WANTED, &[if is_on(F_WANTED) { 0 } else { 5 }]);
     }
-    let character_jobs = asked & !(F_FREEZE | F_WANTED) != 0 || revive || vehicle != 0 || collection != 0 || equip != 0 || armour || up || outfit != 0 || give != 0 || forward || check || call_at != 0 || drop != 0 || fun != 0 || meteor || gojo_active() || sukuna_active() || waypoint || teleporting || ground || goto.is_some() || held_due || world >> 6 != 0 || NATIVE_OUTFIT_APPLY.load(Ordering::Relaxed) != 0 || NATIVE_LOOK.load(Ordering::Relaxed) != 0 || LOOK_TEMP.load(Ordering::Relaxed) != 0
+    let character_jobs = asked & !(F_FREEZE | F_WANTED) != 0 || revive || vehicle != 0 || collection != 0 || equip != 0 || armour || up || outfit != 0 || give != 0 || forward || check || call_at != 0 || drop != 0 || fun != 0 || meteor || gojo_active() || sukuna_active() || goku::goku_active() || waypoint || teleporting || ground || goto.is_some() || held_due || world >> 6 != 0 || NATIVE_OUTFIT_APPLY.load(Ordering::Relaxed) != 0 || NATIVE_LOOK.load(Ordering::Relaxed) != 0 || LOOK_TEMP.load(Ordering::Relaxed) != 0
         // The bodyguard and the gun's vehicle wait for a pass too (without a held feature none came: session
         // 2026-11-30_20-31-34_auto).
         || NATIVE_BODYGUARD.load(Ordering::Relaxed) != 0 || SWAP_BACK.load(Ordering::Relaxed) || GUARD_MADE[1].load(Ordering::Relaxed) != 0 || GUARD_EQUIP[3].load(Ordering::Relaxed) != 0 || NATIVE_GUARDS_AWAY.load(Ordering::Relaxed) || NATIVE_GUARD_ORDER.load(Ordering::Relaxed) != 0 || NATIVE_RECRUIT.load(Ordering::Relaxed) || GUARD_COUNT.load(Ordering::Relaxed) != 0 || NATIVE_VGUN_THROW.load(Ordering::Relaxed) || VGUN_WAIT_SINCE.load(Ordering::Relaxed) != 0
@@ -15635,6 +15714,11 @@ fn run_natives() {
     let fun = fun | sukuna_melee(c0, c1);
     if fun != 0 || sukuna_active() {
         sukuna_step(fun, c0, c1);
+    }
+    // GOKU (11/12): his techniques, flight and aura (modgame_goku.rs).
+    let fun = fun | goku::goku_melee(c0, c1);
+    if goku::goku_active() {
+        goku::goku_step(fun, c0, c1);
     }
     gojo_slowmo_step();
     gojo_shot_step();
@@ -16468,7 +16552,7 @@ mod tests {
     use super::*;
 
     /// The guard's state is the process's: its tests one at a time.
-    static GUARD_TESTS: Mutex<()> = Mutex::new(());
+    pub(crate) static GUARD_TESTS: Mutex<()> = Mutex::new(());
 
     /// A skeleton standing at `at` facing `heading` (degrees, GET_ENTITY_HEADING's way): pelvis, upper arms, thighs.
     fn standing(at: [f32; 3], heading: f32) -> Vec<[f32; 3]> {

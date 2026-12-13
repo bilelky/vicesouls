@@ -20,8 +20,9 @@ use larp_modmenu::scene::{JOINTS, Scene, joint_id};
 /// Most guards drawn at once, and how many frames' bone constants are kept (presents in the air).
 const MOST: usize = 8;
 const SLOTS: usize = 8;
-/// Most segments a model has (04/12: 16 for the body, head and hands, 30 for the fingers' bones).
-pub(crate) const MAX_SEGMENTS: usize = 48;
+/// Most segments a model has (04/12: 16 for the body, head and hands, 30 for the fingers' bones; 12/12: a body with
+/// its own nodes has one a node).
+pub(crate) const MAX_SEGMENTS: usize = 64;
 /// One guard's bone constants: up to [`MAX_SEGMENTS`] segments of three float4 rows, 256-byte aligned for a root CBV.
 const BONES_BYTES: usize = MAX_SEGMENTS * 48;
 const BONES_STRIDE: usize = BONES_BYTES.next_multiple_of(256);
@@ -44,6 +45,316 @@ pub(crate) struct Vmdl {
     pub indices: Vec<u32>,
     /// The colour textures (version 2): tile size, columns, rows, RGBA8 texels row by row.
     pub atlas: Option<Atlas>,
+    /// LOCAL (VICE SOULS step 0B, 12/12/2026): the model's named skeleton, read from a `SKEL` block after the atlas
+    /// (a "version 3" file: a version 2 file with the block appended, docs/custom/VICESOULS_SPEC_0A.md §4.2, written
+    /// by tools/vmdl-add-skel.py). Readers from before the block (the published v1.6.1 plugin included) stop after
+    /// the atlas and never look at it. Its rest pose must land every joint on the bind positions within 1 mm.
+    pub skel: Option<larp_modmenu::skel::Skeleton>,
+    /// LOCAL (12/12): what the rotation path turns this model by, worked out once; `None`: a model without the marks or
+    /// the fingers, drawn by its joints' positions only.
+    pub turning: Option<Turning>,
+    /// LOCAL (GOKU, 12/12): the body's own nodes and faces, from a `NODE` block after the skeleton's
+    /// (tools/providers/bt3_models.py); such a model is drawn cel shaded with its source's ramps.
+    pub own: Option<Own>,
+}
+
+/// What a model with nodes of its own adds: a segment a node, in the same order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Own {
+    pub nodes: larp_modmenu::skel::Skeleton,
+    rest: Vec<([f32; 4], V3)>,
+    stands: Vec<bool>,
+    /// From each ankle to the ground under it, standing.
+    soles: f32,
+    /// The nodes that are its feet.
+    feet: [usize; 2],
+    /// Those of its right arm and leg, then its left's: upper arm, forearm, hand, thigh, calf, foot.
+    limbs: [[usize; 6]; 2],
+    /// Those of its tail, from the hips on, when it has one.
+    tail: Vec<usize>,
+    /// How many indices the body has (the first ones), then each face's: where it begins and how many, its eyes open
+    /// and closed.
+    body: u32,
+    faces: Vec<[(u32, u32); 2]>,
+}
+
+impl Own {
+    fn parse(text: &str, segments: &[[u8; 4]], vertices: &[u8], indices: usize) -> Result<Own, String> {
+        let larp_modmenu::nodes::Block { nodes, stands, body, faces } = larp_modmenu::nodes::block(text, indices).map_err(|e| format!("NODE block: {e}"))?;
+        if nodes.len() != segments.len() {
+            return Err(format!("NODE block: {} nodes for {} segments", nodes.len(), segments.len()));
+        }
+        let rest = nodes.fk(&nodes.rest());
+        let foot = |joint: usize| segments.iter().zip(&stands).position(|(s, on)| *on && s[0] as usize == joint).ok_or("NODE block: no foot");
+        let feet = [foot(12)?, foot(16)?];
+        let limbs = [[foot(4)?, foot(5)?, foot(6)?, foot(10)?, foot(11)?, feet[0]], [foot(7)?, foot(8)?, foot(9)?, foot(14)?, foot(15)?, feet[1]]];
+        // What hangs from the hips, behind, and carries nothing else.
+        let mut tail: Vec<usize> = Vec::new();
+        for (i, b) in nodes.bones.iter().enumerate() {
+            let from = b.parent.is_some_and(|p| tail.last().map_or(p == 0 && b.rest_translation[1] < -0.06, |l| *l == p));
+            if from && !stands[i] {
+                tail.push(i);
+            }
+        }
+        let low = vertices.chunks(VERTEX_BYTES).map(|v| f32::from_le_bytes([v[8], v[9], v[10], v[11]])).fold(f32::MAX, f32::min);
+        let soles = (rest[feet[0]].1[2].min(rest[feet[1]].1[2]) - low).clamp(0.02, 0.3);
+        Ok(Own { nodes, rest, stands, soles, feet, limbs, tail, body, faces })
+    }
+
+    /// Its arms' turns made whole from the ways their bones go: a pose made for other bones says where an elbow and a wrist
+    /// are, not how the bones between are twisted, and what [`frames`] makes of it is half a turn off on a body that
+    /// rests its arms straight out (measured 12/12 on the five of them: 160 to 178 degrees of twist at the elbow and as
+    /// much at the wrist, 12 and 21 in their own movements): the skin closed there like a wrapped sweet, the player's "tiny
+    /// wrists". The upper arm is turned so that the elbow folds the way it folds at rest, the forearm follows it and takes
+    /// [`HANDS`] of the hand's own twist.
+    fn untwist(&self, turns: &mut [[f32; 4]]) {
+        use larp_modmenu::skel::{about, conj, mul, normalize, rotate, slerp};
+        /// How much of the hand's twist its forearm takes.
+        const HANDS: f32 = 0.5;
+        let way = |a: usize, b: usize| norm(self.nodes.bones[b].rest_translation).filter(|_| self.nodes.bones[b].parent == Some(a));
+        let arc = |a: V3, b: V3| -> [f32; 4] {
+            let d = dot(a, b);
+            if d < -0.9999 {
+                let side = if a[2].abs() < 0.9 { cross(a, [0.0, 0.0, 1.0]) } else { cross(a, [1.0, 0.0, 0.0]) };
+                return norm(side).map_or([0.0, 0.0, 0.0, 1.0], |x| about(x, std::f32::consts::PI));
+            }
+            let c = cross(a, b);
+            normalize([c[0], c[1], c[2], 1.0 + d])
+        };
+        for (side, [upper, fore, hand, ..]) in [1.0f32, -1.0].into_iter().zip(self.limbs) {
+            let (Some(u), Some(f), Some(carrier)) = (way(upper, fore), way(fore, hand), self.nodes.bones[upper].parent) else { continue };
+            let (to_u, to_f) = (rotate(turns[upper], u), rotate(turns[fore], f));
+            // Swung from the collarbone with no twist of its own, then about its length so that the elbow folds about its
+            // own hinge (at rest, ahead), the more the further it is folded: a straight arm says nothing.
+            let swung = mul(arc(rotate(turns[carrier], u), to_u), turns[carrier]);
+            let mut q = swung;
+            let fold = cross(to_u, to_f);
+            let sine = dot(fold, fold).sqrt();
+            if let Some(hinge) = norm(fold) {
+                let at_rest = norm(sub([0.0, 0.0, side], std::array::from_fn(|k| u[k] * u[2] * side))).unwrap_or([0.0, 0.0, side]);
+                let is = rotate(swung, at_rest);
+                let angle = dot(cross(is, hinge), to_u).atan2(dot(is, hinge));
+                let sure = ((sine - 0.12) / 0.3).clamp(0.0, 1.0);
+                q = slerp(swung, mul(about(to_u, angle), swung), sure * sure * (3.0 - 2.0 * sure));
+            }
+            turns[upper] = q;
+            let follows = mul(arc(rotate(q, f), to_f), q);
+            let rel = mul(turns[hand], conj(follows));
+            let mut twist = 2.0 * dot([rel[0], rel[1], rel[2]], to_f).atan2(rel[3]);
+            twist = (twist + std::f32::consts::PI * 3.0).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            turns[fore] = mul(about(to_f, twist * HANDS), follows);
+        }
+    }
+
+    /// Its tail hanging behind it, as in its own jump (no other body says anything of a tail: it stuck out like a rod).
+    /// A body that is down keeps it along its back.
+    fn hang_tail(&self, turns: &mut [[f32; 4]]) {
+        use larp_modmenu::skel::{about, mul, rotate, slerp};
+        /// How far down each of its bones points, radians.
+        const DOWN: [f32; 4] = [0.75, 1.15, 1.42, 1.35];
+        let (up, ahead) = (rotate(turns[0], [0.0, 0.0, 1.0]), rotate(turns[0], [0.0, 1.0, 0.0]));
+        let Some(ahead) = norm([ahead[0], ahead[1], 0.0]) else { return };
+        let heading = about([0.0, 0.0, 1.0], (-ahead[0]).atan2(ahead[1]));
+        let upright = ((up[2] - 0.4) / 0.4).clamp(0.0, 1.0);
+        for (i, &node) in self.tail.iter().enumerate() {
+            turns[node] = slerp(turns[node], mul(heading, about([1.0, 0.0, 0.0], DOWN[i.min(3)])), upright);
+        }
+    }
+
+    /// The turns and the place of its root that stand for a pose drawn for other bones: `rows` (a segment a node) have the
+    /// turns, `joints` the place. Its pelvis as high as its own legs put it, its feet on the ground where the pose has its
+    /// own. Its lengths are never touched.
+    fn follows(&self, rows: &[[f32; 12]], joints: &[V3; JOINTS.len()]) -> Option<(Vec<[f32; 4]>, V3)> {
+        use larp_modmenu::skel::from_axes;
+        /// From an ankle of the title's to the ground (its models: 9.2 to 9.6 cm).
+        const TITLES: f32 = 0.094;
+        let mut turns: Vec<[f32; 4]> = Vec::with_capacity(rows.len());
+        for ((row, bone), stands) in rows.iter().zip(&self.nodes.bones).zip(&self.stands) {
+            turns.push(match bone.parent {
+                Some(p) if !stands => turns[p],
+                _ => from_axes([row[0], row[4], row[8]], [row[1], row[5], row[9]]),
+            });
+        }
+        self.untwist(&mut turns);
+        self.hang_tail(&mut turns);
+        let mut root = joints[0];
+        let its = larp_modmenu::nodes::posed(&self.nodes, &turns, root);
+        let lowest = |a: f32, b: f32| a.min(b);
+        let (title, own) = (lowest(joints[12][2], joints[16][2]) - TITLES, lowest(its[self.feet[0]].1[2], its[self.feet[1]].1[2]) - self.soles);
+        if (title - own).is_finite() {
+            root[2] += title - own;
+        }
+        (turns.iter().flatten().chain(&root).all(|v| v.is_finite())).then_some((turns, root))
+    }
+}
+
+/// The rotation path's side of a model: its skeleton (the file's `SKEL` block, else the same derived from the bind
+/// joints: a model installed before the block is turned too) and its bones at rest, in [`JOINTS`]' order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Turning {
+    pub skel: larp_modmenu::skel::Skeleton,
+    rest: Vec<([f32; 4], V3)>,
+    /// The joint each segment starts from.
+    bones: Vec<usize>,
+}
+
+impl Turning {
+    fn of(skel: Option<&larp_modmenu::skel::Skeleton>, bind: &[V3], segments: &[[u8; 4]]) -> Option<Turning> {
+        let own = skel.filter(|s| s.bones.len() == JOINTS.len() && s.bones.iter().zip(&JOINTS).all(|(b, j)| b.name == j.0));
+        let skel = own.cloned().or_else(|| larp_modmenu::skel::Skeleton::vs64(bind))?;
+        let rest = skel.fk(&skel.rest());
+        Some(Turning { skel, rest, bones: segments.iter().map(|s| s[0] as usize).collect() })
+    }
+
+    /// The model's bones posed by `turned`: the rotations as they are, the places along the model's own bones.
+    fn world(&self, turned: &larp_modmenu::scene::Turned) -> Vec<([f32; 4], V3)> {
+        let mut out: Vec<([f32; 4], V3)> = Vec::with_capacity(JOINTS.len());
+        for (i, b) in self.skel.bones.iter().enumerate() {
+            let at = match b.parent {
+                None => turned.root,
+                Some(p) => {
+                    let place = turned.moved.iter().find(|m| m.0 as usize == i).map_or(b.rest_translation, |m| m.1);
+                    let d = larp_modmenu::skel::rotate(out[p].0, place);
+                    let from: V3 = out[p].1;
+                    [from[0] + d[0], from[1] + d[1], from[2] + d[2]]
+                }
+            };
+            out.push((turned.rotations[i], at));
+        }
+        out
+    }
+}
+
+/// What a character's constants hold: each segment's rows now and at the picture before, and its fit to the joints'
+/// lengths (1: the model's own).
+pub(crate) struct ActorRows {
+    pub rows: Vec<[f32; 12]>,
+    pub prev_rows: Vec<[f32; 12]>,
+    pub fit: Vec<f32>,
+    /// Where the pose comes from, for a body with nodes of its own.
+    pub source: Option<larp_modmenu::nodes::Source>,
+}
+
+/// A character as a scene has it: its joints, the rotations of the clip on it (if any), the camera.
+#[derive(Clone, Copy)]
+pub(crate) struct Posed<'a> {
+    pub joints: &'a [V3; JOINTS.len()],
+    pub turned: Option<&'a larp_modmenu::scene::Turned>,
+    pub camera: V3,
+}
+
+/// The rows a character is drawn with, for both drawings (the emulator's and the plugin's): the position path as it
+/// always was, then, where a clip's rotations come with the pose and this model can be turned, the rotation path
+/// ([`rows_from_rotations`], what the preview draws) in their place, as much of it as the clip's weight. `None`: a
+/// joint missing, nothing to draw.
+pub(crate) fn actor_rows(model: &Vmdl, bind: &[([V3; 3], V3)], now: Posed, before: Posed) -> Option<ActorRows> {
+    if let Some(own) = &model.own {
+        // A body with nodes of its own is drawn on them alone: neither the places nor the lengths of other bones.
+        let turned = now.turned.filter(|t| sound(t));
+        let rows = own_rows(own, model, bind, now)?;
+        let prev_rows = own_rows(own, model, bind, before).unwrap_or_else(|| rows.clone());
+        let source = larp_modmenu::nodes::Source::of(turned.map_or(0.0, |t| t.weight), turned.and_then(|t| t.nodes.as_ref()).map(|n| n.1));
+        return Some(ActorRows { fit: vec![1.0; rows.len()], rows, prev_rows, source: Some(source) });
+    }
+    let place = |p: Posed| -> Option<Vec<([V3; 3], V3)>> {
+        // The fingers with the model's own lengths, now and before alike.
+        let own: Vec<V3> = model_fingers(&model.joints, p.joints).into_iter().map(|j| sub(j, p.camera)).collect();
+        frames(&own, &model.segments)
+    };
+    let at = place(now)?;
+    let was = place(before).unwrap_or_else(|| at.clone());
+    // Each segment fitted to this skeleton's lengths between its joints (`bend` in the shader; the same fit before and
+    // now: lengths barely change), rigid frames after it.
+    let mut fit = stretch(&model.joints, now.joints, &model.segments, true);
+    let (mut rows, mut prev_rows) = (bone_rows(bind, &at), bone_rows(bind, &was));
+    if let Some(t) = &model.turning {
+        if let Some(turned) = now.turned.filter(|t| sound(t)) {
+            turn_rows(t, turned, now.camera, &mut rows);
+            for k in &mut fit {
+                *k += (1.0 - *k) * turned.weight.clamp(0.0, 1.0);
+            }
+        }
+        if let Some(turned) = before.turned.filter(|t| sound(t)) {
+            turn_rows(t, turned, before.camera, &mut prev_rows);
+        }
+    }
+    Some(ActorRows { rows, prev_rows, fit, source: None })
+}
+
+/// Whether a pose by rotations can be drawn (nothing lost or not finite): else the positions are.
+fn sound(t: &larp_modmenu::scene::Turned) -> bool {
+    t.weight > 0.0 && t.root.iter().all(|v| v.is_finite()) && t.moved.iter().all(|m| m.1.iter().all(|v| v.is_finite())) && t.rotations.iter().all(|q| (q.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 0.02)
+}
+
+/// `rows` (the position path's) taken to the rotation path's by the clip's weight: each segment's turn by the shortest
+/// way, its origin straight.
+fn turn_rows(t: &Turning, turned: &larp_modmenu::scene::Turned, camera: V3, rows: &mut [[f32; 12]]) {
+    take_rows(&t.rest, &t.world(turned), &t.bones, camera, turned.weight, rows);
+}
+
+/// The rows of a model with nodes of its own: each pose that counts put on its own bones first (the title's, whole; the
+/// clip's, by its nodes or, for what was made for other bones, by its turns), then one taken to the other joint by joint.
+/// `None`: no pose is whole.
+fn own_rows(own: &Own, model: &Vmdl, bind: &[([V3; 3], V3)], at: Posed) -> Option<Vec<[f32; 12]>> {
+    use larp_modmenu::nodes::between;
+    type On = (Vec<[f32; 4]>, V3);
+    let by_places = |joints: &[V3; JOINTS.len()]| -> Option<On> {
+        // About the pelvis: a finger's bone is too short for the world's numbers.
+        let near: [V3; JOINTS.len()] = std::array::from_fn(|j| sub(joints[j], joints[0]));
+        own.follows(&bone_rows(bind, &frames(&model_fingers(&model.joints, &near), &model.segments)?), joints)
+    };
+    let by_turns = |t: &larp_modmenu::scene::Turned| -> Option<On> {
+        let nodes = t.nodes.as_ref().filter(|n| n.0.len() == own.rest.len() && n.1 > 0.0 && n.0.iter().flatten().all(|v| v.is_finite()));
+        if let Some((its, share)) = nodes
+            && *share >= 0.999
+        {
+            return Some((its.clone(), t.root));
+        }
+        let turning = model.turning.as_ref()?;
+        let world = turning.world(t);
+        let joints = std::array::from_fn(|j| world[j].1);
+        let (turns, root) = own.follows(&rows_from_rotations(&turning.rest, &world, &turning.bones, t.root), &joints)?;
+        Some(match nodes {
+            Some((its, k)) => (between(&own.nodes, &turns, its, *k), std::array::from_fn(|i| root[i] + (t.root[i] - root[i]) * k)),
+            None => (turns, root),
+        })
+    };
+    let clip = at.turned.filter(|t| sound(t)).and_then(|t| Some((t, by_turns(t)?)));
+    let (turns, root) = match clip {
+        Some((t, on)) if t.weight >= 0.999 => on,
+        Some((t, on)) => match by_places(t.over.as_deref().unwrap_or(at.joints)) {
+            Some(title) => (between(&own.nodes, &title.0, &on.0, t.weight), std::array::from_fn(|i| title.1[i] + (on.1[i] - title.1[i]) * t.weight)),
+            None => on,
+        },
+        None => by_places(at.joints)?,
+    };
+    let cur = larp_modmenu::nodes::posed(&own.nodes, &turns, root);
+    let each: Vec<usize> = (0..turns.len()).collect();
+    Some(rows_from_rotations(&own.rest, &cur, &each, at.camera))
+}
+
+/// `rows` taken by `weight` to those of the bones `cur` (at rest in `rest`), `bones[i]` being that of segment `i`.
+fn take_rows(rest: &[([f32; 4], V3)], cur: &[([f32; 4], V3)], bones: &[usize], camera: V3, weight: f32, rows: &mut [[f32; 12]]) {
+    use larp_modmenu::skel::{conj, from_axes, mul, normalize, slerp};
+    let w = weight.clamp(0.0, 1.0);
+    let whole = rows_from_rotations(rest, cur, bones, camera);
+    if w >= 0.999 {
+        rows.copy_from_slice(&whole);
+        return;
+    }
+    for (row, &k) in rows.iter_mut().zip(bones) {
+        let ob = rest[k].1;
+        // Where the position path puts this segment's start, and how it turns it.
+        let from: V3 = std::array::from_fn(|r| row[r * 4] * ob[0] + row[r * 4 + 1] * ob[1] + row[r * 4 + 2] * ob[2] + row[r * 4 + 3]);
+        let was = from_axes([row[0], row[4], row[8]], [row[1], row[5], row[9]]);
+        let to = sub(cur[k].1, camera);
+        let m = quat_matrix(slerp(was, normalize(mul(cur[k].0, conj(rest[k].0))), w));
+        for r in 0..3 {
+            let o = from[r] + (to[r] - from[r]) * w;
+            row[r * 4..r * 4 + 3].copy_from_slice(&m[r]);
+            row[r * 4 + 3] = o - (0..3).map(|c| m[r][c] * ob[c]).sum::<f32>();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,12 +430,59 @@ impl Vmdl {
             if verts.chunks(VERTEX_BYTES).any(|v| v[40] != 255 && u32::from(v[40]) >= tiles) {
                 return Err("a vertex on a missing atlas tile".into());
             }
+            at += 12 + bytes;
             Some(Atlas { tile, columns, rows, texels })
         } else {
             None
         };
-        Ok(Vmdl { joints: bind, segments: segs, vertices: verts, indices: idx, atlas })
+        let skel = skel_block(b, at, &bind)?;
+        let turning = Turning::of(skel.as_ref(), &bind, &segs);
+        if skel.is_some() {
+            at += 8 + u32_at(at + 4)? as usize;
+        }
+        let own = if b.get(at..at + 4) == Some(b"NODE") {
+            let len = u32_at(at + 4)? as usize;
+            let text = std::str::from_utf8(b.get(at + 8..at + 8 + len).ok_or("short NODE block")?).map_err(|e| format!("NODE block not UTF-8: {e}"))?;
+            let tiles = atlas.as_ref().map_or(0, |a| a.columns * a.rows);
+            if verts.chunks(VERTEX_BYTES).any(|v| u32::from(v[42]) >= tiles || u32::from(v[41]) > atlas.as_ref().map_or(0, |a| a.tile)) {
+                return Err("a vertex without its ramp".into());
+            }
+            Some(Own::parse(text, &segs, &verts, idx.len())?)
+        } else {
+            None
+        };
+        Ok(Vmdl { joints: bind, segments: segs, vertices: verts, indices: idx, atlas, skel, turning, own })
     }
+
+    /// The parts of the indices to draw for this face: where each begins and how many. All of them for a model that
+    /// has one face.
+    pub(crate) fn parts(&self, face: larp_modmenu::nodes::Face) -> Vec<(u32, u32)> {
+        let Some(own) = &self.own else { return vec![(0, self.indices.len() as u32)] };
+        let mouth = [face.mouth as usize, usize::from(larp_modmenu::nodes::CLENCHED), 0].into_iter().find_map(|m| own.faces.get(m));
+        std::iter::once((0, own.body)).chain(mouth.map(|m| m[usize::from(face.closed)])).collect()
+    }
+}
+
+/// The `SKEL` block at `at` (`SKEL`, u32 length, a TOML table as [`larp_modmenu::skel::Skeleton::from_toml`] reads
+/// it); `None` when the file ends there or carries something else (left to later blocks). A block that does not
+/// put every joint of the drawing on its bind position within 1 mm is refused: the model would be drawn wrong.
+fn skel_block(b: &[u8], at: usize, bind: &[V3]) -> Result<Option<larp_modmenu::skel::Skeleton>, String> {
+    if b.get(at..at + 4) != Some(b"SKEL") {
+        return Ok(None);
+    }
+    let len = u32::from_le_bytes(b.get(at + 4..at + 8).ok_or("short SKEL block")?.try_into().unwrap()) as usize;
+    let text = std::str::from_utf8(b.get(at + 8..at + 8 + len).ok_or("short SKEL block")?).map_err(|e| format!("SKEL block not UTF-8: {e}"))?;
+    let skel = larp_modmenu::skel::Skeleton::from_text(text).map_err(|e| format!("SKEL block: {e}"))?;
+    let Some(at_rest) = skel.joints(&skel.rest()) else {
+        return Err(format!("SKEL block: skeleton {} does not name every joint of the drawing", skel.name));
+    };
+    for (j, (name, _)) in JOINTS.iter().enumerate() {
+        let d = sub(at_rest[j], bind[j]);
+        if dot(d, d).sqrt() > 0.001 {
+            return Err(format!("SKEL block: {name} rests {:.1} mm from its bind position", dot(d, d).sqrt() * 1000.0));
+        }
+    }
+    Ok(Some(skel))
 }
 
 type V3 = [f32; 3];
@@ -356,9 +714,51 @@ pub(crate) fn bone_rows_stretched(bind: &[([V3; 3], V3)], current: &[([V3; 3], V
         .collect()
 }
 
+/// LOCAL (VICE SOULS step 0B, 12/12/2026): the rotation path. Each segment's matrix from the model's own skeleton
+/// (`Vmdl::skel`) bent by `pose` (local rotations, the root's translation): the world rotation of the bone that
+/// starts the segment against its rest world rotation (`R_cur * R_bind^T`), the origin carried along
+/// (`p_cur - R * p_bind`, `camera` taken off as the drawing wants). The joints' positions come from the skeleton's own
+/// rest translations (this model's bone lengths), the twist about each bone from the rotations themselves (which the
+/// position path, [`frames_twisted`], can only guess): a pure swing gives the same rows as the position path, a twist
+/// gives what the position path cannot see. No stretch: the pose is the model's. `None` without a `SKEL` block or
+/// with a segment whose start joint has no bone.
+#[allow(dead_code)] // the offline preview's
+pub(crate) fn rotation_rows(vmdl: &Vmdl, pose: &larp_modmenu::skel::Pose, camera: V3) -> Option<Vec<[f32; 12]>> {
+    let skel = vmdl.skel.as_ref().or(vmdl.turning.as_ref().map(|t| &t.skel))?;
+    let bind = skel.fk(&skel.rest());
+    let cur = skel.fk(pose);
+    let bones: Option<Vec<usize>> = vmdl.segments.iter().map(|s| skel.index(JOINTS.get(s[0] as usize)?.0)).collect();
+    Some(rows_from_rotations(&bind, &cur, &bones?, camera))
+}
+
+/// [`rotation_rows`] from world (rotation, position) pairs at bind and now, `bones[i]` being the bone of segment `i`.
+pub(crate) fn rows_from_rotations(bind: &[([f32; 4], V3)], cur: &[([f32; 4], V3)], bones: &[usize], camera: V3) -> Vec<[f32; 12]> {
+    use larp_modmenu::skel::{conj, mul, normalize};
+    bones
+        .iter()
+        .map(|&k| {
+            let q = normalize(mul(cur[k].0, conj(bind[k].0)));
+            let m = quat_matrix(q);
+            let (ob, oc) = (bind[k].1, sub(cur[k].1, camera));
+            let t: V3 = std::array::from_fn(|r| oc[r] - (0..3).map(|c| m[r][c] * ob[c]).sum::<f32>());
+            [m[0][0], m[0][1], m[0][2], t[0], m[1][0], m[1][1], m[1][2], t[1], m[2][0], m[2][1], m[2][2], t[2]]
+        })
+        .collect()
+}
+
+/// The rotation matrix (rows) of a unit quaternion (x, y, z, w).
+pub(crate) fn quat_matrix(q: [f32; 4]) -> [[f32; 3]; 3] {
+    let [x, y, z, w] = q;
+    [
+        [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+        [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+        [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+    ]
+}
+
 const SOURCE: &str = r#"
 #define RS "RootFlags(ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT), CBV(b0), RootConstants(num32BitConstants=16, b1)"
-cbuffer Bones : register(b0) { float4 bones[144]; };
+cbuffer Bones : register(b0) { float4 bones[192]; };
 cbuffer View : register(b1) { row_major float4x4 clip; };
 struct I { float3 p : POSITION; float3 n : NORMAL; float4 c : COLOR; uint2 s : BLENDINDICES; float2 w : BLENDWEIGHT; };
 struct V { float4 at : SV_Position; float3 n : NORMAL; float4 c : COLOR; };
@@ -410,7 +810,7 @@ impl Skinned {
     pub(crate) fn new(host: &Host, format: DXGI_FORMAT) -> Result<Self, String> {
         // The look chosen (the player, 11/12: GOJO was drawn on the pause menu and on black screens with SKIN SUKUNA on).
         let look = larp_modmenu::features::gojo_look();
-        let path = larp_modmenu::features::gojo_look_path(look).or_else(|| std::env::var_os("LARP_MOD_MODEL")).ok_or("LARP_MOD_MODEL not set")?;
+        let path = larp_modmenu::features::gojo_look_path(look).or_else(larp_modmenu::characters::first_model).ok_or("no model of ours installed")?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.to_string_lossy()))?;
         let model = Vmdl::parse(&bytes)?;
         let bind = frames(&model.joints, &model.segments).ok_or("the model's bind joints make no frames")?;
@@ -562,7 +962,9 @@ impl Skinned {
                 let at = slot + drawn * BONES_STRIDE;
                 std::ptr::copy_nonoverlapping(rows.as_ptr().cast::<u8>(), self.bones.1.add(at), rows.len() * 48);
                 list.SetGraphicsRootConstantBufferView(0, self.bones.0.GetGPUVirtualAddress() + at as u64);
-                list.DrawIndexedInstanced(self.model.indices.len() as u32, 1, 0, 0, 0);
+                for (first, count) in self.model.parts(Default::default()) {
+                    list.DrawIndexedInstanced(count, 1, first, 0, 0);
+                }
                 drawn += 1;
             }
         }
@@ -668,6 +1070,153 @@ mod tests {
                 assert_eq!(a.texels.len() as u32, a.tile * a.columns * a.tile * a.rows * 4);
             }
         }
+    }
+
+
+    /// A hierarchical vs64 skeleton on `joints` (identity rest rotations: a bone's local axes are the world's, its
+    /// rest translation the offset from its parent), the limbs chained, the rest under the pelvis.
+    fn hierarchy(joints: &[V3]) -> larp_modmenu::skel::Skeleton {
+        use larp_modmenu::skel::{Bone, Skeleton as Bones};
+        let parent = |i: usize| -> Option<usize> {
+            let n = JOINTS[i].0;
+            if i == 0 {
+                return None;
+            }
+            let p = match n {
+                "SKEL_Spine3" => "SKEL_Pelvis", "SKEL_Neck_1" => "SKEL_Spine3", "SKEL_Head" | "SKEL_Head+Y" | "SKEL_Head+Z" => "SKEL_Neck_1",
+                n if n.ends_with("UpperArm") => "SKEL_Spine3", n if n.ends_with("Thigh") => "SKEL_Pelvis",
+                "SKEL_R_Forearm" => "SKEL_R_UpperArm", "SKEL_L_Forearm" => "SKEL_L_UpperArm",
+                "SKEL_R_Hand" | "SKEL_R_Hand+X" | "SKEL_R_Hand+Y" => "SKEL_R_Forearm", "SKEL_L_Hand" | "SKEL_L_Hand+X" | "SKEL_L_Hand+Y" => "SKEL_L_Forearm",
+                "SKEL_R_Calf" => "SKEL_R_Thigh", "SKEL_L_Calf" => "SKEL_L_Thigh", "SKEL_R_Foot" => "SKEL_R_Calf", "SKEL_L_Foot" => "SKEL_L_Calf",
+                "SKEL_R_Toe0" => "SKEL_R_Foot", "SKEL_L_Toe0" => "SKEL_L_Foot",
+                n if n.contains("_R_") => "SKEL_R_Hand",
+                _ => "SKEL_L_Hand",
+            };
+            JOINTS.iter().position(|(x, _)| *x == p)
+        };
+        let bones = (0..JOINTS.len())
+            .map(|i| Bone {
+                name: JOINTS[i].0.to_owned(),
+                parent: parent(i),
+                role: String::new(),
+                rest_rotation: [0.0, 0.0, 0.0, 1.0],
+                rest_translation: match parent(i) { None => joints[i], Some(p) => sub(joints[i], joints[p]) },
+            })
+            .collect();
+        Bones { name: "vs64".into(), bones }
+    }
+
+    fn axis_angle(axis: V3, degrees: f32) -> [f32; 4] {
+        let a = norm(axis).unwrap();
+        let (s, c) = (degrees.to_radians() / 2.0).sin_cos();
+        [a[0] * s, a[1] * s, a[2] * s, c]
+    }
+
+    #[test]
+    fn the_rotation_path_gives_the_position_path_on_a_pure_swing_and_sees_the_twist_it_cannot() {
+        let joints = standing();
+        let skel = hierarchy(&joints);
+        let mut vmdl = Vmdl::parse(&tiny(&joints)).unwrap();
+        // The right arm's segments: upper arm and forearm about the shoulders' line, the hand across its +Y marker.
+        vmdl.segments = vec![[4, 5, 1, 0], [5, 6, 1, 0], [6, 20, 2, 21]];
+        vmdl.skel = Some(skel.clone());
+        let bind = frames(&joints, &vmdl.segments).unwrap();
+        let rest = skel.rest();
+        assert_eq!(rotation_rows(&vmdl, &rest, [0.0; 3]).unwrap().len(), 3);
+        let identity = rotation_rows(&vmdl, &rest, [0.0; 3]).unwrap();
+        for r in &identity {
+            let want = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+            assert!(r.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{r:?}");
+        }
+        // A swing: the upper arm turned 40 degrees about the shoulders' line (x). The forearm and the hand follow
+        // rigidly; the position path on the resulting joints gives the same rows (frames about the same line).
+        let mut swing = rest.clone();
+        swing.rotations[4] = axis_angle([1.0, 0.0, 0.0], 40.0);
+        let moved = skel.joints(&swing).unwrap();
+        let by_rotations = rotation_rows(&vmdl, &swing, [0.0; 3]).unwrap();
+        let by_positions = bone_rows(&bind, &frames(&moved, &vmdl.segments).unwrap());
+        for (seg, (a, b)) in by_rotations.iter().zip(&by_positions).enumerate() {
+            let gap = a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+            assert!(gap < 1e-4, "segment {seg}: rotations {a:?} positions {b:?}");
+        }
+        // A point on the hand (its marker's bind position) lands where the bones put it, by either path.
+        let put = |r: &[f32; 12], p: V3| -> V3 { std::array::from_fn(|i| r[i * 4] * p[0] + r[i * 4 + 1] * p[1] + r[i * 4 + 2] * p[2] + r[i * 4 + 3]) };
+        let hand_marker = put(&by_rotations[2], joints[21]);
+        assert!((0..3).all(|c| (hand_marker[c] - moved[21][c]).abs() < 1e-4), "{hand_marker:?} vs {:?}", moved[21]);
+        // The camera comes off the origins only.
+        let shifted = rotation_rows(&vmdl, &swing, [1.0, 2.0, 3.0]).unwrap();
+        assert!((shifted[0][3] - (by_rotations[0][3] - 1.0)).abs() < 1e-5 && (shifted[0][0] - by_rotations[0][0]).abs() < 1e-6);
+        // A twist: the upper arm turned 90 degrees about itself. Its own joints stay (the hand, off the axis, swings
+        // round, as it must), so the position path sees nothing on the upper arm's segment; the rotation path turns
+        // its vertices about the bone.
+        let mut twist = rest.clone();
+        twist.rotations[4] = axis_angle(sub(joints[5], joints[4]), 90.0);
+        let still = skel.joints(&twist).unwrap();
+        assert!([4usize, 5].iter().all(|&j| (0..3).all(|c| (still[j][c] - joints[j][c]).abs() < 1e-5)), "the shoulder and the elbow stayed");
+        let by_positions = bone_rows(&bind, &frames(&still, &vmdl.segments).unwrap());
+        let by_rotations = rotation_rows(&vmdl, &twist, [0.0; 3]).unwrap();
+        let side = norm(cross(norm(sub(joints[5], joints[4])).unwrap(), [0.0, 0.0, 1.0])).unwrap();
+        let off_axis: V3 = std::array::from_fn(|c| joints[4][c] + side[c] * 0.05);
+        let (p, r) = (put(&by_positions[0], off_axis), put(&by_rotations[0], off_axis));
+        assert!((0..3).all(|c| (p[c] - off_axis[c]).abs() < 1e-4), "positions: unmoved");
+        let d = sub(r, off_axis);
+        assert!(dot(d, d).sqrt() > 0.06, "rotations: the vertex went round the bone, {r:?} from {off_axis:?}");
+        // A model without a SKEL block has no rotation path.
+        (vmdl.skel, vmdl.turning) = (None, None);
+        assert!(rotation_rows(&vmdl, &twist, [0.0; 3]).is_none());
+    }
+
+    #[test]
+    fn a_skel_block_after_the_atlas_is_read_checked_and_ignored_by_the_reader_that_stops_at_the_atlas() {
+        use larp_modmenu::skel::{Bone, Skeleton as Bones};
+        let joints = standing();
+        let v1 = tiny(&joints);
+        // The skeleton: every joint under the pelvis, identity rest rotations, so the rest translations are the
+        // offsets from the pelvis.
+        let bones: Vec<Bone> = (0..JOINTS.len())
+            .map(|i| Bone {
+                name: JOINTS[i].0.to_owned(),
+                parent: (i > 0).then_some(0),
+                role: String::new(),
+                rest_rotation: [0.0, 0.0, 0.0, 1.0],
+                rest_translation: if i == 0 { joints[0] } else { sub(joints[i], joints[0]) },
+            })
+            .collect();
+        let sk = Bones { name: "vs64".into(), bones };
+        let text = sk.to_text();
+        let mut with = v1.clone();
+        with.extend_from_slice(b"SKEL");
+        with.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        with.extend_from_slice(text.as_bytes());
+        let plain = Vmdl::parse(&v1).unwrap();
+        let read = Vmdl::parse(&with).unwrap();
+        assert!(plain.skel.is_none());
+        assert_eq!(read.skel.as_ref().map(|s| s.bones.len()), Some(64));
+        // Everything the old reader sees is the same: the block changes nothing before it.
+        assert_eq!((&read.joints, &read.segments, &read.vertices, &read.indices, &read.atlas), (&plain.joints, &plain.segments, &plain.vertices, &plain.indices, &plain.atlas));
+        // A block whose rest pose misses a joint by 5 mm is refused; bytes that are not a block are left alone.
+        let mut moved = sk.clone();
+        moved.bones[3].rest_translation[2] += 0.005;
+        let off = moved.to_text();
+        let mut bad = v1.clone();
+        bad.extend_from_slice(b"SKEL");
+        bad.extend_from_slice(&(off.len() as u32).to_le_bytes());
+        bad.extend_from_slice(off.as_bytes());
+        assert!(Vmdl::parse(&bad).err().unwrap().contains("mm from its bind position"), "{:?}", Vmdl::parse(&bad).err());
+        let mut other = v1.clone();
+        other.extend_from_slice(b"XXXXjunk");
+        assert!(Vmdl::parse(&other).unwrap().skel.is_none());
+    }
+
+    /// `LARP_TEST_VMDL=<file.vmdl>` set: that file (one of the player's, outside the repository) is read and its
+    /// `SKEL` block, when it has one, must be there; nothing when the variable is not set.
+    #[test]
+    fn the_players_vmdl_with_a_skel_block_is_read() {
+        let Some(path) = std::env::var_os("LARP_TEST_VMDL") else { return };
+        let b = std::fs::read(&path).expect("the file");
+        let m = Vmdl::parse(&b).unwrap_or_else(|e| panic!("{}: {e}", path.to_string_lossy()));
+        assert!(m.skel.is_some(), "no SKEL block in {}", path.to_string_lossy());
+        eprintln!("{}: {} joints, skeleton {} of {} bones", path.to_string_lossy(), m.joints.len(), m.skel.as_ref().unwrap().name, m.skel.as_ref().unwrap().len());
     }
 
     #[test]
@@ -863,5 +1412,377 @@ mod tests {
         let out = model_fingers_if(true, &bind, &missing);
         assert!((0..4).all(|k| out[finger_joint(true, 2, k)].iter().zip(missing[finger_joint(true, 2, k)]).all(|(a, b)| a == &b || a.is_nan() && b.is_nan())));
         assert!(!close(out[finger_joint(true, 1, 1)], missing[finger_joint(true, 1, 1)]), "the other fingers are rebuilt");
+    }
+
+    /// A body of 64 joints, arms out, for the rotation path's tests.
+    fn body_joints() -> Vec<V3> {
+        let mut j = vec![[0.0f32; 3]; JOINTS.len()];
+        let mut set = |n: &str, p: V3| j[JOINTS.iter().position(|(x, _)| *x == n).unwrap()] = p;
+        set("SKEL_Pelvis", [0.0, 0.0, 0.0]);
+        set("SKEL_Spine3", [0.0, 0.0, 0.35]);
+        set("SKEL_Neck_1", [0.0, 0.01, 0.55]);
+        set("SKEL_Head", [0.0, 0.02, 0.63]);
+        set("SKEL_Head+Y", [0.0, 0.02, 0.73]);
+        set("SKEL_Head+Z", [0.0, 0.12, 0.63]);
+        for (s, k) in [("R", 1.0f32), ("L", -1.0)] {
+            set(&format!("SKEL_{s}_UpperArm"), [0.2 * k, 0.0, 0.5]);
+            set(&format!("SKEL_{s}_Forearm"), [0.45 * k, -0.02, 0.45]);
+            set(&format!("SKEL_{s}_Hand"), [0.7 * k, 0.0, 0.42]);
+            set(&format!("SKEL_{s}_Hand+X"), [0.8 * k, 0.0, 0.41]);
+            set(&format!("SKEL_{s}_Hand+Y"), [0.7 * k, 0.1, 0.42]);
+            set(&format!("SKEL_{s}_Thigh"), [0.1 * k, 0.0, -0.05]);
+            set(&format!("SKEL_{s}_Calf"), [0.12 * k, 0.02, -0.48]);
+            set(&format!("SKEL_{s}_Foot"), [0.13 * k, -0.02, -0.88]);
+            set(&format!("SKEL_{s}_Toe0"), [0.14 * k, 0.12, -0.96]);
+            for f in 0..5 {
+                for b in 0..4 {
+                    let name = if b == 3 { format!("SKEL_{s}_Finger{f}_Tip") } else { format!("SKEL_{s}_Finger{f}{b}") };
+                    let across = 0.04 - 0.02 * f as f32;
+                    set(&name, [(0.78 + 0.03 * b as f32) * k, across + if f == 0 { 0.02 * b as f32 } else { 0.0 }, 0.41]);
+                }
+            }
+        }
+        j
+    }
+
+    /// The scene's entry for `pose` (the model's frame) at `place`, facing `front`, as the game adapter makes it:
+    /// the joints set by `clips::place` and the rotations by `clips::turned`.
+    fn in_game(skel: &larp_modmenu::skel::Skeleton, pose: &larp_modmenu::skel::Pose, place: V3, front: [f32; 2], title: [V3; JOINTS.len()], weight: f32) -> ([V3; JOINTS.len()], larp_modmenu::scene::Turned) {
+        let joints = skel.joints(pose).unwrap();
+        let world = skel.fk(pose);
+        let moved = (1..JOINTS.len()).filter_map(|j| pose.translations[j].map(|t| (j as u8, t))).collect();
+        let turns = larp_modmenu::clips::Turns { rotations: std::array::from_fn(|j| world[j].0), moved, nodes: None, face: Default::default() };
+        let mut skeleton = title;
+        skeleton[0] = place;
+        let turned = larp_modmenu::clips::turned(&turns, front, [place[0], place[1], place[2] + joints[0][2]], weight);
+        larp_modmenu::clips::place(&mut skeleton, &joints, front, weight);
+        (skeleton, turned)
+    }
+
+    /// The most any of `rows` puts a bind point near its segment away from where `wanted` does, metres.
+    fn rows_apart(model: &Vmdl, rows: &[[f32; 12]], wanted: &[[f32; 12]]) -> f32 {
+        let put = |m: &[f32; 12], p: V3| -> V3 { std::array::from_fn(|r| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]) };
+        let mut most = 0.0f32;
+        for ((a, b), s) in rows.iter().zip(wanted).zip(&model.segments) {
+            let o = model.joints[s[0] as usize];
+            for d in [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.0, 0.1, 0.0], [0.0, 0.0, 0.1]] {
+                let p = [o[0] + d[0], o[1] + d[1], o[2] + d[2]];
+                let e = sub(put(a, p), put(b, p));
+                most = most.max(dot(e, e).sqrt());
+            }
+        }
+        most
+    }
+
+    /// A model of `joints` with a segment for each limb, hand and finger.
+    fn jointed(joints: Vec<V3>) -> Vmdl {
+        let at = |n: &str| JOINTS.iter().position(|(x, _)| *x == n).unwrap() as u8;
+        let mut segments = vec![[0, 1, 0, 0], [1, 2, 1, 0], [2, 3, 1, 0], [3, 18, 2, 19]];
+        for s in ["R", "L"] {
+            let n = |p: &str| at(&format!("SKEL_{s}_{p}"));
+            segments.extend([[n("UpperArm"), n("Forearm"), 1, 0], [n("Forearm"), n("Hand"), 1, 0], [n("Hand"), n("Hand+X"), 2, n("Hand+Y")]]);
+            segments.extend([[n("Thigh"), n("Calf"), 0, 0], [n("Calf"), n("Foot"), 0, 0], [n("Foot"), n("Toe0"), 0, 0]]);
+            segments.extend([[n("Finger10"), n("Finger11"), 3, n("Hand+X")], [n("Finger00"), n("Finger01"), 4, n("Hand+X")]]);
+        }
+        let turning = Turning::of(None, &joints, &segments);
+        Vmdl { joints, segments, vertices: Vec::new(), indices: Vec::new(), atlas: None, skel: None, turning, own: None }
+    }
+
+    fn heading_rows(rows: &[[f32; 12]], front: [f32; 2], place: V3) -> Vec<[f32; 12]> {
+        // The preview's rows (body at the origin, facing y) turned to `front` (a level unit vector) and carried to `place`.
+        let h = [[front[1], front[0], 0.0], [-front[0], front[1], 0.0], [0.0, 0.0, 1.0]];
+        rows.iter()
+            .map(|m| {
+                let mut out = [0.0; 12];
+                for r in 0..3 {
+                    for c in 0..4 {
+                        out[r * 4 + c] = (0..3).map(|k| h[r][k] * m[k * 4 + c]).sum::<f32>() + if c == 3 { place[r] } else { 0.0 };
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_game_draws_a_clip_as_the_preview_does() {
+        use larp_modmenu::skel::about;
+        let m = jointed(body_joints());
+        let t = m.turning.as_ref().expect("a body with its marks is turned");
+        let mut pose = t.skel.rest();
+        // A twist the positions cannot tell, a swing, a moved chest, a dipped and travelled root.
+        let n = |s: &str| t.skel.index(s).unwrap();
+        t.skel.turn(&mut pose, n("SKEL_R_Forearm"), about([1.0, 0.0, 0.0], 1.1));
+        t.skel.turn(&mut pose, n("SKEL_L_UpperArm"), about([0.0, 1.0, 0.0], 0.8));
+        t.skel.turn(&mut pose, n("SKEL_Spine3"), about([0.0, 0.0, 1.0], 0.5));
+        pose.translations[0] = Some([0.3, 0.9, -0.2]);
+        let chest = t.skel.bones[1].rest_translation;
+        pose.translations[1] = Some([chest[0] + 0.03, chest[1], chest[2]]);
+        let bind = frames(&m.joints, &m.segments).unwrap();
+        let angle = 0.7f32;
+        let front = [-angle.sin(), angle.cos()];
+        let (place, camera) = ([120.0, -45.0, 8.0], [118.0, -48.0, 9.0]);
+        let title: [V3; JOINTS.len()] = std::array::from_fn(|j| [place[0] + m.joints[j][0], place[1] + m.joints[j][1], place[2] + m.joints[j][2]]);
+        let (joints, turned) = in_game(&t.skel, &pose, place, front, title, 1.0);
+        let posed = Posed { joints: &joints, turned: Some(&turned), camera };
+        let got = actor_rows(&m, &bind, posed, posed).expect("drawn");
+        // The preview's, its travel over the ground (0.3, 0.9) left out as in the game.
+        let mut there = pose.clone();
+        there.translations[0] = Some([0.0, 0.0, -0.2]);
+        let wanted = heading_rows(&rotation_rows(&m, &there, [0.0; 3]).unwrap(), front, sub(place, camera));
+        assert!(rows_apart(&m, &got.rows, &wanted) < 1e-3, "{} m", rows_apart(&m, &got.rows, &wanted));
+        assert!(rows_apart(&m, &got.prev_rows, &wanted) < 1e-3);
+        assert!(got.fit.iter().all(|k| (k - 1.0).abs() < 1e-4));
+        // The positions alone miss the twist: the same scene without the rotations is off.
+        let alone = Posed { turned: None, ..posed };
+        let old = actor_rows(&m, &bind, alone, alone).unwrap();
+        assert!(rows_apart(&m, &old.rows, &wanted) > 0.05);
+
+        // No rotations: the position path, unchanged to the last bit.
+        let own: Vec<V3> = model_fingers(&m.joints, &joints).into_iter().map(|j| sub(j, camera)).collect();
+        assert_eq!(old.rows, bone_rows(&bind, &frames(&own, &m.segments).unwrap()));
+        assert_eq!(old.fit, stretch(&m.joints, &joints, &m.segments, true));
+
+        // Coming in: from the position path at no weight to the rotations at full, with no jump between two steps.
+        let mut last: Option<Vec<[f32; 12]>> = None;
+        for k in 0..=100 {
+            let w = k as f32 / 100.0;
+            let (joints, turned) = in_game(&t.skel, &pose, place, front, title, w);
+            let p = Posed { joints: &joints, turned: Some(&turned), camera };
+            let rows = actor_rows(&m, &bind, p, p).unwrap().rows;
+            if k == 0 {
+                assert_eq!(rows, actor_rows(&m, &bind, Posed { turned: None, ..p }, p).unwrap().rows);
+            }
+            if let Some(l) = &last {
+                let step = rows_apart(&m, &rows, l);
+                assert!(step < 0.05, "a jump of {step} m at weight {w}");
+            }
+            last = Some(rows);
+        }
+
+        // Something lost: the positions stand in.
+        let mut bad = turned.clone();
+        bad.rotations[4] = [f32::NAN; 4];
+        let p = Posed { turned: Some(&bad), ..posed };
+        assert_eq!(actor_rows(&m, &bind, p, p).unwrap().rows, old.rows);
+        // A model without its marks is not turned.
+        let mut flat = body_joints();
+        for j in flat.iter_mut().skip(18) {
+            *j = [0.0; 3];
+        }
+        assert!(Turning::of(None, &flat, &m.segments).is_none());
+    }
+
+    /// The real models: the skeleton derived from the bind joints is the one the tools wrote in the file's `SKEL` block,
+    /// and each clip of `LARP_TEST_CLIPS` is drawn in the game as in the preview. `LARP_TEST_MODELS`: `.vmdl` with
+    /// the block, separated by `;`.
+    #[test]
+    fn the_real_models_and_clips_draw_in_the_game_as_in_the_preview() {
+        let (Some(models), Some(clips)) = (std::env::var_os("LARP_TEST_MODELS"), std::env::var_os("LARP_TEST_CLIPS")) else { return };
+        let mut clips: Vec<_> = std::fs::read_dir(clips).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".vs64.vanm")).collect();
+        clips.sort();
+        for path in models.to_string_lossy().split(';') {
+            let m = Vmdl::parse(&std::fs::read(path).unwrap()).unwrap();
+            let block = m.skel.as_ref().expect("a SKEL block");
+            let own = larp_modmenu::skel::Skeleton::vs64(&m.joints).expect("derived");
+            let (a, b) = (block.fk(&block.rest()), own.fk(&own.rest()));
+            let off = a.iter().zip(&b).map(|(x, y)| larp_modmenu::skel::angle(x.0, y.0)).fold(0.0f32, f32::max);
+            assert!(off < 0.1, "{path}: derived {off} degrees off the block");
+            let bind = frames(&m.joints, &m.segments).unwrap();
+            let (mut most, mut count) = (0.0f32, 0);
+            for c in &clips {
+                let clip = larp_modmenu::clips::Clip::parse(&std::fs::read(c).unwrap()).unwrap();
+                for k in 0..clip.frames.len() * 2 {
+                    let Some(pose) = clip.pose_at(k as f32 * 500.0 / clip.rate) else { break };
+                    let front = [-(0.3f32.sin()), 0.3f32.cos()];
+                    let (place, camera) = ([20.0, -45.0, 8.0], [18.0, -48.0, 9.0]);
+                    let (joints, turned) = in_game(&clip.rotations.as_ref().unwrap().skeleton, &pose, place, front, [[0.0; 3]; JOINTS.len()], 1.0);
+                    let p = Posed { joints: &joints, turned: Some(&turned), camera };
+                    let got = actor_rows(&m, &bind, p, p).unwrap();
+                    let mut there = pose.clone();
+                    there.translations[0] = there.translations[0].map(|t| [0.0, 0.0, t[2]]);
+                    let wanted = heading_rows(&rotation_rows(&m, &there, [0.0; 3]).unwrap(), front, sub(place, camera));
+                    most = most.max(rows_apart(&m, &got.rows, &wanted));
+                    count += 1;
+                }
+            }
+            eprintln!("{path}: {count} poses of {} clips, at most {:.4} mm from the preview; derived skeleton {off:.4} degrees off the block", clips.len(), most * 1000.0);
+            assert!(most < 1e-3, "{path}: {most} m");
+        }
+    }
+
+    /// The worst of `rows` on a body with nodes of its own: how far from each other a node and the one that carries it put
+    /// the place where they meet (metres), and how far a row is from a turn (a stretch, a shear).
+    fn held_together(own: &Own, rows: &[[f32; 12]]) -> (f32, f32) {
+        let put = |m: &[f32; 12], p: V3| -> V3 { std::array::from_fn(|r| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3]) };
+        let (mut apart, mut bent) = (0.0f32, 0.0f32);
+        for (i, row) in rows.iter().enumerate() {
+            let x: [V3; 3] = std::array::from_fn(|c| [row[c], row[4 + c], row[8 + c]]);
+            for a in 0..3 {
+                for b in 0..3 {
+                    bent = bent.max((dot(x[a], x[b]) - if a == b { 1.0 } else { 0.0 }).abs());
+                }
+            }
+            if let Some(p) = own.nodes.bones[i].parent {
+                let d = sub(put(row, own.rest[i].1), put(&rows[p], own.rest[i].1));
+                apart = apart.max(dot(d, d).sqrt());
+            }
+        }
+        (apart, bent)
+    }
+
+    /// The player, 12/12: "je ne veux plus qu'un modele BT3 puisse etre deforme par une pose GTA incompatible". The real
+    /// bodies over raw poses made for other bones (and for bones a fifth longer or shorter), at every step of a fade
+    /// to a movement of their own, with a clip that has no turns for their nodes, and with their file not read yet: never a
+    /// bone longer or shorter, never a wrist off its forearm, the pose's own source told.
+    /// `LARP_TEST_BT3`: the characters' folder with `models` and `anims`.
+    #[test]
+    fn a_bt3_body_is_never_bent_by_a_pose_made_for_other_bones() {
+        use larp_modmenu::nodes::{Nodes, Source};
+        let Some(dir) = std::env::var_os("LARP_TEST_BT3").map(std::path::PathBuf::from) else { return };
+        let others: Vec<_> = ["gk_dz_goku_idle", "gk_dz_goku_walk", "gk_dz_goku_run", "gk_dz_goku_sprint", "gk_dz_goku_jump", "gk_dz_goku_fall", "gk_dz_goku_land", "gk_dz_ko_back"]
+            .iter()
+            .filter_map(|n| larp_modmenu::clips::Clip::parse(&std::fs::read(dir.join("anims").join(format!("{n}.vanm"))).ok()?).ok())
+            .collect();
+        assert!(others.len() >= 6, "{} clips made for other bones", others.len());
+        for (form, style) in [("goku", "base"), ("goku-ssj", "ssj"), ("goku-ssj2", "ssj2"), ("goku-ssj3", "ssj3"), ("goku-ssj4", "ssj4")] {
+            let path = dir.join("models").join(form);
+            let m = Vmdl::parse(&std::fs::read(path.with_extension("vmdl")).unwrap()).unwrap();
+            let nodes = Nodes::parse(&std::fs::read(path.with_extension("vtrn")).unwrap()).unwrap();
+            let own = m.own.as_ref().expect("nodes of its own");
+            let bind = frames(&m.joints, &m.segments).unwrap();
+            let (place, camera) = ([20.0, -45.0, 8.0], [18.0, -48.0, 9.0]);
+            let (mut apart, mut bent, mut sunk, mut count) = (0.0f32, 0.0f32, 0.0f32, 0);
+            let (mut jump, mut elbow, mut wrist) = (0.0f32, 0.0f32, 0.0f32);
+            for clip in &others {
+                for size in [0.8f32, 1.0, 1.2] {
+                    for k in (0..clip.frames.len()).step_by(3) {
+                        let pose = clip.frames[k];
+                        let title: [V3; JOINTS.len()] = std::array::from_fn(|j| std::array::from_fn(|c| place[c] + (pose[j][c] - if c < 2 { pose[0][c] } else { 0.0 }) * size));
+                        let raw = actor_rows(&m, &bind, Posed { joints: &title, turned: None, camera }, Posed { joints: &title, turned: None, camera }).expect("drawn");
+                        assert_eq!(raw.source, Some(Source::Title));
+                        let mut last: Option<Vec<[f32; 12]>> = None;
+                        for step in 0..=40 {
+                            let w = step as f32 / 40.0;
+                            // A movement of its own, as `clips::drawn` gives it; then the same with its file not read yet.
+                            for (read, name) in [(true, format!("gk_{style}_hover")), (false, String::new())] {
+                                let t = larp_modmenu::skel::Skeleton::vs64(&m.joints).unwrap();
+                                let world = t.fk(&t.rest());
+                                let its = read.then(|| nodes.pose(&name, 200.0).map(|p| (own.nodes.fk(&p).iter().map(|b| b.0).collect::<Vec<_>>(), 1.0))).flatten();
+                                assert_eq!(its.is_some(), read, "{name}");
+                                let turns = larp_modmenu::clips::Turns { rotations: std::array::from_fn(|j| world[j].0), moved: Vec::new(), nodes: its, face: Default::default() };
+                                let mut joints = title;
+                                let mut turned = larp_modmenu::clips::turned(&turns, [0.0, 1.0], place, w);
+                                turned.over = Some(Box::new(title));
+                                let rest: [V3; JOINTS.len()] = std::array::from_fn(|j| world[j].1);
+                                larp_modmenu::clips::place(&mut joints, &rest, [0.0, 1.0], w);
+                                let p = Posed { joints: &joints, turned: Some(&turned), camera };
+                                let got = actor_rows(&m, &bind, p, p).expect("drawn");
+                                assert!(got.fit.iter().all(|k| *k == 1.0), "a bone fitted to another's length");
+                                let drawn: Vec<[f32; 4]> = got.rows.iter().map(|r| larp_modmenu::skel::from_axes([r[0], r[4], r[8]], [r[1], r[5], r[9]])).collect();
+                                let t = twists(own, &drawn);
+                                (elbow, wrist) = (elbow.max(t[1]), wrist.max(t[2]));
+                                for rows in [&got.rows, &got.prev_rows] {
+                                    let (a, b) = held_together(own, rows);
+                                    (apart, bent) = (apart.max(a), bent.max(b));
+                                }
+                                assert_eq!(got.source, Some(Source::of(w, read.then_some(1.0))));
+                                if read {
+                                    if let Some(l) = &last {
+                                        jump = jump.max(rows_apart(&m, &got.rows, l));
+                                    }
+                                    last = Some(got.rows);
+                                }
+                                count += 1;
+                            }
+                        }
+                        // Its soles where the pose's are (its own ankles over the ground), never under it.
+                        let low = own.feet.iter().map(|f| { let (r, p) = (&raw.rows[*f], own.rest[*f].1); r[8] * p[0] + r[9] * p[1] + r[10] * p[2] + r[11] + camera[2] }).fold(f32::MAX, f32::min) - own.soles;
+                        sunk = sunk.max((low - (title[12][2].min(title[16][2]) - 0.094)).abs());
+                    }
+                }
+            }
+            eprintln!("{form}: {count} poses, joints {:.4} mm apart at most, rows {bent:.6} off a turn, soles {:.3} mm off, a fortieth of a fade moves {:.1} cm at most, ankles {:.3} m over the soles; twisted {elbow:.0} degrees at the elbow at most, {wrist:.0} at the wrist", apart * 1e3, sunk * 1e3, jump * 100.0, own.soles);
+            assert!(apart < 1e-4 && bent < 1e-4 && sunk < 1e-3);
+            // The most their own movements have is 85 and 99 (`twist_report`).
+            assert!(elbow < 85.0 && wrist < 95.0, "an arm wrapped like a sweet");
+        }
+    }
+
+    /// How far each joint of an arm or a leg is twisted, degrees: shoulder, elbow, wrist, hip, knee, ankle (the larger of
+    /// both sides): the turn of a node against the one that carries it, about its own length. A model's skin is drawn by
+    /// two nodes at a joint: past a right angle it closes like a wrapped sweet, whatever the bones' lengths.
+    fn twists(own: &Own, turns: &[[f32; 4]]) -> [f32; 6] {
+        use larp_modmenu::skel::{conj, mul};
+        let mut out = [0.0f32; 6];
+        for [a, b, c, d, e, f] in [own.limbs[0], own.limbs[1]].map(|l| l) {
+            for (k, n) in [a, b, c, d, e, f].into_iter().enumerate() {
+                let p = own.nodes.bones[n].parent.unwrap();
+                let rel = mul(conj(turns[p]), turns[n]);
+                let child = own.nodes.bones.iter().position(|x| x.parent == Some(n));
+                let Some(axis) = child.and_then(|c| norm(own.nodes.bones[c].rest_translation)) else { continue };
+                let t = 2.0 * dot([rel[0], rel[1], rel[2]], axis).atan2(rel[3]).to_degrees();
+                let t = (t + 540.0).rem_euclid(360.0) - 180.0;
+                out[k] = out[k].max(t.abs());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn twist_report() {
+        use larp_modmenu::nodes::Nodes;
+        let Some(dir) = std::env::var_os("LARP_TEST_BT3").map(std::path::PathBuf::from) else { return };
+        for form in ["goku", "goku-ssj4"] {
+            let path = dir.join("models").join(form);
+            let m = Vmdl::parse(&std::fs::read(path.with_extension("vmdl")).unwrap()).unwrap();
+            let nodes = Nodes::parse(&std::fs::read(path.with_extension("vtrn")).unwrap()).unwrap();
+            let own = m.own.as_ref().unwrap();
+            let bind = frames(&m.joints, &m.segments).unwrap();
+            let show = |what: &str, mut all: Vec<[f32; 6]>| {
+                let mut line = String::new();
+                for k in 0..6 {
+                    all.sort_by(|a, b| a[k].total_cmp(&b[k]));
+                    line += &format!("  {} {:.0}/{:.0}/{:.0}", ["shoulder", "elbow", "wrist", "hip", "knee", "ankle"][k], all[all.len() / 2][k], all[all.len() * 95 / 100][k], all[all.len() - 1][k]);
+                }
+                eprintln!("{form} {what} (half/95 %/most):{line}");
+            };
+            let mut native = Vec::new();
+            for name in std::fs::read_dir(dir.join("anims")).unwrap().flatten().filter_map(|e| Some(e.path().file_stem()?.to_str()?.to_owned())).filter(|n| nodes.has(n)) {
+                for k in 0..6 {
+                    let p = nodes.pose(&name, k as f32 * 150.0).unwrap();
+                    native.push(twists(own, &own.nodes.fk(&p).iter().map(|b| b.0).collect::<Vec<_>>()));
+                }
+            }
+            show("native", native);
+            // Its own movements told by the ways of their bones alone, made whole again.
+            let mut off = [Vec::new(), Vec::new(), Vec::new()];
+            for name in std::fs::read_dir(dir.join("anims")).unwrap().flatten().filter_map(|e| Some(e.path().file_stem()?.to_str()?.to_owned())).filter(|n| nodes.has(n)) {
+                for k in 0..6 {
+                    let was: Vec<_> = own.nodes.fk(&nodes.pose(&name, k as f32 * 150.0).unwrap()).iter().map(|b| b.0).collect();
+                    let mut now = was.clone();
+                    own.untwist(&mut now);
+                    for l in &own.limbs {
+                        off[0].push(larp_modmenu::skel::angle(was[l[0]], now[l[0]]));
+                        off[1].push(larp_modmenu::skel::angle(was[l[1]], now[l[1]]));
+                    }
+                    off[2].push(twists(own, &now)[1].max(twists(own, &now)[2]));
+                }
+            }
+            for (o, n) in off.iter_mut().zip(["upper arm off", "forearm off", "twist after"]) {
+                o.sort_by(f32::total_cmp);
+                eprintln!("{form} {n}: {:.0} half, {:.0} for 90 %, {:.0} for 99 %", o[o.len() / 2], o[o.len() * 9 / 10], o[o.len() * 99 / 100]);
+            }
+            for n in ["idle", "walk", "run", "sprint", "jump", "fall"] {
+                let clip = larp_modmenu::clips::Clip::parse(&std::fs::read(dir.join("anims").join(format!("gk_dz_goku_{n}.vanm"))).unwrap()).unwrap();
+                let mut raw = Vec::new();
+                for s in &clip.frames {
+                    let pose = std::array::from_fn(|j| sub(s[j], s[0]));
+                    let cur = frames(&model_fingers(&m.joints, &pose), &m.segments).unwrap();
+                    raw.push(twists(own, &own.follows(&bone_rows(&bind, &cur), &pose).unwrap().0));
+                }
+                show(n, raw);
+            }
+        }
     }
 }

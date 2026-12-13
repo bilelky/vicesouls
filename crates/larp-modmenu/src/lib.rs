@@ -24,17 +24,32 @@ pub mod baked;
 pub mod catalogue;
 pub mod clips;
 pub mod config;
+pub mod controls;
 pub mod features;
+pub mod forms;
+pub mod fx;
 pub mod moves;
+pub mod battle;
+pub mod characters;
 pub mod garments;
 pub mod keys;
+pub mod hud;
+pub mod kame;
+pub mod morphs;
+pub mod nodes;
+pub mod perf;
+pub mod remote;
 mod outfits;
 pub mod peds;
 pub mod places;
 pub mod props;
 pub mod scene;
+pub mod skel;
+pub mod sounds;
 pub mod sprites;
+pub mod vfx;
 mod pages;
+pub mod prefs;
 pub mod weapons;
 
 pub use config::{Anchor, Config};
@@ -43,7 +58,7 @@ pub use catalogue::{Category, Vehicle};
 pub use features::Feature;
 
 /// What the menu says it is.
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "1.7.0";
 /// Characters per line (the dot font of `larp-gpu` has capitals, digits and `./-><*:_=()+,!?`).
 pub const COLUMNS: usize = 46;
 /// Item lines shown at once (the others scroll).
@@ -63,6 +78,44 @@ pub fn enabled() -> bool {
         }
         on
     })
+}
+
+/// The clock the plugin's log counts from (its first line), so the time on screen is the log's (the player, 12/12: "un
+/// défilement synchronisé entre le menu dans le jeu et tes logs", read on his videos). Set once by the plugin; alone,
+/// the first read starts it.
+static CLOCK: OnceLock<Instant> = OnceLock::new();
+
+/// The log's start, given by the plugin's log (before any read of the clock).
+pub fn set_clock_origin(at: Instant) {
+    let _ = CLOCK.set(at);
+}
+
+/// Seconds on the log's clock.
+pub fn clock_secs() -> f64 {
+    CLOCK.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// Whether the clock is shown (the menu enabled; `LARP_MOD_CLOCK=0` hides it).
+pub fn clock_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    enabled() && *ON.get_or_init(|| std::env::var_os("LARP_MOD_CLOCK").is_none_or(|v| v != "0"))
+}
+
+/// The clock's text: the log's seconds to the tenth, as its lines read.
+fn clock_text() -> (String, u64) {
+    let secs = clock_secs();
+    let tenths = (secs * 10.0) as u64;
+    (format!("T {}.{}", tenths / 10, tenths % 10), tenths)
+}
+
+/// The clock alone, while the menu is closed: one line (the drawing copies that line only).
+pub fn clock_view() -> Option<View> {
+    if !clock_wanted() || is_open() {
+        return None;
+    }
+    let (text, tenths) = clock_text();
+    let scale = menu().config.scale;
+    Some(View { lines: vec![(text, Style::Header)], scale, anchor: Anchor::Left, generation: (1 << 48) | tenths })
 }
 
 static OPEN: AtomicBool = AtomicBool::new(false);
@@ -146,11 +199,20 @@ fn menu() -> MutexGuard<'static, Menu> {
 
 impl Menu {
     fn new(config: Config) -> Menu {
+        pages::ADVANCED.store(config.advanced, Ordering::Relaxed);
         Menu { stack: vec![(PageId::Main, 0)], notice: None, config, status: String::new(), generation: 1, waiting: None }
     }
 
     fn page(&self) -> (PageId, usize) {
         *self.stack.last().unwrap_or(&(PageId::Main, 0))
+    }
+
+    /// The menu's own settings as they are now, kept at once.
+    fn keep(&mut self) {
+        pages::ADVANCED.store(self.config.advanced, Ordering::Relaxed);
+        if let Err(err) = config::save(&self.config) {
+            tracing::warn!(%err, "mod menu: its settings not written");
+        }
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -178,6 +240,7 @@ impl Menu {
             Event::Back => {
                 if self.stack.len() > 1 {
                     self.stack.pop();
+                    self.notice = None;
                 } else {
                     return (false, true);
                 }
@@ -190,6 +253,7 @@ impl Menu {
                             catalogue::ask();
                         }
                         self.stack.push((next, 0));
+                        self.notice = None;
                     }
                     Kind::Page(_) => {
                         if self.stack.len() > 1 {
@@ -253,26 +317,34 @@ impl Menu {
 
     fn change(&mut self, id: SettingId, step: i32) {
         match id {
-            SettingId::Scale => self.config.scale = (self.config.scale as i32 + step).clamp(1, 4) as u32,
-            SettingId::Anchor => self.config.anchor = self.config.anchor.next(step),
+            SettingId::Scale | SettingId::Anchor => {
+                if id == SettingId::Scale {
+                    self.config.scale = (self.config.scale as i32 + step).clamp(1, 4) as u32;
+                } else {
+                    self.config.anchor = self.config.anchor.next(step);
+                }
+                self.keep();
+            }
             SettingId::Multiplier(w) => features::step_multiplier(w, step),
             SettingId::GuardWeapon => features::step_guard_weapon(step),
             SettingId::GojoLook => features::step_gojo_look(step),
             SettingId::SukunaLook => features::step_sukuna_look(step),
+            SettingId::GokuKame => features::set_kame_phases(!features::kame_phases()),
+            SettingId::GokuStrict => features::flip_strict(),
+            SettingId::GokuVoices => features::step_voices(step),
+            SettingId::GokuVolume(i) => prefs::step_volume(i as usize, step),
+            SettingId::GokuAura => prefs::step_aura(step),
+            SettingId::GokuEffects => features::flip_effects(),
+            SettingId::GokuModel => features::flip_model(),
+            SettingId::Battle(i) => battle::step(i as usize, step),
+            SettingId::Controls(i) => controls::ALL[i as usize].step(step),
+            SettingId::Rotations => scene::set_rotations(!scene::rotations_on()),
         }
     }
 
     /// Runs an action; `Some(open)` when it opens or closes the menu.
     fn act(&mut self, id: ActionId, label: &str) -> Option<bool> {
         match id {
-            ActionId::Save => {
-                let said = match config::save(&self.config) {
-                    Ok(Some(_)) => "SETTINGS SAVED",
-                    Ok(None) => "NO SETTINGS FILE (LAUNCHER)",
-                    Err(_) => "COULD NOT SAVE",
-                };
-                self.say(said);
-            }
             ActionId::ResetAll => {
                 // Every gameplay change off, and the menu's own settings back.
                 INFINITE_HEALTH.store(false, Ordering::Relaxed);
@@ -282,7 +354,7 @@ impl Menu {
                 SPAWN_MODEL.store(0, Ordering::Relaxed);
                 GAME_CHEAT.store(0, Ordering::Relaxed);
                 features::reset();
-                self.config = Config::default();
+                battle::set_on(false);
                 self.say("RESET ALL : EVERYTHING OFF");
             }
             ActionId::Close => return Some(false),
@@ -440,6 +512,10 @@ impl Menu {
                 tracing::info!(outfit = format_args!("{h:#010x}"), name = label, "mod menu: outfit asked for");
                 self.say(format!("{label} : REQUESTED"));
             }
+            ActionId::BattleReset => {
+                battle::ask_reset();
+                self.say("BATTLE : LIFE, KI AND PLACES RESET");
+            }
             ActionId::World(a) => {
                 features::ask_world(a);
                 tracing::info!(action = ?a, "mod menu: world action asked for");
@@ -485,16 +561,51 @@ impl Menu {
                 tracing::info!(feature = ?f, on, "mod menu: native function");
                 self.say(format!("{} : {}", f.label(), if on { "YES" } else { "NO" }));
             }
+            ToggleId::Battle => {
+                battle::set_on(!battle::on());
+                self.say(if battle::on() { "CUSTOM BATTLE : ON" } else { "CUSTOM BATTLE : OFF" });
+            }
+            ToggleId::Form(i) => {
+                features::set_goku_form(i as usize);
+                self.say(if features::goku_skin() { "FORM TAKEN" } else { "FORM KEPT FOR WHEN YOU PLAY GOKU" });
+            }
+            ToggleId::Advanced => {
+                self.config.advanced = !self.config.advanced;
+                self.keep();
+            }
+            ToggleId::FreeKi => {
+                features::flip_ki_free();
+                let on = features::ki_free();
+                tracing::info!(on, "mod menu: GOKU, unlimited ki");
+                self.say(if on { "UNLIMITED KI : YES (NOTHING COSTS HIM)" } else { "UNLIMITED KI : NO (AS IN BT3)" });
+            }
         }
     }
 
     fn info(&self, id: InfoId) -> String {
         match id {
-            InfoId::Version => format!("VERSION {VERSION} (PHASE 2 : INTERFACE)"),
+            InfoId::Version => format!("VICE SOULS {VERSION}"),
+            InfoId::Made(0) => "A FAN MOD, FREE, FOR SOLO PLAY".to_owned(),
+            InfoId::Made(_) => "CHARACTERS BELONG TO THEIR OWNERS".to_owned(),
+            InfoId::Played => format!("PLAYED NOW : {}", features::played()),
             InfoId::Keys => "KEYS : F4, ARROWS, ENTER, BACKSPACE, ESC".to_owned(),
-            InfoId::KeyColumns => columns("POWER", "KEY", ""),
-            InfoId::KeyHelp => "ENTER ON A POWER, THEN ITS NEW KEY".to_owned(),
+            InfoId::KeyColumns => columns("COMMAND", "KEY", ""),
+            InfoId::KeyHelp => "ENTER ON A LINE, THEN ITS NEW KEY".to_owned(),
             InfoId::GojoColumns => columns("TECHNIQUE", "KEYBOARD", "PAD"),
+            InfoId::GokuRecharge => columns("RECHARGE KI", &format!("{} (HOLD)", controls::written_key(controls::recharge_key())), "LB+RB"),
+            InfoId::Guard => columns("GUARD / PARRY", &controls::other_signs(controls::Signs::Keyboard)[2].0[0].written(), "L2+L1"),
+            InfoId::Grab => columns("GRAB", &format!("GUARD+{}", controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Fun(features::FunAction::GokuCombo)).unwrap_or(0) as u8)), "L2+L1+X"),
+            InfoId::Lock => columns("LOCK ON / LET GO", &controls::other_signs(controls::Signs::Keyboard)[1].0[0].written(), "L2+R1"),
+            InfoId::FastFlight => columns("FAST FLIGHT (FLYING)", &controls::fast_key(), if controls::FAST.get() == 0 { "L3" } else { "L2+CROSS (HOLD)" }),
+            InfoId::LockNext => columns("OTHER TARGET", &controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Held(7)).unwrap_or(0) as u8), "L2+LEFT/RIGHT"),
+            // The commands as they are now: from the layout and the keys themselves.
+            InfoId::Command(i) => {
+                let written = |signs: &[controls::Sign]| signs.iter().map(controls::Sign::written).collect::<Vec<_>>().join("+");
+                let name = ["SPECIAL 1", "SPECIAL 2", "ULTIMATE", "SUPPORT 1", "SUPPORT 2"][i as usize % 5];
+                // The column is short: the longest sign is cut to its first letters.
+                let pad = format!("L2+{}", written(&controls::slot_signs(u32::from(i), controls::Signs::PlayStation))).replace("R2+TRIANGLE", "R2+TRIANG.");
+                columns(name, &written(&controls::slot_signs(u32::from(i), controls::Signs::Keyboard)), if controls::LAYOUT.get() == 0 { &pad } else { "-" })
+            }
             InfoId::Pad => "PAD : L3+R3, D-PAD, A, B".to_owned(),
             InfoId::Status => {
                 if self.status.is_empty() {
@@ -504,7 +615,7 @@ impl Menu {
                 }
             }
             InfoId::Config => match config::path() {
-                Some(_) => "SETTINGS : MOD-MENU.TOML (LAUNCHER)".to_owned(),
+                Some(_) => "SETTINGS : KEPT IN A FILE".to_owned(),
                 None => "SETTINGS : NO FILE".to_owned(),
             },
             InfoId::NoFavourite => "NO FAVORITES YET".to_owned(),
@@ -528,8 +639,9 @@ impl Menu {
         }
         let (page, at) = self.page();
         let items = pages::rows(page);
+        let clock = if clock_wanted() { clock_text().0 } else { String::new() };
         let mut lines = vec![
-            (fit(&format!("vicesouls{:>width$}", format!("V{VERSION}"), width = COLUMNS - 9)), Style::Header),
+            (fit(&format!("vicesouls  {clock:<12}{:>width$}", format!("V{VERSION}"), width = COLUMNS.saturating_sub(23))), Style::Header),
             (fit(&self.path()), Style::Path),
             (String::new(), Style::Normal),
         ];
@@ -574,7 +686,10 @@ impl Menu {
         match &self.notice {
             Some((text, _)) => lines.push((text.clone(), Style::Notice)),
             None if self.waiting.is_some() => lines.push((fit("PRESS A KEY  (DEL : NO KEY, ESC : CANCEL)"), Style::Notice)),
-            None => lines.push((fit("UP/DOWN  ENTER  BACK  F4 CLOSE"), Style::Footer)),
+            None => {
+                let hint = items.get(at).map_or("", |i| pages::hint(i.kind));
+                lines.push((fit(if hint.is_empty() { "UP/DOWN  ENTER  BACK  F4 CLOSE" } else { hint }), Style::Footer));
+            }
         }
         View { lines, scale: self.config.scale, anchor: self.config.anchor, generation: self.generation }
     }
@@ -584,6 +699,10 @@ impl Menu {
             ToggleId::InfiniteHealth => INFINITE_HEALTH.load(Ordering::Relaxed),
             ToggleId::GodMode => GOD_MODE.load(Ordering::Relaxed),
             ToggleId::Feature(f) => features::is_set(f),
+            ToggleId::FreeKi => features::ki_free(),
+            ToggleId::Form(i) => features::goku_form() == i as usize,
+            ToggleId::Advanced => self.config.advanced,
+            ToggleId::Battle => battle::on(),
         }
     }
 
@@ -595,6 +714,16 @@ impl Menu {
             SettingId::GuardWeapon => features::guard_weapon_label(),
             SettingId::GojoLook => features::gojo_look_label(),
             SettingId::SukunaLook => features::sukuna_look_label(),
+            SettingId::GokuKame => if features::kame_phases() { "PHASES" } else { "CLASSIC" }.to_owned(),
+            SettingId::GokuStrict => if features::strict() { "BT3" } else { "WHILE HELD" }.to_owned(),
+            SettingId::GokuVoices => ["OURS", "BT3 JAPANESE", "BT3 ENGLISH"][features::voices()].to_owned(),
+            SettingId::GokuVolume(i) => prefs::volume(i as usize).to_string(),
+            SettingId::GokuAura => format!("{}", prefs::aura_percent()),
+            SettingId::GokuModel => features::model_label(),
+            SettingId::Battle(i) => battle::label(i as usize),
+            SettingId::GokuEffects => if features::bt3_effects() { "BT3" } else { "OURS" }.to_owned(),
+            SettingId::Controls(i) => controls::ALL[i as usize].name().to_ascii_uppercase(),
+            SettingId::Rotations => if scene::rotations_on() { "ROTATIONS" } else { "POSITIONS" }.to_owned(),
         }
     }
 
@@ -665,7 +794,7 @@ fn title_keys(held: Vec<u8>, stuck: &[u8], gojo: bool) -> Vec<u8> {
 
 /// The keys of the character worn ([`keys`]) and Shift and Ctrl (Windows virtual keys), kept from the title while SKIN GOJO is on.
 fn gojo_holds(vk: u8) -> bool {
-    keys::taken(vk) || MODIFIERS.contains(&vk)
+    keys::taken(vk) || MODIFIERS.contains(&vk) || features::goku_skin() && controls::takes_key(vk)
 }
 
 /// Whether the title must not see `vk` (a Windows virtual key, as the layout gives it) held. For readers of the
@@ -676,7 +805,7 @@ pub fn withheld_from_title(vk: u8) -> bool {
 }
 
 /// A key the settings menu's key thread saw go down (Windows virtual key, plus [`KEY_SHIFT`] and [`KEY_CTRL`] for the
-/// characters' keys); whether the menu took it.
+/// GOJO keys); whether the menu took it.
 pub fn key_event(vk: u16) -> bool {
     const VK_BACK: u16 = 0x08;
     const VK_RETURN: u16 = 0x0D;
@@ -700,7 +829,8 @@ pub fn key_event(vk: u16) -> bool {
                 flip_gojo(f);
                 return true;
             }
-            None => {}
+            // Read while held (`controls::keys_in`).
+            Some(keys::Power::Held(_)) | None => {}
         }
     }
     if is_open() {
@@ -822,6 +952,9 @@ pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunA
     if features::is_set(features::Feature::SukunaSkin) {
         return sukuna_pad_layout(bits, strong);
     }
+    if features::is_set(features::Feature::GokuSkin) {
+        return goku_pad_layout(bits, strong);
+    }
     if strong {
         vec![
             (bits.x, T::GojoBlueMax),
@@ -841,6 +974,28 @@ pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunA
             (bits.left, T::GojoBlueBlast),
             (bits.right, T::GojoRedPistol),
             (bits.down, T::GojoTaunt),
+        ]
+    }
+}
+
+/// GOKU's techniques on the pad (SKIN GOKU on), laid out as GOJO's: RB with X KI BLAST, B KAMEHAMEHA, Y SPIRIT BOMB, A
+/// COMBO, up INSTANT TRANSMISSION, left KI BARRAGE, right KIAI, down FLIGHT; LB + RB with X INSTANT KAMEHAMEHA, B SUPER
+/// KAMEHAMEHA, Y TRANSFORM, A DASH / DODGE (held, with the left stick), down POWER DOWN. While he flies the left stick moves him along the camera, the triggers up
+/// and down.
+pub fn goku_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunAction)> {
+    use features::FunAction as T;
+    if strong {
+        vec![(bits.x, T::GokuInstantKamehameha), (bits.b, T::GokuSuperKamehameha), (bits.y, T::GokuTransform), (bits.a, T::GokuDash), (bits.down, T::GokuPowerDown)]
+    } else {
+        vec![
+            (bits.x, T::GokuKiBlast),
+            (bits.b, T::GokuKamehameha),
+            (bits.y, T::GokuSpiritBomb),
+            (bits.a, T::GokuCombo),
+            (bits.up, T::GokuTeleport),
+            (bits.left, T::GokuKiBarrage),
+            (bits.right, T::GokuKiai),
+            (bits.down, T::GokuFlight),
         ]
     }
 }
@@ -912,19 +1067,75 @@ fn flip_gojo(f: features::Feature) {
 static PAD_WAS_OPEN: AtomicBool = AtomicBool::new(false);
 static PAD_STRIP: AtomicU32 = AtomicU32::new(0);
 
-/// The pads' buttons this poll (all pads together): the menu's combination and navigation taken, and what
-/// the title may see.
+/// [`pad_with`] for a reader that does not give the triggers: the techniques' layer (`controls`) is not there.
 pub fn pad(buttons: u32, bits: &PadBits) -> PadUse {
-    static BEFORE: AtomicU32 = AtomicU32::new(0);
+    pad_with(buttons, [0.0; 2], bits).0
+}
+
+/// The pads' buttons this poll (all pads together) and their triggers (left, right, 0 to 1): the menu's combination and
+/// navigation taken, and what the title may see; whether the triggers are kept from it too.
+pub fn pad_with(buttons: u32, triggers: [f32; 2], bits: &PadBits) -> (PadUse, bool) {
+    static LAYER: Mutex<controls::Layer> = Mutex::new(controls::Layer { on: false, since: 0, down: 0, free: 0, right: false, was: [false; 2], kept: 0, asked: 0, dash: 0, guard: [0; 2] });
+    static LAST: AtomicU32 = AtomicU32::new(0);
     if !enabled() {
-        return PadUse::Title;
+        return (PadUse::Title, false);
     }
+    let pressed = buttons & !LAST.swap(buttons, Ordering::Relaxed);
+    if pressed != 0 || triggers[0].max(triggers[1]) > 0.35 {
+        controls::used(true);
+    }
+    // The duel of beams has the four buttons of his thumb: the title and the techniques see none of them.
+    let all = buttons;
+    let thumb = if controls::dueling() && !is_open() { bits.a | bits.b | bits.x | bits.y } else { 0 };
+    controls::pushed((pressed & thumb).count_ones());
+    let (buttons, pressed) = (buttons & !thumb, pressed & !thumb);
+    let gathers = controls::GATHER.get() == 1;
+    let (mut layer, on) = {
+        let mut l = LAYER.lock().unwrap_or_else(|e| e.into_inner());
+        (controls::layer_step(&mut l, buttons, pressed, triggers, bits, controls::ready(), gathers, controls::clock()), l.on)
+    };
+    controls::layer_in(on, triggers[0]);
+    controls::done(&layer.asks);
+    // RB and the buttons under it are the layer's while it is held; what it took stays its own until let go.
+    let hidden = layer.strip | if on { bits.rb } else { 0 };
+    layer.strip |= all & thumb;
+    let used = pad_rest(all, buttons & !hidden, on, &layer, bits);
+    let used = if layer.strip == 0 {
+        used
+    } else {
+        match used {
+            PadUse::Title => PadUse::Strip(layer.strip),
+            PadUse::Strip(s) => PadUse::Strip(s | layer.strip),
+            PadUse::Adjust { strip, add } => PadUse::Adjust { strip: strip | layer.strip, add: add & !layer.strip },
+            PadUse::Open(m) => PadUse::Open(m | layer.strip),
+            PadUse::Idle => PadUse::Idle,
+        }
+    };
+    (used, layer.triggers)
+}
+
+/// [`pad_with`] past the layer: `all` the buttons held, `buttons` those the layer (`on`) leaves.
+fn pad_rest(all: u32, buttons: u32, on: bool, layer: &controls::Done, bits: &PadBits) -> PadUse {
+    static BEFORE: AtomicU32 = AtomicU32::new(0);
     static CHORD: Mutex<Chord> = Mutex::new(Chord { waiting: 0, since: 0, replay: 0, replay_left: 0 });
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let before = BEFORE.swap(buttons, Ordering::Relaxed);
+    // A button the layer lets go of is not a press for the others.
+    let before = BEFORE.swap(all, Ordering::Relaxed);
     let pressed = buttons & !before;
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
-    let (toggle, hide, add) = chord_step(&mut CHORD.lock().unwrap_or_else(|e| e.into_inner()), buttons, pressed, bits.l3 | bits.r3, now, is_open());
+    let now = controls::clock();
+    let (toggle, mut hide, mut add) = chord_step(&mut CHORD.lock().unwrap_or_else(|e| e.into_inner()), buttons, pressed, bits.l3 | bits.r3, now, is_open());
+    // His fast flight, in the air: one click of the left stick, never the title's while he flies.
+    {
+        static CLICK: AtomicBool = AtomicBool::new(false);
+        let ours = !is_open() && features::goku_skin() && features::goku_flying() && controls::FAST.get() == 0;
+        let mut kept = CLICK.load(Ordering::Relaxed);
+        if controls::click_step(&mut kept, buttons, pressed, bits, ours, toggle) {
+            hide |= bits.l3;
+        }
+        CLICK.store(kept, Ordering::Relaxed);
+        if ours {
+            add &= !bits.l3;
+        }
+    }
     if toggle {
         handle(Event::Toggle);
         return pad_after(buttons, bits);
@@ -934,8 +1145,44 @@ pub fn pad(buttons: u32, bits: &PadBits) -> PadUse {
     static GOJO_KEPT: AtomicU32 = AtomicU32::new(0);
     let mut kept = GOJO_KEPT.load(Ordering::Relaxed);
     let gojo = !is_open() && features::skin_on();
-    let (asked, gojo_strip) = gojo_pad_step(if gojo { buttons } else { buttons & !bits.rb }, pressed, bits, &mut kept);
+    let (mut asked, gojo_strip) = gojo_pad_step(if gojo { buttons } else { buttons & !bits.rb }, pressed, bits, &mut kept);
     GOJO_KEPT.store(kept, Ordering::Relaxed);
+    // INSTANT KAMEHAMEHA's own button (X with both shoulders) is held like B; X alone is the ki shots'.
+    static INSTANT: AtomicBool = AtomicBool::new(false);
+    if asked.contains(&features::FunAction::GokuInstantKamehameha) {
+        INSTANT.store(true, Ordering::Relaxed);
+    }
+    let instant = INSTANT.load(Ordering::Relaxed) && kept & bits.x != 0;
+    INSTANT.store(instant, Ordering::Relaxed);
+    features::charge_pad_in(kept & bits.b != 0 || instant || layer.holds);
+    // The dash is a held button of the fight's, whatever is let go first; what it does is not asked twice.
+    static DASH: AtomicBool = AtomicBool::new(false);
+    let before = asked.len();
+    asked.retain(|t| *t != features::FunAction::GokuDash);
+    let dash = (DASH.load(Ordering::Relaxed) || asked.len() < before) && kept & bits.a != 0;
+    DASH.store(dash, Ordering::Relaxed);
+    let plain = buttons & bits.lb == 0;
+    let goku = gojo && features::goku_skin();
+    let shoulders = bits.lb | bits.rb;
+    static SINCE: Mutex<Option<u64>> = Mutex::new(None);
+    let recharge = features::recharge_step(goku && !on && buttons & shoulders == shoulders && kept == 0, &mut SINCE.lock().unwrap_or_else(|e| e.into_inner()), now);
+    use remote::{CHARGE, DODGE, GUARD, KI, STRIKE, VOLLEY};
+    let held = [
+        (plain && kept & bits.a != 0 && !dash || layer.guard[1], STRIKE),
+        (plain && kept & bits.x != 0 && !instant, KI),
+        (plain && kept & bits.left != 0, VOLLEY),
+        (recharge || layer.gathers, CHARGE),
+        (dash || layer.dash, DODGE),
+        (layer.guard[0], GUARD),
+    ];
+    // Nothing of his goes on by itself behind the menu (the player, 13/12: he flew on straight ahead).
+    features::fight_pad_in(if is_open() { 0 } else { held.iter().filter(|h| h.0).map(|h| h.1).sum() });
+    // LB opens the title's weapon wheel: GOKU's with RB, it is kept from the title until it is let go.
+    static WHEEL: AtomicBool = AtomicBool::new(false);
+    let mine = goku && (buttons & bits.rb != 0 || on || features::goku_flying() && controls::LAYOUT.get() == 0);
+    let wheel = buttons & bits.lb != 0 && (mine || WHEEL.load(Ordering::Relaxed));
+    WHEEL.store(wheel, Ordering::Relaxed);
+    let gojo_strip = gojo_strip | if wheel { bits.lb } else { 0 };
     for t in asked {
         features::ask_fun(t);
     }
@@ -988,6 +1235,8 @@ pub fn keys_for_title(held: Vec<u8>) -> Vec<u8> {
     if !enabled() {
         return held;
     }
+    // GOKU's FLIGHT reads the moving keys itself (11/12).
+    features::move_keys_in(|k| held.contains(&k));
     if is_open() {
         WAS_OPEN.store(true, Ordering::Relaxed);
         return Vec::new();
@@ -1212,6 +1461,10 @@ pub fn view() -> Option<View> {
         m.generation += 1;
         v.generation = m.generation;
     }
+    // The clock's tenths make it painted again as it runs.
+    if clock_wanted() {
+        v.generation = (v.generation << 24) | (clock_text().1 & 0xFF_FFFF);
+    }
     Some(v)
 }
 
@@ -1225,6 +1478,10 @@ mod tests {
             Some(keys::Power::Fun(f)) => Some(f),
             _ => None,
         }
+    }
+
+    fn goku_key(key: u16, shift: bool, ctrl: bool) -> Option<features::FunAction> {
+        fun_of(keys::GOKU_AT, key | if shift { KEY_SHIFT } else { 0 } | if ctrl { KEY_CTRL } else { 0 })
     }
 
     fn walk(m: &mut Menu, events: &[Event]) -> bool {
@@ -1251,38 +1508,54 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_main_page_has_the_characters_alone() {
-        let main = pages::main_items(false);
-        let pagesof: Vec<PageId> = main.iter().filter_map(|i| match i.kind {
-            Kind::Page(p) => Some(p),
-            _ => None,
-        }).collect();
-        assert_eq!(pagesof, vec![PageId::Gojo, PageId::Sukuna]);
-        assert!(matches!(main.last().map(|i| i.kind), Some(Kind::Action(ActionId::Close))));
-        // GOJO's page keeps a way to turn everything off.
-        assert!(pages::items(PageId::Gojo).iter().any(|i| matches!(i.kind, Kind::Action(ActionId::ResetAll))));
-        assert!(pages::main_items(true).len() > main.len());
+    fn the_main_page_is_the_players_and_hides_the_tools() {
+        let listed = || pages::rows(PageId::Main).into_iter().map(|r| r.label).collect::<Vec<_>>();
+        pages::ADVANCED.store(false, Ordering::Relaxed);
+        assert_eq!(listed(), ["CHARACTERS", "TRANSFORMATIONS", "GAMEPLAY", "CUSTOM BATTLE", "APPEARANCE", "SETTINGS", "ABOUT", "CLOSE"]);
+        let mut m = Menu::new(Config { advanced: true, ..Config::default() });
+        assert!(listed().contains(&"ADVANCED".to_owned()));
+        m.toggle(ToggleId::Advanced);
+        assert!(!listed().contains(&"ADVANCED".to_owned()) && !m.config.advanced);
+        // GOJO's and SUKUNA's pages keep a way to turn everything off, as GAMEPLAY has.
+        for p in [PageId::Gojo, PageId::Sukuna, PageId::Gameplay] {
+            assert!(pages::items(p).iter().any(|i| matches!(i.kind, Kind::Action(ActionId::ResetAll))));
+        }
+    }
+
+    #[test]
+    fn a_form_is_picked_by_its_name_and_marked() {
+        let mut m = Menu::new(Config::default());
+        m.stack = vec![(PageId::Main, 0), (PageId::Transformations, 0)];
+        let rows = pages::rows(PageId::Transformations);
+        assert_eq!(rows.len(), features::GOKU_FORMS.len() + 2);
+        for (i, row) in rows.iter().take(features::GOKU_FORMS.len()).enumerate() {
+            m.set_cursor(i);
+            m.handle(Event::Select, true);
+            assert_eq!(features::goku_form(), i, "{}", row.label);
+            assert!(m.toggled(ToggleId::Form(i as u8)) && !m.toggled(ToggleId::Form(((i + 1) % 9) as u8)));
+        }
+        features::set_goku_form(0);
+    }
+
+    #[test]
+    fn every_command_listed_is_in_its_columns() {
+        for p in [PageId::Commands, PageId::Extras] {
+            for r in pages::rows(p) {
+                match r.kind {
+                    Kind::Action(ActionId::Fun(_)) => assert!(r.label.split('\t').count() == 3 && r.label.split('\t').next().unwrap().len() <= 17, "{}", r.label),
+                    Kind::Info(_) => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
     }
 
     #[test]
     fn unavailable_functions_only_say_so() {
         let mut m = Menu::new(Config::default());
-        // The first main page that still shows an unavailable function (PLAYER has none since CHANGER DE PERSONNAGE).
-        let main = pages::items(PageId::Main);
-        let (at, page) = main
-            .iter()
-            .enumerate()
-            .find_map(|(n, i)| match i.kind {
-                Kind::Page(p) if pages::rows(p).iter().any(|r| matches!(r.kind, Kind::Unavailable(_))) => Some((n, p)),
-                _ => None,
-            })
-            .unwrap();
-        let mut open = m.handle(Event::Toggle, false).0;
-        for _ in 0..at {
-            open = m.handle(Event::Down, open).0;
-        }
-        open = m.handle(Event::Select, open).0;
-        assert_eq!(m.page().0, page);
+        let page = PageId::Fun;
+        m.stack = vec![(PageId::Main, 0), (page, 0)];
+        let mut open = true;
         // Down to the first function still to be studied.
         let (first_todo, why) = pages::rows(page)
             .iter()
@@ -1403,7 +1676,7 @@ mod tests {
         let mut m = Menu::new(Config::default());
         m.status = "FPS 24.8  RAM FREE 6100 MB".to_owned();
         for page in pages::ALL {
-            let n = pages::items(page).len().max(1);
+            let n = pages::rows(page).len().max(1);
             for at in 0..n {
                 m.stack = vec![(PageId::Main, 0), (page, at)];
                 m.notice = Some(("NOTICE".to_owned(), Instant::now()));
@@ -1532,24 +1805,53 @@ mod tests {
     #[test]
     fn gojo_keys_with_shift_and_ctrl_pick_the_video_powers() {
         use features::FunAction as F;
-        assert_eq!(fun_of(0, 0x57), Some(F::GojoBlue));
-        assert_eq!(fun_of(0, 0x57 | KEY_SHIFT), Some(F::GojoBlueBlast));
-        assert_eq!(fun_of(0, 0x57 | KEY_CTRL), Some(F::GojoBlueMax));
-        assert_eq!(fun_of(0, 0x58 | KEY_SHIFT), Some(F::GojoRedPistol));
-        assert_eq!(fun_of(0, 0x58 | KEY_CTRL), Some(F::GojoRedSmash));
-        assert_eq!(fun_of(0, 0x58 | KEY_CTRL | KEY_SHIFT), Some(F::GojoRedMax));
-        assert_eq!(fun_of(0, 0x43 | KEY_SHIFT), Some(F::GojoDomain));
-        assert_eq!(fun_of(0, 0x43 | KEY_CTRL), Some(F::GojoDomainFlash));
-        assert_eq!(fun_of(0, 0x56), Some(F::GojoTeleport));
-        assert_eq!(fun_of(0, 0x56 | KEY_SHIFT), Some(F::GojoTaunt));
-        assert_eq!(fun_of(0, 0x56 | KEY_CTRL), Some(F::GojoTakedown));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x57), Some(F::GojoBlue));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x57 | KEY_SHIFT), Some(F::GojoBlueBlast));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x57 | KEY_CTRL), Some(F::GojoBlueMax));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x58 | KEY_SHIFT), Some(F::GojoRedPistol));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x58 | KEY_CTRL), Some(F::GojoRedSmash));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x58 | KEY_CTRL | KEY_SHIFT), Some(F::GojoRedMax));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x43 | KEY_SHIFT), Some(F::GojoDomain));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x43 | KEY_CTRL), Some(F::GojoDomainFlash));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x56), Some(F::GojoTeleport));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x56 | KEY_SHIFT), Some(F::GojoTaunt));
+        assert_eq!(fun_of(keys::GOJO_AT, 0x56 | KEY_CTRL), Some(F::GojoTakedown));
         // F5 to F8 no more (W, X, C, V since 04/12 night).
-        assert_eq!((fun_of(0, 0x74), fun_of(0, 0x77 | KEY_CTRL)), (None, None));
+        assert_eq!((fun_of(keys::GOJO_AT, 0x74), fun_of(keys::GOJO_AT, 0x77 | KEY_CTRL)), (None, None));
         // F2 switches INFINI, not a technique; F4 is the menu's.
-        assert_eq!(fun_of(0, 0x71), None);
-        assert_eq!(fun_of(0, 0x73), None);
-        // Each fun action has its own bit of the u32 asked.
-        assert!(F::ALL.len() <= 32);
+        assert_eq!(fun_of(keys::GOJO_AT, 0x71), None);
+        assert_eq!(fun_of(keys::GOJO_AT, 0x73), None);
+        // Each fun action has its own bit of the u64 asked (GOKU's took it past 32, 11/12).
+        assert!(F::ALL.len() <= 64);
         assert!(F::ALL.iter().enumerate().all(|(i, f)| *f as usize == i));
+    }
+
+    #[test]
+    fn goku_keys_and_pad_reach_his_techniques() {
+        use features::FunAction as F;
+        assert_eq!(goku_key(0x57, false, false), Some(F::GokuKiBlast));
+        assert_eq!(goku_key(0x57, true, false), Some(F::GokuKiBarrage));
+        assert_eq!(goku_key(0x57, false, true), Some(F::GokuKiai));
+        assert_eq!(goku_key(0x58, false, false), Some(F::GokuKamehameha));
+        assert_eq!(goku_key(0x58, true, false), Some(F::GokuSuperKamehameha));
+        assert_eq!(goku_key(0x58, false, true), Some(F::GokuInstantKamehameha));
+        assert_eq!(goku_key(0x43, false, false), Some(F::GokuSpiritBomb));
+        assert_eq!(goku_key(0x43, true, false), Some(F::GokuTransform));
+        assert_eq!(goku_key(0x43, false, true), Some(F::GokuPowerDown));
+        assert_eq!(goku_key(0x56, false, false), Some(F::GokuTeleport));
+        assert_eq!(goku_key(0x56, true, false), Some(F::GokuFlight));
+        assert_eq!(goku_key(0x56, false, true), Some(F::GokuCombo));
+        // Every technique of his has a key and a pad button.
+        // (SPIN KICK is a finish of his combo since batch 8: ADVANCED alone has it by itself.)
+        let goku: Vec<F> = F::ALL.iter().copied().filter(|f| format!("{f:?}").starts_with("Goku")).collect();
+        assert_eq!(goku.len(), 14);
+        // The dash is held: the fight's own key, and a pad button of its own.
+        for f in goku.into_iter().filter(|f| !matches!(f, F::GokuDash | F::GokuKick)) {
+            let keyed = [0x57u16, 0x58, 0x43, 0x56].iter().any(|k| [(false, false), (true, false), (false, true), (true, true)].iter().any(|m| goku_key(*k, m.0, m.1) == Some(f)));
+            assert!(keyed, "{f:?} has a key");
+        }
+        // The forms: nine, base first without aura.
+        assert_eq!(features::GOKU_FORMS.len(), 9);
+        assert_eq!(features::GOKU_FORMS[0].2, [0.0; 3]);
     }
 }

@@ -56,6 +56,10 @@ pub mod dlss;
 // and drawn in the title's scene before DLSS.
 mod models;
 mod skinned;
+mod cards;
+mod morphs;
+#[cfg(test)]
+mod morphs_tests;
 mod inscene;
 // LOCAL: the TAKE-DOWN videos made off the game (an ignored test).
 #[cfg(test)]
@@ -65,6 +69,8 @@ pub mod rr;
 pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;
+pub mod xess;
+pub mod xefg;
 mod fsrfg;
 pub mod capture;
 pub mod console;

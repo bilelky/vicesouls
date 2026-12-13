@@ -76,6 +76,10 @@ pub enum Feature {
     /// SKIN SUKUNA (11/12, the player's next character, after the San Andreas mod of Tommy GTA and SenXseN): our
     /// model of Sukuna drawn in place of the character, as SKIN GOJO does (one of the two at a time).
     SukunaSkin,
+    /// SKIN GOKU (11/12, the player's third character, after the GTA V Dragon Ball mods he gave: MetaGTA's Goku model,
+    /// JulioNIB's sounds; the San Andreas Goku mod's animations): our model of Goku drawn in place of the character, in
+    /// the form he has taken ([`goku_form`]). One of the three skins at a time.
+    GokuSkin,
     /// Ported from Kerosene 0.10.1 (10/12; its open source read, its natives found in this build's image by their
     /// codes, docs/custom/MOD_MENU_IMPORTS.md): the player's vehicle repaired every half second (SET_VEHICLE_FIXED,
     /// SET_VEHICLE_DIRT_LEVEL 0).
@@ -105,7 +109,7 @@ pub enum Feature {
 }
 
 impl Feature {
-    pub const ALL: [Feature; 42] = [
+    pub const ALL: [Feature; 43] = [
         Feature::NeverWanted,
         Feature::Invisible,
         Feature::Stamina,
@@ -136,6 +140,7 @@ impl Feature {
         Feature::GojoInfinity,
         Feature::GojoWaterWalk,
         Feature::SukunaSkin,
+        Feature::GokuSkin,
         Feature::AutoRepair,
         Feature::InfiniteFuel,
         Feature::PedsFlee,
@@ -183,6 +188,7 @@ impl Feature {
             Feature::GojoInfinity => "INFINITY",
             Feature::GojoWaterWalk => "WALK ON WATER",
             Feature::SukunaSkin => "SKIN SUKUNA",
+            Feature::GokuSkin => "SKIN GOKU",
             Feature::AutoRepair => "AUTO REPAIR",
             Feature::InfiniteFuel => "INFINITE FUEL",
             Feature::PedsFlee => "PEDESTRIANS FLEE",
@@ -336,10 +342,31 @@ pub enum FunAction {
     SukunaWheel,
     /// The mod's close combos on the one ahead, in turn (11/12, after its video).
     SukunaCombo,
+    /// GOKU's techniques (11/12, docs/custom/GOKU_PORTAGE.md): KI BLAST (a ball of ki from either hand; BARRAGE: a
+    /// volley), KIAI (a burst of ki all round), KAMEHAMEHA (charged, then the beam along the view; SUPER: longer and
+    /// wider; INSTANT: at the one ahead in a blink, then point-blank), SPIRIT BOMB (Genki Dama: the giant sphere raised
+    /// over his head, then thrown), TRANSFORM (the next form, Super Saiyan to Ultra Instinct; POWER DOWN: back to his
+    /// base form), INSTANT TRANSMISSION, FLIGHT (on and off) and COMBO (the close blows, as the title's melee lands).
+    GokuKiBlast,
+    GokuKiBarrage,
+    GokuKiai,
+    GokuKamehameha,
+    GokuSuperKamehameha,
+    GokuInstantKamehameha,
+    GokuSpiritBomb,
+    GokuTransform,
+    GokuPowerDown,
+    GokuTeleport,
+    GokuFlight,
+    GokuCombo,
+    /// LOCAL (12/12): one blow alone, to judge a clip drawn by its rotations.
+    GokuKick,
+    /// LOCAL (12/12): the dash, the dash at someone, the steps and the vanish (one button, the fight's).
+    GokuDash,
 }
 
 impl FunAction {
-    pub const ALL: [FunAction; 31] = [
+    pub const ALL: [FunAction; 45] = [
         FunAction::Explosion,
         FunAction::Meteors,
         FunAction::ClearPeds,
@@ -371,6 +398,20 @@ impl FunAction {
         FunAction::SukunaMahoraga,
         FunAction::SukunaWheel,
         FunAction::SukunaCombo,
+        FunAction::GokuKiBlast,
+        FunAction::GokuKiBarrage,
+        FunAction::GokuKiai,
+        FunAction::GokuKamehameha,
+        FunAction::GokuSuperKamehameha,
+        FunAction::GokuInstantKamehameha,
+        FunAction::GokuSpiritBomb,
+        FunAction::GokuTransform,
+        FunAction::GokuPowerDown,
+        FunAction::GokuTeleport,
+        FunAction::GokuFlight,
+        FunAction::GokuCombo,
+        FunAction::GokuKick,
+        FunAction::GokuDash,
     ];
 
     pub fn label(self) -> &'static str {
@@ -406,6 +447,20 @@ impl FunAction {
             FunAction::SukunaMahoraga => "MAHORAGA (BUGGY)",
             FunAction::SukunaWheel => "WHEEL",
             FunAction::SukunaCombo => "COMBO",
+            FunAction::GokuKiBlast => "KI BLAST",
+            FunAction::GokuKiBarrage => "KI BARRAGE",
+            FunAction::GokuKiai => "KIAI",
+            FunAction::GokuKamehameha => "KAMEHAMEHA",
+            FunAction::GokuSuperKamehameha => "SUPER KAMEHAMEHA",
+            FunAction::GokuInstantKamehameha => "INSTANT KAMEHAMEHA",
+            FunAction::GokuSpiritBomb => "SPIRIT BOMB",
+            FunAction::GokuTransform => "TRANSFORM",
+            FunAction::GokuPowerDown => "POWER DOWN",
+            FunAction::GokuTeleport => "INSTANT TRANSMISSION",
+            FunAction::GokuFlight => "FLIGHT",
+            FunAction::GokuCombo => "COMBO",
+            FunAction::GokuKick => "SPIN KICK",
+            FunAction::GokuDash => "DASH / DODGE",
         }
     }
 }
@@ -497,8 +552,8 @@ impl WorldAction {
 /// The world actions asked for (bits: `1 << WorldAction as u32`).
 static WORLD: AtomicU32 = AtomicU32::new(0);
 
-/// The fun actions asked for (bits: `1 << FunAction as u32`; 16 of them since GOJO's other powers, 04/12).
-static FUN: AtomicU32 = AtomicU32::new(0);
+/// The fun actions asked for (bits: `1 << FunAction as u32`; 64 bits since GOKU's, 11/12: 43 of them).
+static FUN: AtomicU64 = AtomicU64::new(0);
 /// A teleport to the map waypoint asked for.
 static WAYPOINT: AtomicBool = AtomicBool::new(false);
 /// A test of the ground probe under the character (logged).
@@ -521,7 +576,7 @@ pub fn noclip_sticks_in(left_x: f32, left_y: f32, up: f32) -> bool {
     for (a, x) in PAD_RAW.iter().zip(if free { [left_x, left_y, up] } else { [0.0; 3] }) {
         a.store(x.to_bits(), Ordering::Relaxed);
     }
-    let ours = free && is_set(Feature::NoClip);
+    let ours = free && (is_set(Feature::NoClip) || goku_flying());
     let v = if ours { [left_x, left_y, up] } else { [0.0; 3] };
     for (a, x) in NOCLIP_STICKS.iter().zip(v) {
         a.store(x.to_bits(), Ordering::Relaxed);
@@ -833,9 +888,19 @@ pub const SUKUNA_LOOKS: [(&str, &str, &str); 5] = [
 ];
 static SUKUNA_LOOK: AtomicU32 = AtomicU32::new(0);
 
-/// Whether one of our characters is drawn in place of the player's (SKIN GOJO or SKIN SUKUNA).
+/// Whether one of our characters is drawn in place of the player's (SKIN GOJO, SKIN SUKUNA or SKIN GOKU).
 pub fn skin_on() -> bool {
-    on(Feature::GojoSkin) || on(Feature::SukunaSkin)
+    on(Feature::GojoSkin) || on(Feature::SukunaSkin) || on(Feature::GokuSkin)
+}
+
+/// Whether SKIN GOKU is switched on.
+pub fn goku_skin() -> bool {
+    is_set(Feature::GokuSkin)
+}
+
+/// SKIN GOKU on or off without the menu (the tests of what reads it).
+pub fn set_goku_skin(on: bool) {
+    set(Feature::GokuSkin, on);
 }
 
 /// Whether SKIN SUKUNA is switched on.
@@ -845,11 +910,11 @@ pub fn sukuna_skin() -> bool {
 
 /// One skin at a time: switching one on switches the other off.
 pub(crate) fn one_skin(f: Feature, on: bool) {
-    if on {
-        match f {
-            Feature::GojoSkin => set(Feature::SukunaSkin, false),
-            Feature::SukunaSkin => set(Feature::GojoSkin, false),
-            _ => {}
+    if on && matches!(f, Feature::GojoSkin | Feature::SukunaSkin | Feature::GokuSkin) {
+        for other in [Feature::GojoSkin, Feature::SukunaSkin, Feature::GokuSkin] {
+            if other != f {
+                set(other, false);
+            }
         }
     }
 }
@@ -859,8 +924,7 @@ fn sukuna_look_path(i: usize) -> Option<std::ffi::OsString> {
     if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
         return Some(v);
     }
-    let gojo = std::path::PathBuf::from(std::env::var_os("LARP_MOD_MODEL")?);
-    let path = gojo.parent()?.parent()?.parent()?.join("sukuna").join("models").join(file);
+    let path = crate::characters::root()?.join("sukuna").join("models").join(file);
     path.is_file().then(|| path.into_os_string())
 }
 
@@ -884,15 +948,460 @@ pub(crate) fn sukuna_look_label() -> String {
     SUKUNA_LOOKS[at].0.to_owned()
 }
 
+/// GOKU's forms (11/12): each a model made by tools/import-gta5-ped.py from MetaGTA's Goku (its hair and outfit
+/// drawables), found beside GOJO's (`characters\gojo\models\gojo.vmdl` gives `characters\goku\models\<file>`):
+/// (name, file, the aura's colour, linear RGB; black: none).
+pub const GOKU_FORMS: [(&str, &str, [f32; 3]); 9] = [
+    ("BASE", "goku.vmdl", [0.0, 0.0, 0.0]),
+    ("SUPER SAIYAN", "goku-ssj.vmdl", [1.0, 0.82, 0.18]),
+    ("SUPER SAIYAN 2", "goku-ssj2.vmdl", [1.0, 0.86, 0.22]),
+    ("SUPER SAIYAN 3", "goku-ssj3.vmdl", [1.0, 0.8, 0.15]),
+    ("SUPER SAIYAN 4", "goku-ssj4.vmdl", [1.0, 0.25, 0.12]),
+    ("SUPER SAIYAN GOD", "goku-god.vmdl", [1.0, 0.22, 0.3]),
+    ("SUPER SAIYAN BLUE", "goku-blue.vmdl", [0.2, 0.7, 1.0]),
+    ("ULTRA INSTINCT SIGN", "goku-ui.vmdl", [0.6, 0.7, 1.0]),
+    ("MASTERED ULTRA INSTINCT", "goku-mui.vmdl", [0.85, 0.9, 1.0]),
+];
+/// Every form may be drawn by BT3's own models, prepared from the player's own files by tools/providers/bt3_models.py into
+/// `characters\goku\models\bt3`, under the same names: the first five from the game, the four modern ones from the characters
+/// he chose in his modded copy (13/12). A file taken away gives our own model back.
+const BT3_FORMS: usize = GOKU_FORMS.len();
+/// From this one on they are the modded copy's.
+const MODDED_FORMS: usize = 5;
+
+/// BT3's model of GOKU's form `i`, if it is there.
+fn bt3_form_path(i: usize) -> Option<std::ffi::OsString> {
+    let (_, file, _) = GOKU_FORMS.get(i)?;
+    let path = goku_models()?.join("bt3").join(file);
+    path.is_file().then(|| path.into_os_string())
+}
+
+/// Whether GOKU's form `i` is drawn by BT3's model now.
+fn bt3_drawn(i: usize) -> bool {
+    MODEL.get() && bt3_form_path(i).is_some()
+}
+
+/// The nodes of the model the player is drawn with, when it has its own ([`crate::nodes`]).
+pub fn goku_nodes() -> Option<std::sync::Arc<crate::nodes::Nodes>> {
+    if !is_set(Feature::GokuSkin) || !MODEL.get() {
+        return crate::nodes::filmed();
+    }
+    crate::nodes::of(std::path::Path::new(&bt3_form_path(goku_shown())?))
+}
+
+/// The look GOKU's form `i` is drawn with now (an index for [`gojo_look_path`]), if its model is there.
+pub(crate) fn look_of(i: usize) -> Option<usize> {
+    let first = GOJO_LOOKS.len() + SUKUNA_LOOKS.len();
+    if bt3_drawn(i) {
+        return Some(first + GOKU_FORMS.len() + i);
+    }
+    goku_form_path(i).map(|_| first + i)
+}
+
+/// The looks to have read before they are asked for: the other forms' models of BT3's, the nearest to his first, and
+/// their nodes. A form taken in the middle of a technique (SUPER SPIRIT BOMB's last push) is there at once, whole.
+pub fn looks_ahead() -> Vec<usize> {
+    if !is_set(Feature::GokuSkin) {
+        return Vec::new();
+    }
+    if !MODEL.get() {
+        // Ours: the one the other is about to take.
+        return crate::battle::next_any().and_then(look_of).into_iter().collect();
+    }
+    let at = goku_shown();
+    let mut forms: Vec<usize> = (0..BT3_FORMS).filter(|i| bt3_form_path(*i).is_some()).collect();
+    forms.sort_by_key(|i| i.abs_diff(at));
+    forms.into_iter().filter(|i| nodes_of(*i).is_some()).filter_map(look_of).collect()
+}
+
+/// The nodes of the model form `i` is drawn with, when it has its own.
+pub(crate) fn nodes_of(i: usize) -> Option<std::sync::Arc<crate::nodes::Nodes>> {
+    if !MODEL.get() {
+        return None;
+    }
+    crate::nodes::of(std::path::Path::new(&bt3_form_path(i)?))
+}
+
+/// Told rather than flipped (the films off the game).
+pub fn draws_bt3(on: bool) {
+    if MODEL.get() != on {
+        flip_model();
+    }
+}
+
+pub(crate) fn flip_model() {
+    MODEL.flip();
+}
+
+/// The menu's MODEL SOURCE: which model this form has, and why when it is not the one asked for.
+pub(crate) fn model_label() -> String {
+    let i = goku_shown();
+    match (MODEL.get(), bt3_form_path(i).is_some()) {
+        (false, _) => "CURRENT",
+        (true, true) if i < MODDED_FORMS => "BT3 ORIGINAL",
+        (true, true) => "BT3 MODDED",
+        (true, false) => "CURRENT (BT3 FILE NOT FOUND)",
+    }
+    .to_owned()
+}
+
+/// The form GOKU has taken (an index of [`GOKU_FORMS`]).
+static GOKU_FORM: AtomicU32 = AtomicU32::new(0);
+
+/// The model file of GOKU's form `i`, if it is there.
+pub fn goku_form_path(i: usize) -> Option<std::ffi::OsString> {
+    let (_, file, _) = GOKU_FORMS.get(i)?;
+    let path = goku_models()?.join(file);
+    path.is_file().then(|| path.into_os_string())
+}
+
+fn goku_models() -> Option<std::path::PathBuf> {
+    Some(crate::characters::root()?.join("goku").join("models"))
+}
+
+/// The form GOKU has taken.
+pub fn goku_form() -> usize {
+    (GOKU_FORM.load(Ordering::Relaxed) as usize).min(GOKU_FORMS.len() - 1)
+}
+
+/// The form he is drawn in for the length of a scene, whatever he has taken (u32::MAX: his own).
+static GOKU_SHOWN: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// SUPER SPIRIT BOMB turns him SUPER SAIYAN while it lasts: his look alone, his moves and gauges stay his form's.
+pub fn show_form(i: Option<usize>) {
+    GOKU_SHOWN.store(i.filter(|i| goku_form_path(*i).is_some()).map_or(u32::MAX, |i| i as u32), Ordering::Relaxed);
+}
+
+/// The form GOKU is drawn in.
+pub fn goku_shown() -> usize {
+    Some(GOKU_SHOWN.load(Ordering::Relaxed) as usize).filter(|i| *i < GOKU_FORMS.len()).unwrap_or_else(goku_form)
+}
+
+/// GOKU takes form `i` (the game adapter, at a transformation; the menu's GOKU FORM).
+pub fn set_goku_form(i: usize) {
+    GOKU_FORM.store(i.min(GOKU_FORMS.len() - 1) as u32, Ordering::Relaxed);
+}
+
+/// The next form along [`GOKU_FORMS`] whose model is there (back for a negative `step`), from `from`.
+pub fn goku_next_form(from: usize, step: i32) -> usize {
+    let n = GOKU_FORMS.len() as i32;
+    let mut at = from as i32;
+    for _ in 0..n {
+        at = (at + step.signum()).rem_euclid(n);
+        if goku_form_path(at as usize).is_some() {
+            return at as usize;
+        }
+    }
+    from
+}
+
+/// Who is played now, for the menu.
+pub(crate) fn played() -> &'static str {
+    if goku_skin() {
+        GOKU_FORMS[goku_form()].0
+    } else if is_set(Feature::GojoSkin) {
+        "GOJO SATORU"
+    } else if sukuna_skin() {
+        "SUKUNA"
+    } else {
+        "YOURSELF"
+    }
+}
+
+/// GOKU flies (FLIGHT on): the pads' left stick and triggers and the keyboard's moving keys are his, as NO-CLIP's.
+static GOKU_FLYING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_goku_flying(on: bool) {
+    if !on {
+        crate::controls::stop_fast("on the ground");
+    }
+    GOKU_FLYING.store(on, Ordering::Relaxed);
+}
+
+pub fn goku_flying() -> bool {
+    GOKU_FLYING.load(Ordering::Relaxed)
+}
+
+/// LOCAL (12/12): the button of a technique charged while held (GOKU's KAMEHAMEHA: X, or B under RB), as held now.
+static CHARGE_KEY: AtomicBool = AtomicBool::new(false);
+static CHARGE_PAD: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn charge_pad_in(down: bool) {
+    CHARGE_PAD.store(down, Ordering::Relaxed);
+}
+
+/// LOCAL (12/12): how GOKU is played, set once from the launch settings or his settings' file (`crate::prefs`) then by the
+/// menu: his ki as BT3 counts it or without end (`ki`), a KAMEHAMEHA held until its button is let go or gone by itself at
+/// its whole charge as in BT3 (`charge`), BT3's effects when the player has them or the plugin's (`effects`).
+struct Choice {
+    now: AtomicU8,
+    env: &'static str,
+    key: &'static str,
+    /// What the file says for off and for on, and which one without it.
+    names: [&'static str; 2],
+    first: bool,
+}
+
+const fn choice(env: &'static str, key: &'static str, names: [&'static str; 2], first: bool) -> Choice {
+    Choice { now: AtomicU8::new(2), env, key, names, first }
+}
+
+static KI_FREE: Choice = choice("LARP_GOKU_KI", "ki", ["bt3", "free"], false);
+static STRICT: Choice = choice("LARP_GOKU_STRICT", "charge", ["held", "strict"], false);
+static EFFECTS: Choice = choice("LARP_GOKU_EFFECTS", "effects", ["ours", "bt3"], true);
+static MODEL: Choice = choice("LARP_GOKU_MODEL", "model", ["current", "bt3"], false);
+
+impl Choice {
+    fn get(&self) -> bool {
+        if self.now.load(Ordering::Relaxed) == 2 {
+            let said = crate::prefs::chosen(self.env, self.key);
+            let on = said.map_or(self.first, |v| v == self.names[1] || v == "1");
+            self.now.store(u8::from(on), Ordering::Relaxed);
+        }
+        self.now.load(Ordering::Relaxed) == 1
+    }
+    fn flip(&self) {
+        self.now.store(u8::from(!self.get()), Ordering::Relaxed);
+        crate::prefs::save();
+    }
+}
+
+/// What `crate::prefs` writes of these.
+pub(crate) fn goku_choices() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<_> = [&KI_FREE, &STRICT, &EFFECTS, &MODEL].map(|c| (c.key, c.names[usize::from(c.get())])).into();
+    all.push(("sounds", VOICE_NAMES[voices()]));
+    all.extend(crate::controls::ALL.iter().map(|p| (p.key, p.name())));
+    all
+}
+
+pub fn ki_free() -> bool {
+    KI_FREE.get()
+}
+
+pub fn strict() -> bool {
+    STRICT.get()
+}
+
+/// BT3's effects are wanted (they show only where the player's own files are).
+pub fn bt3_effects() -> bool {
+    EFFECTS.get()
+}
+
+pub(crate) fn flip_ki_free() {
+    KI_FREE.flip();
+}
+
+pub(crate) fn flip_strict() {
+    STRICT.flip();
+}
+
+pub(crate) fn flip_effects() {
+    EFFECTS.flip();
+}
+
+/// Whose sounds GOKU has: 0 the plugin's, 1 and 2 those of the player's own BT3 in Japanese and in English, when their
+/// folder is there (`crate::sounds`). `LARP_GOKU_VOICES` (`ours`, `ja`, `en`), else his settings' file, else Japanese.
+static VOICES: AtomicU8 = AtomicU8::new(u8::MAX);
+pub const VOICE_NAMES: [&str; 3] = ["ours", "ja", "en"];
+
+pub fn voices() -> usize {
+    if VOICES.load(Ordering::Relaxed) == u8::MAX {
+        let said = crate::prefs::chosen("LARP_GOKU_VOICES", "sounds").unwrap_or_default();
+        VOICES.store(VOICE_NAMES.iter().position(|n| said == *n).unwrap_or(1) as u8, Ordering::Relaxed);
+    }
+    VOICES.load(Ordering::Relaxed) as usize
+}
+
+pub(crate) fn step_voices(step: i32) {
+    VOICES.store((voices() as i32 + step.signum()).rem_euclid(3) as u8, Ordering::Relaxed);
+    crate::prefs::save();
+}
+
+pub fn charge_held() -> bool {
+    CHARGE_KEY.load(Ordering::Relaxed) || CHARGE_PAD.load(Ordering::Relaxed)
+}
+
+/// LOCAL (12/12): the fight's buttons as held now (`crate::remote`'s bits), the keyboard's and the pad's; whether one of
+/// GOKU's blows or shots runs (then V and the left click go on with the combo).
+static FIGHT_KEYS: AtomicU32 = AtomicU32::new(0);
+static FIGHT_PAD: AtomicU32 = AtomicU32::new(0);
+static FIGHTING: AtomicBool = AtomicBool::new(false);
+/// The player moves, jumps or aims by the keyboard or mouse (he leaves his guard).
+static LEAVES_GUARD: AtomicBool = AtomicBool::new(false);
+
+pub fn set_fighting(on: bool) {
+    FIGHTING.store(on, Ordering::Relaxed);
+}
+
+pub fn fighting() -> bool {
+    FIGHTING.load(Ordering::Relaxed)
+}
+
+/// The fight's buttons the pad holds ([`crate::remote::STRIKE`]...).
+pub fn fight_pad_in(now: u32) {
+    dodges(FIGHT_PAD.swap(now, Ordering::Relaxed), now);
+}
+
+/// The dash's button went down: told once, as a press. (Until 12/12 only its being held was told, and every step, dash and
+/// vanish waits for a press: none ever came from his keyboard or his pad.) The others are asked as techniques
+/// ([`ask_fun`]).
+fn dodges(was: u32, now: u32) {
+    let went = now & !was & crate::remote::DODGE;
+    if went != 0 {
+        crate::controls::press(went);
+    }
+}
+
+/// The pad's two shoulders held, nothing else, for this long: GOKU recharges his ki (they are the strong techniques' too,
+/// asked at once by a third button).
+const RECHARGE_AFTER_MS: u64 = 250;
+
+/// Whether the pad asks for the recharge at `now`, both shoulders `held` (and nothing else pressed); `since`: the moment
+/// they were.
+pub(crate) fn recharge_step(held: bool, since: &mut Option<u64>, now: u64) -> bool {
+    if !held {
+        *since = None;
+        return false;
+    }
+    now.saturating_sub(*since.get_or_insert(now)) >= RECHARGE_AFTER_MS
+}
+
+pub fn fight_held() -> u32 {
+    FIGHT_KEYS.load(Ordering::Relaxed) | FIGHT_PAD.load(Ordering::Relaxed)
+}
+
+/// The key that recharges GOKU's ki while held: B, the only one near the others that the title's keyboard and ours leave.
+pub const RECHARGE_KEY: u8 = 0x42;
+/// The key of GOKU's dash, steps and vanish: N, beside it, free too.
+pub const DASH_KEY: u8 = 0x4E;
+
+/// The keys of the fight (virtual keys): [`RECHARGE_KEY`] the recharge; W the ki (Shift when it goes down: the volley; Ctrl: KIAI, not the fight's),
+/// V the blows under Ctrl, or alone once he fights, as the left click.
+fn fight_keys_in(free: bool, down: &impl Fn(u8) -> bool) {
+    use crate::remote::{CHARGE, DODGE, GUARD, KI, STRIKE, VOLLEY};
+    let was = FIGHT_KEYS.load(Ordering::Relaxed);
+    let (shift, ctrl) = (down(0x10), down(0x11));
+    // What his keys ask for with Shift and Ctrl as they are ([`crate::keys`], the player's choice).
+    let key = |f| crate::keys::of(crate::keys::GOKU_AT, crate::keys::Power::Fun(f)).map(|k| k & 0xFF).filter(|k| free && down(*k as u8));
+    let asks = |k: u16| crate::keys::pressed_by(crate::keys::GOKU_AT, k | if shift { crate::KEY_SHIFT } else { 0 } | if ctrl { crate::KEY_CTRL } else { 0 });
+    let (blast, volley) = (key(FunAction::GokuKiBlast), key(FunAction::GokuKiBarrage));
+    let w = match was & (KI | VOLLEY) {
+        // As it went down: Shift let go first does not make a charge of a volley.
+        KI if blast.is_some() => KI,
+        VOLLEY if volley.is_some() => VOLLEY,
+        _ => match blast.or(volley).and_then(asks) {
+            Some(crate::keys::Power::Fun(FunAction::GokuKiBlast)) => KI,
+            Some(crate::keys::Power::Fun(FunAction::GokuKiBarrage)) => VOLLEY,
+            _ => 0,
+        },
+    };
+    let click = free && fighting() && down(0x01);
+    let v = key(FunAction::GokuCombo).is_some_and(|k| was & STRIKE != 0 || asks(k) == Some(crate::keys::Power::Fun(FunAction::GokuCombo)));
+    let press = |k: u8| free && k != 0 && down(k);
+    let now = w | if click || v { STRIKE } else { 0 } | if press(crate::controls::recharge_key()) { CHARGE } else { 0 } | if press(crate::controls::dash_key()) { DODGE } else { 0 };
+    let now = now | if press(crate::controls::guard_key()) { GUARD } else { 0 };
+    FIGHT_KEYS.store(now, Ordering::Relaxed);
+    dodges(was, now);
+    if now & !was != 0 {
+        crate::controls::used(false);
+    }
+    static CLICKED: AtomicBool = AtomicBool::new(false);
+    if click && !CLICKED.load(Ordering::Relaxed) {
+        ask_fun(FunAction::GokuCombo);
+    }
+    CLICKED.store(free && down(0x01), Ordering::Relaxed);
+    let moves = free && crate::keys::walking().into_iter().chain([0x26, 0x28, 0x25, 0x27, 0x20, 0x01, 0x02]).any(down);
+    LEAVES_GUARD.store(moves, Ordering::Relaxed);
+}
+
+/// The stick of the pad or the moving keys, right and ahead, within 1.
+pub fn fight_stick() -> [f32; 2] {
+    let ((px, py, _), (kx, ky, _)) = (pad_raw(), move_keys());
+    [(px + kx).clamp(-1.0, 1.0), (py + ky).clamp(-1.0, 1.0)]
+}
+
+/// The player wants to move (or to use a weapon): GOKU leaves his guard. The stick from a fifth of its way (a worn one
+/// rests under it; a lighter push is seen by his body's own speed), a trigger half pressed.
+pub fn leaves_guard() -> bool {
+    let (x, y, triggers) = pad_raw();
+    LEAVES_GUARD.load(Ordering::Relaxed) || x.hypot(y) > 0.2 || triggers.abs() > 0.4
+}
+
+/// LOCAL (12/12): whether the KAMEHAMEHA is the one in phases (`crate::kame`): `LARP_MOD_KAMEHAMEHA` (`classic`: the old
+/// one), then as the menu set it. Without its clips the old one plays whatever this says.
+static KAME: AtomicU8 = AtomicU8::new(2);
+
+pub fn kame_phases() -> bool {
+    match KAME.load(Ordering::Relaxed) {
+        2 => {
+            let on = std::env::var("LARP_MOD_KAMEHAMEHA").map_or(true, |v| !v.trim().eq_ignore_ascii_case("classic"));
+            KAME.store(u8::from(on), Ordering::Relaxed);
+            on
+        }
+        v => v == 1,
+    }
+}
+
+pub fn set_kame_phases(on: bool) {
+    KAME.store(u8::from(on), Ordering::Relaxed);
+}
+
+/// The keyboard's moving keys while held (f32 bits): right less left, forward less back, up less down.
+static MOVE_KEYS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+
+/// The keyboard's moving keys as held now (Windows virtual keys, as the layout names them): Z or the up arrow
+/// forward, S or down back, Q or left to the left, D or right to the right (an AZERTY keyboard's; the same places on
+/// the others), Space up, Ctrl down, Shift faster. Zero while the menu is open.
+pub fn move_keys_in(down: impl Fn(u8) -> bool) {
+    let free = crate::enabled() && !crate::is_open();
+    let goku = free && is_set(Feature::GokuSkin);
+    let technique = crate::controls::keys_in(goku, &down);
+    let held = |f| crate::keys::of(crate::keys::GOKU_AT, crate::keys::Power::Fun(f)).is_some_and(|k| down(k as u8));
+    let beam = goku && [FunAction::GokuKamehameha, FunAction::GokuSuperKamehameha, FunAction::GokuInstantKamehameha].into_iter().any(held);
+    CHARGE_KEY.store(beam || technique, Ordering::Relaxed);
+    fight_keys_in(goku, &down);
+    crate::controls::duel_keys(goku, &down);
+    let axis = |plus: &[u8], minus: &[u8]| -> f32 {
+        if !free {
+            return 0.0;
+        }
+        f32::from(u8::from(plus.iter().any(|&k| down(k)))) - f32::from(u8::from(minus.iter().any(|&k| down(k))))
+    };
+    let [ahead, back, left, right] = crate::keys::walking();
+    let fast = if free && down(0x10) { 2.5 } else { 1.0 };
+    let v = [axis(&[right, 0x27], &[left, 0x25]) * fast, axis(&[ahead, 0x26], &[back, 0x28]) * fast, axis(&[0x20], &[0x11]) * fast];
+    for (a, x) in MOVE_KEYS.iter().zip(v) {
+        a.store(x.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The keyboard's moving keys (see [`move_keys_in`]): right, forward, up.
+pub fn move_keys() -> (f32, f32, f32) {
+    let f = |i: usize| f32::from_bits(MOVE_KEYS[i].load(Ordering::Relaxed));
+    (f(0), f(1), f(2))
+}
+
 /// The look our drawing shows (the renderers ask each frame): an index of [`GOJO_LOOKS`], or past them SUKUNA's
-/// (`GOJO_LOOKS.len() + i`) while SKIN SUKUNA is on and its model is there.
+/// (`GOJO_LOOKS.len() + i`) while SKIN SUKUNA is on and its model is there, or past those GOKU's forms, then BT3's models
+/// of them.
 pub fn gojo_look() -> usize {
+    if is_set(Feature::GokuSkin) {
+        if let Some(look) = look_of(goku_shown()) {
+            return look;
+        }
+    }
     if is_set(Feature::SukunaSkin) {
         let i = SUKUNA_LOOK.load(Ordering::Relaxed) as usize;
         if sukuna_look_path(i).is_some() {
             return GOJO_LOOKS.len() + i;
         }
     }
+    gojos_own_look()
+}
+
+/// GOJO's own look, whoever is played: the menu's line asked [`gojo_look`] and went past the end of his looks while
+/// another character was on (13/12, found by the menu's film).
+fn gojos_own_look() -> usize {
     let at = GOJO_LOOK.load(Ordering::Relaxed);
     if at != u32::MAX {
         return at as usize;
@@ -905,6 +1414,10 @@ pub fn gojo_look() -> usize {
 
 /// The model file of look `i` (its variable's value), if named.
 pub fn gojo_look_path(i: usize) -> Option<std::ffi::OsString> {
+    if i >= GOJO_LOOKS.len() + SUKUNA_LOOKS.len() {
+        let i = i - GOJO_LOOKS.len() - SUKUNA_LOOKS.len();
+        return if i < GOKU_FORMS.len() { goku_form_path(i) } else { bt3_form_path(i - GOKU_FORMS.len()) };
+    }
     if i >= GOJO_LOOKS.len() {
         return sukuna_look_path(i - GOJO_LOOKS.len());
     }
@@ -926,11 +1439,11 @@ fn next_look(from: usize, step: i32, there: impl Fn(usize) -> bool) -> usize {
 }
 
 pub(crate) fn step_gojo_look(step: i32) {
-    GOJO_LOOK.store(next_look(gojo_look(), step, gojo_look_there) as u32, Ordering::Relaxed);
+    GOJO_LOOK.store(next_look(gojos_own_look(), step, gojo_look_there) as u32, Ordering::Relaxed);
 }
 
 pub(crate) fn gojo_look_label() -> String {
-    let at = gojo_look();
+    let at = gojos_own_look();
     if (0..GOJO_LOOKS.len()).filter(|&i| gojo_look_there(i)).count() <= 1 {
         return format!("{} (ONLY MODEL READY)", GOJO_LOOKS[at].0);
     }
@@ -1245,11 +1758,11 @@ pub fn take_world() -> u32 {
 }
 
 pub(crate) fn ask_fun(a: FunAction) {
-    FUN.fetch_or(1 << a as u32, Ordering::Relaxed);
+    FUN.fetch_or(1u64 << a as u32, Ordering::Relaxed);
 }
 
 /// The fun actions asked for, once per request (bits: `1 << FunAction as u32`).
-pub fn take_fun() -> u32 {
+pub fn take_fun() -> u64 {
     if !crate::enabled() {
         return 0;
     }
@@ -1527,6 +2040,37 @@ pub(crate) fn reset() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_shoulders_held_recharge_and_a_third_button_does_not() {
+        let mut since = None;
+        assert!(!recharge_step(true, &mut since, 1_000) && !recharge_step(true, &mut since, 1_200));
+        assert!(recharge_step(true, &mut since, 1_250) && recharge_step(true, &mut since, 9_000));
+        // Another button, or one let go: at once, and the wait again.
+        assert!(!recharge_step(false, &mut since, 9_016) && !recharge_step(true, &mut since, 9_032));
+        assert!(recharge_step(true, &mut since, 9_300));
+    }
+
+
+    #[test]
+    fn the_fight_s_keys_keep_what_they_were_when_pressed() {
+        use crate::remote::{KI, STRIKE, VOLLEY};
+        let keys = |held: &'static [u8]| {
+            fight_keys_in(true, &|k| held.contains(&k));
+            FIGHT_KEYS.load(Ordering::Relaxed)
+        };
+        assert_eq!(keys(&[0x57]), KI);
+        assert_eq!(keys(&[]), 0);
+        assert_eq!((keys(&[0x57, 0x10]), keys(&[0x57])), (VOLLEY, VOLLEY), "Shift let go first");
+        assert_eq!((keys(&[]), keys(&[0x57, 0x11])), (0, 0), "Ctrl+W is KIAI's");
+        // V alone is INSTANT TRANSMISSION's, until he fights.
+        assert_eq!((keys(&[]), keys(&[0x56]), keys(&[0x56, 0x11]), keys(&[0x56])), (0, 0, STRIKE, STRIKE));
+        assert_eq!((keys(&[]), keys(&[0x01])), (0, 0));
+        set_fighting(true);
+        assert_eq!((keys(&[0x56]), keys(&[]), keys(&[0x01])), (STRIKE, 0, STRIKE));
+        set_fighting(false);
+        keys(&[]);
+    }
 
     #[test]
     fn features_switch_and_reset() {

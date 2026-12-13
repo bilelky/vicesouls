@@ -273,13 +273,18 @@ impl ModMenu {
 
     /// Records the copy of the box onto `back` (in the copy-destination state), only while the menu is open.
     fn draw(&mut self, host: &Host, list: &ID3D12GraphicsCommandList, back: &ID3D12Resource, (width, height): (u32, u32), format: DXGI_FORMAT) {
-        if self.failed || !larp_modmenu::enabled() || !larp_modmenu::is_open() {
+        if self.failed || !larp_modmenu::enabled() {
             return;
         }
-        if let Some(line) = fps_text() {
+        let open = larp_modmenu::is_open();
+        if !open && !larp_modmenu::clock_wanted() {
+            return;
+        }
+        if open && let Some(line) = fps_text() {
             larp_modmenu::set_status(&line);
         }
-        let Some(view) = larp_modmenu::view() else { return };
+        // Closed: the clock's line alone (the log's time on screen, the player's videos read against the log).
+        let Some(view) = (if open { larp_modmenu::view() } else { larp_modmenu::clock_view() }) else { return };
         // The largest multiple that fits, at most the setting's.
         let base = (height / 540).max(1);
         let mut scale = (base * view.scale.clamp(1, 4)).max(1);
@@ -301,7 +306,7 @@ impl ModMenu {
             self.painted = view.generation;
             buffers.write(&view);
         }
-        let (w, h) = size(scale);
+        let (w, h) = if open { size(scale) } else { ((12 * CELL.0 + 2 * RIM) * scale, (CELL.1 + 2 * RIM) * scale) };
         let (w, h) = (w.min(width), h.min(height));
         let margin = 16 * base;
         let x = match view.anchor {
@@ -309,7 +314,7 @@ impl ModMenu {
             Anchor::Center => (width - w) / 2,
             Anchor::Right => width.saturating_sub(w + margin),
         };
-        let y = ((height - h) / 6).min(height - h);
+        let y = if open { ((height - h) / 6).min(height - h) } else { margin.min(height - h) };
         // SAFETY: an open list and live resources; the box lies within both.
         unsafe {
             if std::mem::take(&mut buffers.fresh) {
@@ -346,7 +351,7 @@ static MENU: Mutex<Option<ModMenu>> = Mutex::new(None);
 /// Whether [`draw`] has something to put on this picture: the menu open, or GOJO's crosshair wanted (one cached check
 /// while `LARP_MOD_MENU` is unset). The presents move the back buffer to the copy-destination state only then.
 pub(crate) fn shown() -> bool {
-    larp_modmenu::enabled() && (larp_modmenu::is_open() || crosshair_wanted())
+    larp_modmenu::enabled() && (larp_modmenu::is_open() || larp_modmenu::clock_wanted() || crosshair_wanted() || larp_modmenu::hud::wanted())
 }
 
 /// Records the copy of the menu's box onto `back` (in the copy-destination state, left there), only while the menu is
@@ -359,6 +364,7 @@ pub(crate) fn draw(host: &Host, list: &ID3D12GraphicsCommandList, back: &ID3D12R
     if crosshair_wanted() {
         draw_crosshair(host, list, back, size, format);
     }
+    draw_gauges(host, list, back, size, format);
     if !larp_modmenu::is_open() {
         return;
     }
@@ -467,6 +473,73 @@ fn draw_crosshair(host: &Host, list: &ID3D12GraphicsCommandList, back: &ID3D12Re
     }
 }
 
+/// The gauges' plain colours (`larp_modmenu::hud::COLOURS`): a band of each, this wide and high, in one buffer.
+const BAND: (u32, u32) = (1_024, 32);
+
+/// As the crosshair's: the buffer made once for a swap chain's format, and a format it could not be made for.
+static BANDS: Mutex<(Option<Crosshair>, Option<DXGI_FORMAT>)> = Mutex::new((None, None));
+
+fn bands(host: &Host, format: DXGI_FORMAT) -> Option<Crosshair> {
+    let colours: Vec<Vec<u8>> = larp_modmenu::hud::COLOURS.iter().map(|&c| pixel(format, c)).collect::<Option<_>>()?;
+    let pitch = (BAND.0 * colours[0].len() as u32).next_multiple_of(256);
+    let mut rows = Vec::with_capacity((pitch * BAND.1) as usize * colours.len());
+    for c in &colours {
+        let mut row = c.repeat(BAND.0 as usize);
+        row.resize(pitch as usize, 0);
+        rows.extend(row.repeat(BAND.1 as usize));
+    }
+    let (upload, at) = host.upload_buffer(crate::hostmem::Pool::Upload, rows.len() as u64)?;
+    // SAFETY: a mapped upload buffer of `rows`' size, just made, not yet read by the card.
+    unsafe { std::ptr::copy_nonoverlapping(rows.as_ptr(), at, rows.len()) };
+    Some(Crosshair { format, pitch, upload })
+}
+
+/// GOKU's gauges (`larp_modmenu::hud`) onto `back` (in the copy-destination state), by copies of plain colours.
+fn draw_gauges(host: &Host, list: &ID3D12GraphicsCommandList, back: &ID3D12Resource, (width, height): (u32, u32), format: DXGI_FORMAT) {
+    let boxes = larp_modmenu::hud::boxes(width, height);
+    if boxes.is_empty() {
+        return;
+    }
+    let mut held = BANDS.lock().unwrap_or_else(|e| e.into_inner());
+    if held.1 == Some(format) {
+        return;
+    }
+    if held.0.as_ref().is_none_or(|c| c.format != format) {
+        // The old one may still be read by a frame in flight: kept, as the crosshair's.
+        std::mem::forget(held.0.take());
+        held.0 = bands(host, format);
+        if held.0.is_none() {
+            tracing::warn!(?format, "mod menu: no gauges for this swap chain's format; not drawn");
+            held.1 = Some(format);
+            return;
+        }
+    }
+    let Some(c) = &held.0 else { return };
+    let rows = BAND.1 * larp_modmenu::hud::COLOURS.len() as u32;
+    for (x, y, w, h, colour) in boxes {
+        let top = colour as u32 * BAND.1;
+        for left in (0..w).step_by(BAND.0 as usize) {
+            // SAFETY: as the crosshair's copies; the box lies within one colour's band and within the picture.
+            unsafe {
+                let from = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&c.upload),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT { Offset: 0, Footprint: D3D12_SUBRESOURCE_FOOTPRINT { Format: format, Width: BAND.0, Height: rows, Depth: 1, RowPitch: c.pitch } },
+                    },
+                };
+                let to = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(back),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                let part = D3D12_BOX { left: 0, top, front: 0, right: (w - left).min(BAND.0), bottom: top + h.min(BAND.1), back: 1 };
+                list.CopyTextureRegion(&to, x + left, y, 0, &from, Some(&part));
+            }
+        }
+    }
+}
+
 /// The title's frames presented so far (counted at the host's present and at frame generation's for the title's own
 /// picture): the menu's diagnostics line ([`fps_text`]).
 static FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -549,7 +622,7 @@ pub(crate) fn draw_models(host: &Host, list: &ID3D12GraphicsCommandList, back: &
         }
     }
     let in_scene = crate::inscene::drew_lately();
-    let wants_model = std::env::var_os("LARP_MOD_MODEL").is_some() && !scene.skeletons.is_empty() && !in_scene;
+    let wants_model = larp_modmenu::characters::first_model().is_some() && !scene.skeletons.is_empty() && !in_scene;
     // Another look chosen since: its model read anew (the old one is left alone, the card may still draw with it).
     static LOOK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(usize::MAX);
     let look = larp_modmenu::features::gojo_look();
@@ -628,6 +701,44 @@ mod tests {
                 assert!(white && x <= w / 2 && w / 2 < x + bw && y <= h / 2 && h / 2 < y + bh);
                 assert_eq!((bw, bh), (2 * (h / 720), 2 * (h / 720)));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod film {
+    use super::*;
+
+    /// A walk through the menu as it is drawn, off the game: `LARP_MENU_FILM` names the folder of its frames (raw, four
+    /// bytes a pixel, `size.txt` beside them), `LARP_MENU_WALK` the buttons, a letter each (U D L R, S select, B back, T
+    /// open or close, W wait). `tools/menu-film.py` makes the pictures and the video.
+    #[test]
+    #[ignore = "writes a film: needs LARP_MENU_FILM"]
+    fn a_walk_through_the_menu() {
+        use larp_modmenu::Event as E;
+        use std::io::Write;
+        let folder = std::path::PathBuf::from(std::env::var_os("LARP_MENU_FILM").expect("LARP_MENU_FILM"));
+        let walk = std::env::var("LARP_MENU_WALK").unwrap_or_else(|_| "TWDSB".to_owned());
+        std::fs::create_dir_all(&folder).unwrap();
+        let (width, height) = size(2);
+        std::fs::write(folder.join("size.txt"), format!("{width} {height}")).unwrap();
+        let mut out = std::io::BufWriter::new(std::fs::File::create(folder.join("frames.bgra")).unwrap());
+        for c in walk.chars() {
+            match c {
+                'U' => larp_modmenu::handle(E::Up),
+                'D' => larp_modmenu::handle(E::Down),
+                'L' => larp_modmenu::handle(E::Left),
+                'R' => larp_modmenu::handle(E::Right),
+                'S' => larp_modmenu::handle(E::Select),
+                'B' => larp_modmenu::handle(E::Back),
+                'T' => larp_modmenu::handle(E::Toggle),
+                _ => {}
+            }
+            let picture = match larp_modmenu::view() {
+                Some(v) => painted(&v, 2, DXGI_FORMAT_B8G8R8A8_UNORM, (width * 4) as usize).unwrap(),
+                None => vec![0; (width * height * 4) as usize],
+            };
+            out.write_all(&picture).unwrap();
         }
     }
 }

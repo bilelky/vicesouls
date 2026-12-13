@@ -488,6 +488,45 @@ pub fn reach_soft(skeleton: &mut [[f32; 3]; JOINTS.len()], right: bool, grip: &G
     }
 }
 
+/// LOCAL (VICE SOULS, 12/12/2026): a character posed by rotations: the world rotation of each joint's bone (the `vs64`
+/// frames of [`crate::skel::Skeleton::vs64`]) and where the pelvis is; the drawing finds the other joints from the
+/// model's own bones. What the positions cannot tell (a forearm's or a foot's twist) comes with it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turned {
+    pub rotations: [[f32; 4]; JOINTS.len()],
+    /// The joints not at their model's own place in their parent's frame, and where they are there.
+    pub moved: Vec<(u8, [f32; 3])>,
+    pub root: [f32; 3],
+    /// How much of the clip is drawn over the title's pose (0 to 1), as the skeleton's positions have it.
+    pub weight: f32,
+    /// The turns of the body's own nodes (world), for a model that has its own ([`crate::nodes`]), and their share.
+    pub nodes: Option<(Vec<[f32; 4]>, f32)>,
+    /// The face it has, for a model that has several.
+    pub face: crate::nodes::Face,
+    /// The title's own pose it comes over or leaves, whole, while it does not cover it: the skeleton has both mixed, joint
+    /// by joint, which is no pose of any body.
+    pub over: Option<Box<[[f32; 3]; JOINTS.len()]>>,
+}
+
+/// Whether the clips' rotations are drawn: `LARP_MOD_ROTATIONS` (1 unless it says 0), then as the menu set it.
+static ROTATIONS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+pub fn rotations_on() -> bool {
+    use std::sync::atomic::Ordering;
+    match ROTATIONS.load(Ordering::Relaxed) {
+        2 => {
+            let on = std::env::var("LARP_MOD_ROTATIONS").map_or(true, |v| v.trim() != "0");
+            ROTATIONS.store(u8::from(on), Ordering::Relaxed);
+            on
+        }
+        v => v == 1,
+    }
+}
+
+pub fn set_rotations(on: bool) {
+    ROTATIONS.store(u8::from(on), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The camera drawn on screen and the marks to draw, in the title's world (metres, z up).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
@@ -504,16 +543,25 @@ pub struct Scene {
     pub marks: Vec<[f32; 4]>,
     /// Each guard's joints, in the order of [`JOINTS`] (world positions; a joint not found is NaN).
     pub skeletons: Vec<[[f32; 3]; JOINTS.len()]>,
+    /// LOCAL (VICE SOULS, 12/12): for each of `skeletons`, the rotations of the clip drawn on it when it carries some
+    /// (a version 2 file) and [`rotations_on`]; `None`, or the list short: the joints' positions alone, as before.
+    pub turned: Vec<Option<Turned>>,
     /// GOJO SATORU's techniques (04/12): glowing shapes drawn in the title's scene, before its bloom, each
     /// [`ORB_FLOATS`] floats: centre (world), radius (metres), colour (linear RGB), strength, then its look ([`ORB_BLUE`],
     /// [`ORB_RED`], [`ORB_PURPLE`], [`ORB_RING`]), seconds since its technique began (what moves its pattern), how
     /// flat it is along its axis (1: round), 0, and that axis (world, unit; zero: up), 0.
     pub orbs: Vec<[f32; ORB_FLOATS]>,
+    /// The layered effects (12/12, [`crate::vfx`]): their textured squares, far to near.
+    pub cards: Vec<crate::vfx::Quad>,
     /// SUKUNA's rigid models (11/12): each an index of [`crate::props::PROPS`] and its matrix (world).
     pub props: Vec<crate::props::Placed>,
     /// Characters of ours with no character of the title under them (Mahoraga): an index of
     /// [`crate::props::PROPS`] (a skinned model) and its joints (world).
     pub puppets: Vec<(u32, [[f32; 3]; JOINTS.len()])>,
+    /// For each of `puppets`, as [`Scene::turned`] (the list short: none).
+    pub puppets_turned: Vec<Option<Turned>>,
+    /// Models playing a recorded motion of their own (12/12, DRAGON FIST's dragon).
+    pub morphs: Vec<crate::morphs::Morph>,
     /// GET_FRAME_COUNT when the scene was read (04/12: which of the title's frames it is; 0 unknown).
     pub frame: u32,
 }
@@ -857,8 +905,8 @@ pub fn complete(skeleton: &mut [[f32; 3]; JOINTS.len()]) -> Option<u64> {
 static SCENES: Mutex<Scenes> = Mutex::new(Scenes { kept: std::collections::VecDeque::new(), passes: 0, at_last_draw: 0, drawn: 0, tags: Tags::new(), stats: Stats::new() });
 
 struct Scenes {
-    kept: std::collections::VecDeque<(Instant, Scene)>,
-    /// Scenes written since the start.
+    kept: std::collections::VecDeque<Kept>,
+    /// The title's frames written since the start (a scene whose frame is unknown counts for one).
     passes: u64,
     /// `passes` when [`current`] last answered.
     at_last_draw: u64,
@@ -866,6 +914,37 @@ struct Scenes {
     drawn: u64,
     tags: Tags,
     stats: Stats,
+}
+
+/// One of the title's frames: its last scene, and the camera its first one read.
+///
+/// The scripts' passes of a frame do not all see the same thing (the player's session of 13/12, his character 1.5 times
+/// larger for one picture, several times a second, in fast flight at 32 m/s): most run once the title has moved its
+/// characters and before it moves its camera, some after both. The first camera of a frame is always the frame before's;
+/// the last one was sometimes the frame's own, a step ahead of the joints it was drawn with.
+struct Kept {
+    at: Instant,
+    scene: Scene,
+    first: Eye,
+    /// The camera, the body, moved between two passes of this frame.
+    eye_moved: bool,
+    body_moved: bool,
+}
+
+/// A scene's camera alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Eye {
+    frame: u32,
+    camera: [f32; 3],
+    rotation: [f32; 3],
+    fov: f32,
+    near: f32,
+}
+
+impl Eye {
+    fn of(s: &Scene) -> Eye {
+        Eye { frame: s.frame, camera: s.camera, rotation: s.rotation, fov: s.fov, near: s.near }
+    }
 }
 
 /// What [`peek`] answered, summed and logged every 5 s while the models are drawn (05/12: GOJO still shook under Darner
@@ -882,9 +961,12 @@ struct Stats {
     /// Frames between the newest scene and the one drawn, summed, and the most.
     behind: i64,
     behind_most: i32,
-    /// Pictures whose jitter was (0, 0); distinct scenes written meanwhile.
+    /// Pictures whose jitter was (0, 0).
     no_jitter: u32,
-    passes_at: u64,
+    /// Distinct scenes written; frames whose camera, whose body, moved between two of their passes.
+    scenes: u32,
+    eye_moved: u32,
+    body_moved: u32,
     /// Pictures drawn with the camera of the scene [`camera_lead`] frames after their joints' scene; with that camera
     /// guessed, its pass not written yet.
     camera_next: u32,
@@ -893,12 +975,13 @@ struct Stats {
 
 impl Stats {
     const fn new() -> Stats {
-        Stats { since: None, pictures: 0, told: 0, found: 0, guessed: 0, fallback: 0, behind: 0, behind_most: 0, no_jitter: 0, passes_at: 0, camera_next: 0, camera_guessed: 0 }
+        Stats { since: None, pictures: 0, told: 0, found: 0, guessed: 0, fallback: 0, behind: 0, behind_most: 0, no_jitter: 0, scenes: 0, eye_moved: 0, body_moved: 0, camera_next: 0, camera_guessed: 0 }
     }
 }
 
-/// How many scenes are kept: [`delay`] at most for [`pick`], and the title's frames of the last few pictures for
-/// [`Tags`] (a frame often has two or three scenes: the techniques' shapes move between the scripts' passes).
+/// How many of the title's frames are kept: [`delay`] at most for [`pick`], and those of the last few pictures for
+/// [`Tags`]. Frames and not scenes since 13/12: with an aura, sparks and a camera that moves, a frame has up to thirty
+/// scenes (3 000 to 4 000 for 150 pictures in the player's session) and a single one pushed out those still to be drawn.
 /// 32 since 05/12: the scenes are taken where the pictures are drawn, a frame or two after they were recorded.
 const KEPT: usize = 32;
 
@@ -1013,31 +1096,50 @@ pub fn enabled() -> bool {
 
 /// The game adapter's scene of this pass. The scripts' passes run several times a frame (session
 /// 2026-12-03_20-09-50_michael-scene: three or more between most presents) and read the same frame then: a scene equal
-/// to the newest only makes it fresh again, so that the kept scenes, [`delay`] and the count of passes are the title's
-/// frames.
+/// to the newest only makes it fresh again, another of the same frame takes its place ([`Kept`]), so that those kept,
+/// [`delay`] and the count of passes are the title's frames.
 pub fn set(scene: Scene) {
-    let mut s = SCENES.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(newest) = s.kept.back_mut()
-        && newest.1 == scene
-    {
-        newest.0 = Instant::now();
-        return;
+    SCENES.lock().unwrap_or_else(|e| e.into_inner()).put(scene);
+}
+
+impl Scenes {
+    fn put(&mut self, scene: Scene) {
+        let newest = self.kept.back_mut();
+        if let Some(k) = newest {
+            if k.scene == scene {
+                k.at = Instant::now();
+                return;
+            }
+            if is_cut(&k.scene, &scene) {
+                tracing::info!(from = ?k.scene.camera, to = ?scene.camera, frame_from = k.scene.frame, frame_to = scene.frame, "mod menu: a cut (a teleport, a jump of the camera or of the frame count): the frame each picture shows is learnt again");
+                self.tags = Tags::new();
+            }
+        }
+        if traced() {
+            let pelvis = scene.skeletons.first().map_or([f32::NAN; 3], |k| k[0]);
+            tracing::info!(target: "darner::modtrace", seq = self.passes + 1, frame = scene.frame, us = since_start_us(), camera = ?scene.camera, yaw = scene.rotation[2], pitch = scene.rotation[0], ?pelvis, "set");
+        }
+        self.stats.scenes += 1;
+        if let Some(k) = self.kept.back_mut().filter(|k| scene.frame != 0 && k.scene.frame == scene.frame) {
+            // Another pass of the same frame: its scene is the newest, its camera stays the first.
+            let off = |a: &[f32; 3], b: &[f32; 3]| (0..3).any(|i| (a[i] - b[i]).abs() > 0.01);
+            if !k.eye_moved && off(&k.first.camera, &scene.camera) {
+                k.eye_moved = true;
+                self.stats.eye_moved += 1;
+            }
+            if !k.body_moved && k.scene.skeletons.first().zip(scene.skeletons.first()).is_some_and(|(a, b)| off(&a[0], &b[0])) {
+                k.body_moved = true;
+                self.stats.body_moved += 1;
+            }
+            (k.at, k.scene) = (Instant::now(), scene);
+            return;
+        }
+        if self.kept.len() == KEPT {
+            self.kept.pop_front();
+        }
+        self.kept.push_back(Kept { at: Instant::now(), first: Eye::of(&scene), scene, eye_moved: false, body_moved: false });
+        self.passes += 1;
     }
-    if let Some(newest) = s.kept.back()
-        && is_cut(&newest.1, &scene)
-    {
-        tracing::info!(from = ?newest.1.camera, to = ?scene.camera, frame_from = newest.1.frame, frame_to = scene.frame, "mod menu: a cut (a teleport, a jump of the camera or of the frame count): the frame each picture shows is learnt again");
-        s.tags = Tags::new();
-    }
-    if traced() {
-        let pelvis = scene.skeletons.first().map_or([f32::NAN; 3], |k| k[0]);
-        tracing::info!(target: "darner::modtrace", seq = s.passes + 1, frame = scene.frame, us = since_start_us(), camera = ?scene.camera, yaw = scene.rotation[2], pitch = scene.rotation[0], ?pelvis, "set");
-    }
-    if s.kept.len() == KEPT {
-        s.kept.pop_front();
-    }
-    s.kept.push_back((Instant::now(), scene));
-    s.passes += 1;
 }
 
 /// The camera moving more than this between two of the scripts' frames is a cut (a teleport, a scripted camera): the
@@ -1072,12 +1174,11 @@ pub fn since_start_us() -> u64 {
 /// and the one drawn has something to draw. Also how many passes were written since the last answer.
 pub fn current() -> Option<(Scene, u64)> {
     let mut s = SCENES.lock().unwrap_or_else(|e| e.into_inner());
-    let (newest, _) = s.kept.back()?;
-    if newest.elapsed() >= FRESH {
+    if s.kept.back()?.at.elapsed() >= FRESH {
         return None;
     }
     let back = delay().min(s.kept.len() - 1);
-    let scene = s.kept[s.kept.len() - 1 - back].1.clone();
+    let scene = s.kept[s.kept.len() - 1 - back].scene.clone();
     let since = s.passes - s.at_last_draw;
     s.at_last_draw = s.passes;
     (!(scene.marks.is_empty() && scene.skeletons.is_empty()) && scene.fov > 1.0 && scene.fov < 170.0).then_some((scene, since))
@@ -1117,7 +1218,7 @@ fn jitter_key(jitter: [f32; 2]) -> (i32, i32) {
 /// jumped onto the bonnet for a frame and back).
 pub fn identify(jitter: [f32; 2]) -> Shown {
     let mut s = SCENES.lock().unwrap_or_else(|e| e.into_inner());
-    let newest = s.kept.back().filter(|k| k.0.elapsed() < FRESH).map_or(0, |k| k.1.frame);
+    let newest = s.kept.back().filter(|k| k.at.elapsed() < FRESH).map_or(0, |k| k.scene.frame);
     // (0, 0) is one of the cycle's values (18 at 1280x720 to 1080p, session 2026-12-04_02-26-42_gojo-up2: left out,
     // the cycle was taken for 17 long and never told anything); with no jitter at all, every key is (0, 0) and the
     // cycle of 1 tells nothing either.
@@ -1137,99 +1238,108 @@ fn frame_of(residue: u32, cycle: u32, newest: u32) -> u32 {
 /// camera read [`camera_lead`] frames after ([`camera_for`]). The frame not written yet (the one after the newest):
 /// guessed from the last step ([`ahead_of`]). No frame told: [`pick`] (the delay after the newest).
 pub fn resolve(shown: Shown) -> Option<Scene> {
-    let mut s = SCENES.lock().unwrap_or_else(|e| e.into_inner());
-    let age = s.kept.back()?.0.elapsed();
-    if age >= FRESH {
-        return None;
-    }
-    let newest_frame = s.kept.back()?.1.frame;
-    let len = s.kept.len();
-    let found = shown.frame.and_then(|f| s.kept.iter().rposition(|k| k.1.frame == f));
-    let guessed = match shown.frame {
-        Some(f) if found.is_none() && f == newest_frame.wrapping_add(1) => {
-            let before = s.kept.iter().rev().find(|k| k.1.frame == newest_frame.wrapping_sub(1));
-            before.and_then(|b| ahead_of(&b.1, &s.kept[len - 1].1))
-        }
-        _ => None,
-    };
-    let back = match (found, &guessed) {
-        (Some(i), _) => len - 1 - i,
-        (None, Some(_)) => 0,
-        // The picture's own frame is not kept (a quarter of them in the player's session of 11/12: what stands still
-        // shook whenever the view moved): the kept scene of the nearest frame, not one picked by the delay.
-        (None, None) => match shown.frame.filter(|f| *f != 0) {
-            Some(f) => {
-                let near = s.kept.iter().enumerate().filter(|k| k.1.1.frame != 0).min_by_key(|k| (i64::from(k.1.1.frame) - i64::from(f)).abs());
-                near.map_or_else(|| pick(s.passes, len.min(delay() + 1), delay(), s.drawn), |k| len - 1 - k.0)
-            }
-            None => pick(s.passes, len.min(delay() + 1), delay(), s.drawn),
-        },
-    };
-    s.drawn = s.passes - back as u64;
-    let was_guessed = guessed.is_some();
-    let mut scene = match guessed {
-        Some(g) => g,
-        None => s.kept[len - 1 - back].1.clone(),
-    };
-    let lead = camera_lead();
-    let camera = if lead == 0 || scene.frame == 0 { None } else { camera_for(s.kept.iter().rev().map(|k| &k.1), scene.frame.wrapping_add(lead)) };
-    let (camera_next, camera_guessed) = match camera {
-        Some((c, guessed)) => {
-            (scene.camera, scene.rotation, scene.fov, scene.near) = (c.camera, c.rotation, c.fov, c.near);
-            (!guessed, guessed)
-        }
-        None => (false, false),
-    };
-    {
-        let (passes, keys, votes) = (s.passes, s.tags.keys.len(), s.tags.votes);
-        let drawn_frame = scene.frame;
-        let st = &mut s.stats;
-        let since = *st.since.get_or_insert_with(Instant::now);
-        st.pictures += 1;
-        st.found += u32::from(found.is_some());
-        st.guessed += u32::from(was_guessed);
-        st.fallback += u32::from(!was_guessed && found.is_none());
-        st.no_jitter += u32::from(jitter_key(shown.jitter) == (0, 0));
-        // Frames the scene drawn is behind the newest where it is drawn (-1: guessed ahead of it).
-        let behind = if drawn_frame == 0 || newest_frame == 0 { 0 } else { newest_frame.wrapping_sub(drawn_frame) as i32 };
-        st.behind += i64::from(behind);
-        st.behind_most = st.behind_most.max(behind);
-        st.camera_next += u32::from(camera_next);
-        st.camera_guessed += u32::from(camera_guessed);
-        if since.elapsed() >= Duration::from_secs(5) {
-            tracing::info!(
-                pictures = st.pictures,
-                told = st.told,
-                found = st.found,
-                guessed = st.guessed,
-                fallback = st.fallback,
-                no_jitter = st.no_jitter,
-                cycle = keys,
-                votes,
-                scenes = passes - st.passes_at,
-                behind_mean = st.behind as f32 / st.pictures.max(1) as f32,
-                frame_back = frame_back(),
-                behind_most = st.behind_most,
-                camera_next = st.camera_next,
-                camera_guessed = st.camera_guessed,
-                camera_lead = lead,
-                "mod menu: our models' frames, last 5 s (told: the jitter said which frame; found: kept where drawn; guessed: one ahead; fallback: the delay; camera_next: the camera read at the next frame's pass; camera_guessed: that pass not written yet)"
-            );
-            *st = Stats { passes_at: passes, ..Stats::new() };
-        }
-    }
-    if traced() {
-        tracing::info!(target: "darner::modtrace", seq = s.passes - back as u64, newest = s.passes, newest_age_us = age.as_micros() as u64, us = since_start_us(), frame = scene.frame, newest_frame, jx = shown.jitter[0], jy = shown.jitter[1], told = shown.frame.is_some(), found = found.is_some(), guessed = was_guessed, camera_next, camera_guessed, "draw");
-    }
-    (!(scene.skeletons.is_empty() && scene.orbs.is_empty()) && scene.fov > 1.0 && scene.fov < 170.0).then_some(scene)
+    SCENES.lock().unwrap_or_else(|e| e.into_inner()).drawn_for(shown)
 }
 
-/// The camera read at frame `wanted`'s pass, from `kept` (newest first): that pass's own (false), else, when `wanted`
+impl Scenes {
+    fn drawn_for(&mut self, shown: Shown) -> Option<Scene> {
+        let s = self;
+        let age = s.kept.back()?.at.elapsed();
+        if age >= FRESH {
+            return None;
+        }
+        let newest_frame = s.kept.back()?.scene.frame;
+        let len = s.kept.len();
+        let found = shown.frame.and_then(|f| s.kept.iter().rposition(|k| k.scene.frame == f));
+        let guessed = match shown.frame {
+            Some(f) if found.is_none() && f == newest_frame.wrapping_add(1) => {
+                let before = s.kept.iter().rev().find(|k| k.scene.frame == newest_frame.wrapping_sub(1));
+                before.and_then(|b| ahead_of(&b.scene, &s.kept[len - 1].scene))
+            }
+            _ => None,
+        };
+        let back = match (found, &guessed) {
+            (Some(i), _) => len - 1 - i,
+            (None, Some(_)) => 0,
+            // The picture's own frame is not kept (a quarter of them in the player's session of 11/12: what stands still
+            // shook whenever the view moved): the kept scene of the nearest frame, not one picked by the delay.
+            (None, None) => match shown.frame.filter(|f| *f != 0) {
+                Some(f) => {
+                    let near = s.kept.iter().enumerate().filter(|k| k.1.scene.frame != 0).min_by_key(|k| (i64::from(k.1.scene.frame) - i64::from(f)).abs());
+                    near.map_or_else(|| pick(s.passes, len.min(delay() + 1), delay(), s.drawn), |k| len - 1 - k.0)
+                }
+                None => pick(s.passes, len.min(delay() + 1), delay(), s.drawn),
+            },
+        };
+        s.drawn = s.passes - back as u64;
+        let was_guessed = guessed.is_some();
+        let mut scene = match guessed {
+            Some(g) => g,
+            None => s.kept[len - 1 - back].scene.clone(),
+        };
+        let lead = camera_lead();
+        let camera = if lead == 0 || scene.frame == 0 { None } else { camera_for(s.kept.iter().rev().map(|k| &k.first), scene.frame.wrapping_add(lead)) };
+        let (camera_next, camera_guessed) = match camera {
+            Some((c, guessed)) => {
+                (scene.camera, scene.rotation, scene.fov, scene.near) = (c.camera, c.rotation, c.fov, c.near);
+                (!guessed, guessed)
+            }
+            None => (false, false),
+        };
+        {
+            let (keys, votes) = (s.tags.keys.len(), s.tags.votes);
+            let drawn_frame = scene.frame;
+            let st = &mut s.stats;
+            let since = *st.since.get_or_insert_with(Instant::now);
+            st.pictures += 1;
+            st.found += u32::from(found.is_some());
+            st.guessed += u32::from(was_guessed);
+            st.fallback += u32::from(!was_guessed && found.is_none());
+            st.no_jitter += u32::from(jitter_key(shown.jitter) == (0, 0));
+            // Frames the scene drawn is behind the newest where it is drawn (-1: guessed ahead of it).
+            let behind = if drawn_frame == 0 || newest_frame == 0 { 0 } else { newest_frame.wrapping_sub(drawn_frame) as i32 };
+            st.behind += i64::from(behind);
+            st.behind_most = st.behind_most.max(behind);
+            st.camera_next += u32::from(camera_next);
+            st.camera_guessed += u32::from(camera_guessed);
+            if since.elapsed() >= Duration::from_secs(5) {
+                tracing::info!(
+                    pictures = st.pictures,
+                    told = st.told,
+                    found = st.found,
+                    guessed = st.guessed,
+                    fallback = st.fallback,
+                    no_jitter = st.no_jitter,
+                    cycle = keys,
+                    votes,
+                    scenes = st.scenes,
+                    eye_moved = st.eye_moved,
+                    body_moved = st.body_moved,
+                    behind_mean = st.behind as f32 / st.pictures.max(1) as f32,
+                    frame_back = frame_back(),
+                    behind_most = st.behind_most,
+                    camera_next = st.camera_next,
+                    camera_guessed = st.camera_guessed,
+                    camera_lead = lead,
+                    "mod menu: our models' frames, last 5 s (told: the jitter said which frame; found: kept where drawn; guessed: one ahead; fallback: the delay; camera_next: the camera read at the next frame's pass; camera_guessed: that pass not written yet; eye_moved, body_moved: frames whose passes saw two of them)"
+                );
+                *st = Stats::new();
+            }
+        }
+        if traced() {
+            tracing::info!(target: "darner::modtrace", seq = s.passes - back as u64, newest = s.passes, newest_age_us = age.as_micros() as u64, us = since_start_us(), frame = scene.frame, newest_frame, jx = shown.jitter[0], jy = shown.jitter[1], told = shown.frame.is_some(), found = found.is_some(), guessed = was_guessed, camera_next, camera_guessed, "draw");
+        }
+        (!(scene.skeletons.is_empty() && scene.orbs.is_empty() && scene.cards.is_empty() && scene.morphs.is_empty()) && scene.fov > 1.0 && scene.fov < 170.0).then_some(scene)
+    }
+}
+
+/// The camera read at frame `wanted`'s pass, from `kept` (newest first, each frame's first): that pass's own (false), or the
+/// next one's had the count skipped it (the first read after the joints is theirs, whatever its number); else, when `wanted`
 /// is one or two frames after the newest, the newest's moved on by the step from the frame before it (true); None
 /// without either (or across a cut: more than 3 m or 0.5 rad a frame).
-fn camera_for<'a>(kept: impl Iterator<Item = &'a Scene> + Clone, wanted: u32) -> Option<(Scene, bool)> {
-    if let Some(k) = kept.clone().find(|k| k.frame == wanted) {
-        return Some((k.clone(), false));
+fn camera_for<'a>(kept: impl Iterator<Item = &'a Eye> + Clone, wanted: u32) -> Option<(Eye, bool)> {
+    if let Some(k) = kept.clone().filter(|k| k.frame != 0 && k.frame.wrapping_sub(wanted) <= 2).last() {
+        return Some((*k, false));
     }
     let mut it = kept;
     let last = it.next()?;
@@ -1245,7 +1355,7 @@ fn camera_for<'a>(kept: impl Iterator<Item = &'a Scene> + Clone, wanted: u32) ->
         return None;
     }
     let n = ahead as f32;
-    let mut c = last.clone();
+    let mut c = *last;
     for i in 0..3 {
         c.camera[i] += n * (last.camera[i] - before.camera[i]);
         c.rotation[i] += n * wrap(last.rotation[i] - before.rotation[i]);
@@ -1285,6 +1395,55 @@ fn ahead_of(before: &Scene, last: &Scene) -> Option<Scene> {
             }
         }
     }
+    for (n, b) in next.turned.iter_mut().zip(&before.turned) {
+        let (Some(n), Some(b)) = (n, b) else { continue };
+        for i in 0..3 {
+            let d = n.root[i] - b.root[i];
+            if d.is_finite() && d.abs() < 3.0 {
+                n.root[i] += d;
+            }
+        }
+        for (q, was) in n.rotations.iter_mut().zip(&b.rotations) {
+            // The same step again; a bone turned far in a frame (another clip begun) stays as last seen.
+            if crate::skel::angle(*was, *q) < 40.0 {
+                *q = crate::skel::normalize(crate::skel::mul(crate::skel::mul(*q, crate::skel::conj(*was)), *q));
+            }
+        }
+        if let (Some((q, _)), Some((was, _))) = (&mut n.nodes, &b.nodes) {
+            crate::nodes::ahead(q, was);
+        }
+        if let (Some(o), Some(was)) = (&mut n.over, &b.over) {
+            for (v, w) in o.iter_mut().flatten().zip(was.iter().flatten()) {
+                let d = *v - w;
+                if d.is_finite() && d.abs() < 3.0 {
+                    *v += d;
+                }
+            }
+        }
+    }
+    for (n, b) in next.morphs.iter_mut().zip(&before.morphs) {
+        let d = n.time_s - b.time_s;
+        if n.which == b.which && n.step == b.step && d > 0.0 && d < 0.1 {
+            n.time_s += d;
+            for (x, y) in n.rows.iter_mut().zip(&b.rows) {
+                x[3] += (x[3] - y[3]).clamp(-1.0, 1.0);
+            }
+        }
+    }
+    // The effects' squares are others at each frame: those about him go on with his step.
+    if let Some((now, was)) = last.skeletons.first().zip(before.skeletons.first()).map(|(a, b)| (a[0], b[0])) {
+        let d = [0, 1, 2].map(|i| now[i] - was[i]);
+        if d.iter().all(|v| v.is_finite() && v.abs() < 3.0) {
+            for q in &mut next.cards {
+                let near = |p: &[f32; 3]| (0..3).map(|i| (p[i] - now[i]).powi(2)).sum::<f32>() < 9.0;
+                for p in q.at.iter_mut().chain(&mut q.anchor).filter(|p| near(p)) {
+                    for i in 0..3 {
+                        p[i] += d[i];
+                    }
+                }
+            }
+        }
+    }
     for (n, b) in next.orbs.iter_mut().zip(&before.orbs) {
         for i in 0..3 {
             let d = n[i] - b[i];
@@ -1310,6 +1469,14 @@ fn pick(newest: u64, kept: usize, delay: usize, drawn: u64) -> usize {
         (newest - drawn) as usize
     } else {
         most
+    }
+}
+
+impl Scene {
+    /// What the effects' squares turn to.
+    pub fn view(&self) -> crate::vfx::View {
+        let (pitch, yaw) = (self.rotation[0], self.rotation[2]);
+        crate::vfx::View { eye: self.camera, right: [yaw.cos(), yaw.sin(), 0.0], up: [yaw.sin() * pitch.sin(), -yaw.cos() * pitch.sin(), pitch.cos()] }
     }
 }
 
@@ -1407,11 +1574,9 @@ mod tests {
 
     #[test]
     fn the_camera_drawn_is_the_one_read_at_the_next_frame() {
-        let mut joints = [[f32::NAN; 3]; JOINTS.len()];
-        joints[0] = [10.0, 20.0, 1.0];
-        let at = |frame: u32, x: f32| Scene { camera: [x, 0.0, 2.0], rotation: [0.0, 0.0, 0.1 * x], fov: 40.0 + x, near: 0.1, frame, skeletons: vec![joints], ..Scene::default() };
-        // Newest first: frame 12 (two passes of it), 11, 10.
-        let kept = [at(12, 3.0), at(12, 3.0), at(11, 2.0), at(10, 1.0)];
+        let at = |frame: u32, x: f32| Eye { camera: [x, 0.0, 2.0], rotation: [0.0, 0.0, 0.1 * x], fov: 40.0 + x, near: 0.1, frame };
+        // Newest first: frames 12, 11, 10.
+        let kept = [at(12, 3.0), at(11, 2.0), at(10, 1.0)];
         let (c, guessed) = camera_for(kept.iter(), 12).expect("frame 12 is kept");
         assert_eq!((c.camera[0], c.fov, guessed), (3.0, 43.0, false));
         // The next frame not written yet: the newest moved on by its last step, once or twice.
@@ -1424,6 +1589,49 @@ mod tests {
         let cut = [at(12, 90.0), at(11, 2.0)];
         assert!(camera_for(cut.iter(), 13).is_none());
         assert_eq!(camera_lead(), 1, "the next frame's camera by default (LARP_MOD_MODELS_CAMERA_LEAD unset)");
+    }
+
+    /// The player's session of 13/12, at 123 s: fast flight at 32 m/s, the camera behind. Each frame the title moves the
+    /// body, runs the scripts, moves the camera; every fourth frame some scripts run after the camera too, and the aura
+    /// makes every pass another scene (forty of them every seventh frame). Whatever the picture, the body is as far from
+    /// the camera as the title has it.
+    #[test]
+    fn in_fast_flight_the_body_keeps_its_distance_to_the_camera() {
+        let mut s = Scenes { kept: std::collections::VecDeque::new(), passes: 0, at_last_draw: 0, drawn: 0, tags: Tags::new(), stats: Stats::new() };
+        const STEP: f32 = 1.07;
+        let mut n = 0.0f32;
+        let mut pass = |s: &mut Scenes, frame: u32, body: f32, eye: f32| {
+            n += 1.0;
+            let mut joints = [[f32::NAN; 3]; JOINTS.len()];
+            joints[0] = [0.0, body, 13.0];
+            s.put(Scene { camera: [0.0, eye, 14.0], fov: 50.0, near: 0.05, frame, skeletons: vec![joints], marks: vec![[n, 0.0, 0.0, 0.1]], ..Scene::default() });
+        };
+        let (body, eye) = (|f: u32| (f - 1000) as f32 * STEP, |f: u32| (f - 1000) as f32 * STEP - 3.4);
+        let mut drawn = 0;
+        for f in 1001..1400u32 {
+            for _ in 0..if f % 7 == 0 { 40 } else { 5 } {
+                pass(&mut s, f, body(f), eye(f - 1));
+            }
+            if f % 4 == 0 {
+                pass(&mut s, f, body(f), eye(f));
+            }
+            // A picture shows a frame or two back, sometimes one the count skipped; now and then the one still to come.
+            for (shows, most) in [(f - 1, 0.01), (f - 2, 0.01), (f, 0.01), (f + 1, 0.01)] {
+                if f < 1005 || f % 11 == 0 {
+                    continue;
+                }
+                let got = s.drawn_for(Shown { frame: Some(shows), jitter: [0.1, 0.1] }).expect("drawn");
+                let off = got.skeletons[0][0][1] - got.camera[1];
+                assert!((off - 3.4).abs() < most, "frame {f}, shown {shows}: {off} m from the camera");
+                drawn += 1;
+            }
+        }
+        assert!(drawn > 1_000 && s.kept.len() == KEPT);
+        // The count skipped a number: the first camera read after the joints is still theirs.
+        pass(&mut s, 1400, body(1400), eye(1399));
+        pass(&mut s, 1402, body(1401), eye(1400));
+        let got = s.drawn_for(Shown { frame: Some(1400), jitter: [0.1, 0.1] }).expect("drawn");
+        assert!((got.skeletons[0][0][1] - got.camera[1] - 3.4).abs() < 0.01);
     }
 
     #[test]
@@ -1466,6 +1674,12 @@ mod tests {
         assert!(next.skeletons[0][1][0].is_nan());
         assert!((next.rotation[2] - (-3.1 + (std::f32::consts::TAU - 6.2))).abs() < 1e-4);
         // Not consecutive, or a cut: no guess.
+        // A model with its own motion goes on with it; one that starts another step waits.
+        let morph = |step, time_s, x| crate::morphs::Morph { which: 0, step, time_s, rows: crate::morphs::upright([x, 0.0, 0.0], (0.0, 1.0)), strength: 1.0 };
+        let with = |s: &Scene, m| Scene { morphs: vec![m], ..s.clone() };
+        let next = ahead_of(&with(&before, morph(4, 1.0, 2.0)), &with(&last, morph(4, 1.02, 2.5))).expect("consecutive frames");
+        assert!((next.morphs[0].time_s - 1.04).abs() < 1e-5 && (next.morphs[0].rows[0][3] - 3.0).abs() < 1e-5);
+        assert_eq!(ahead_of(&with(&before, morph(3, 1.5, 2.0)), &with(&last, morph(4, 0.0, 2.0))).expect("consecutive frames").morphs[0].time_s, 0.0);
         assert!(ahead_of(&Scene { frame: 40, ..before.clone() }, &last).is_none());
         assert!(ahead_of(&before, &Scene { camera: [9.0, 0.0, 2.0], ..last.clone() }).is_none());
     }

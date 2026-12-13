@@ -55,6 +55,20 @@ pub(crate) enum PageId {
     Sukuna,
     /// The keys of a character (its index in `keys::CHARACTERS`).
     Keys(u8),
+    /// The menu as the players have it (13/12, docs/custom/MENU.md): who is played, his forms, how he fights, how he looks,
+    /// the settings with their pages, what the mod is, and the tools hidden until asked for.
+    Characters,
+    Transformations,
+    Gameplay,
+    Appearance,
+    Commands,
+    About,
+    Advanced,
+    Extras,
+    /// LOCAL (12/12): how loud each family of GOKU's sounds is.
+    GokuVolumes,
+    GokuControls,
+    Battle,
     Teleport,
     World,
     /// The weather types (WORLD → METEO).
@@ -65,8 +79,25 @@ pub(crate) enum PageId {
 }
 
 #[cfg(test)]
-pub(crate) const ALL: [PageId; 10] = [
+pub(crate) const ALL: [PageId; 27] = [
+    PageId::Keys(0),
+    PageId::Keys(1),
+    PageId::Keys(2),
     PageId::Main,
+    PageId::Characters,
+    PageId::Transformations,
+    PageId::Gameplay,
+    PageId::Appearance,
+    PageId::Commands,
+    PageId::About,
+    PageId::Advanced,
+    PageId::Extras,
+    PageId::Battle,
+    PageId::GokuVolumes,
+    PageId::GokuControls,
+    PageId::Gojo,
+    PageId::Sukuna,
+    PageId::Fun,
     PageId::Player,
     PageId::Vehicles,
     PageId::Spawner,
@@ -90,15 +121,31 @@ pub(crate) enum SettingId {
     GojoLook,
     /// SUKUNA LOOK (see `features::SUKUNA_LOOKS`).
     SukunaLook,
+    /// LOCAL (12/12): the KAMEHAMEHA in phases (held, let go) or the classic one.
+    GokuKame,
+    /// LOCAL (12/12): the charge held or gone by itself, the ki counted or not, whose sounds.
+    GokuStrict,
+    GokuVoices,
+    /// LOCAL (12/12): how loud a family of his sounds is (`prefs::FAMILIES`), whose effects he has.
+    GokuVolume(u8),
+    GokuAura,
+    GokuEffects,
+    GokuModel,
+    /// CUSTOM BATTLE's lines (`battle`).
+    Battle(u8),
+    /// LOCAL (12/12): his commands and what is shown of them (`controls::ALL`).
+    Controls(u8),
+    /// LOCAL (12/12): whether clips are drawn by their rotations or their joints' positions (`scene::rotations_on`).
+    Rotations,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActionId {
-    /// A power's key to choose (the character, its line), and a character's first keys back.
+    /// A command's key to choose (the character, its line), and a character's first keys back.
     Key(u8, u8),
     FirstKeys(u8),
-    Save,
     ResetAll,
+    BattleReset,
     Close,
     /// The player's health to its maximum, once.
     FillHealth,
@@ -169,11 +216,22 @@ pub(crate) enum ToggleId {
     GodMode,
     /// A function run through the title's natives (`features`).
     Feature(crate::features::Feature),
+    /// GOKU's ki without end (kept in his settings' file).
+    FreeKi,
+    /// A form taken at once, without its transformation (its index in `features::GOKU_FORMS`).
+    Form(u8),
+    /// The tools of the ADVANCED page shown.
+    Advanced,
+    /// A fight against another GOKU (`battle`).
+    Battle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InfoId {
     Version,
+    /// What the mod is, in two lines; who is played now.
+    Made(u8),
+    Played,
     Keys,
     Pad,
     Status,
@@ -192,6 +250,16 @@ pub(crate) enum InfoId {
     /// How a character's key is changed, and the heading of its keys.
     KeyHelp,
     KeyColumns,
+    /// GOKU's recharge, held (no press asks it).
+    GokuRecharge,
+    Guard,
+    Grab,
+    /// What asks for the technique of a slot; for the lock, for another target.
+    Command(u8),
+    Lock,
+    LockNext,
+    /// What turns his fast flight on and off.
+    FastFlight,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,17 +298,21 @@ const WORLD: &str = "NOT YET : NATIVE NOT NAMED YET";
 /// Tried in game (session natives): nothing seen.
 const NO_EFFECT: &str = "NOT YET : NO EFFECT IN GAME";
 
-/// The main page as the mod ships (10/12/2026 night, the player: "dans le menu F4, tu dois mettre que Gojo Satoru ...
-/// je vais faire d'autres personnages, juste en dessous de Gojo ... tu m'enlèves tout ce qu'il y a d'autre"): the
-/// characters, then FERMER. The other pages stay in the code, behind `LARP_MOD_MENU_FULL=1` ([`MAIN`]).
-const MAIN_CHARACTERS: &[Item] = &[
-    page("GOJO SATORU", PageId::Gojo),
-    page("SUKUNA", PageId::Sukuna),
+/// The main page (13/12, docs/custom/MENU.md): what a player looks for, by subject. The trainer's pages of before the
+/// characters stay in the code, behind `LARP_MOD_MENU_FULL=1` ([`TRAINER`], under ADVANCED).
+const MAIN: &[Item] = &[
+    page("CHARACTERS", PageId::Characters),
+    page("TRANSFORMATIONS", PageId::Transformations),
+    page("GAMEPLAY", PageId::Gameplay),
+    page("CUSTOM BATTLE", PageId::Battle),
+    page("APPEARANCE", PageId::Appearance),
+    page("SETTINGS", PageId::Settings),
+    page("ABOUT", PageId::About),
+    page("ADVANCED", PageId::Advanced),
     Item { label: "CLOSE", kind: Kind::Action(ActionId::Close) },
 ];
 
-/// Whether the whole menu shows (`LARP_MOD_MENU_FULL=1`), read once; the characters alone otherwise. The tests walk the
-/// whole menu.
+/// Whether the trainer's pages show too (`LARP_MOD_MENU_FULL=1`), read once. The tests walk them all.
 pub(crate) fn full_menu() -> bool {
     if cfg!(test) {
         return true;
@@ -249,12 +321,73 @@ pub(crate) fn full_menu() -> bool {
     *ON.get_or_init(|| std::env::var("LARP_MOD_MENU_FULL").is_ok_and(|v| v == "1"))
 }
 
-/// The main page: the whole one or the characters alone.
-pub(crate) fn main_items(full: bool) -> &'static [Item] {
-    if full { MAIN } else { MAIN_CHARACTERS }
-}
+/// Whether the ADVANCED page shows (ABOUT, SHOW ADVANCED TOOLS; kept with the menu's own settings).
+pub(crate) static ADVANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-const MAIN: &[Item] = &[
+/// Who may be played, one at a time. A character added to the mod gets his line here and his forms below.
+const CHARACTER_ITEMS: &[Item] = &[
+    Item { label: "GOKU", kind: Kind::Toggle(ToggleId::Feature(Feature::GokuSkin)) },
+    Item { label: "GOJO SATORU", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoSkin)) },
+    Item { label: "SUKUNA", kind: Kind::Toggle(ToggleId::Feature(Feature::SukunaSkin)) },
+    page("GOJO, HIS TECHNIQUES", PageId::Gojo),
+    page("SUKUNA, HIS TECHNIQUES", PageId::Sukuna),
+];
+
+/// How he fights and moves.
+const GAMEPLAY_ITEMS: &[Item] = &[
+    Item { label: "UNLIMITED KI", kind: Kind::Toggle(ToggleId::FreeKi) },
+    Item { label: "KAMEHAMEHA CHARGE", kind: Kind::Setting(SettingId::GokuStrict) },
+    Item { label: "LOCK-ON CAMERA", kind: Kind::Setting(SettingId::Controls(3)) },
+    Item { label: "L2 ALONE RECHARGES", kind: Kind::Setting(SettingId::Controls(4)) },
+    Item { label: "FLY / LAND", kind: Kind::Action(ActionId::Fun(FunAction::GokuFlight)) },
+    Item { label: "FAST FLIGHT (PAD)", kind: Kind::Setting(SettingId::Controls(5)) },
+    Item { label: "GOD MODE", kind: Kind::Toggle(ToggleId::GodMode) },
+    Item { label: "NO RAGDOLL", kind: Kind::Toggle(ToggleId::Feature(Feature::NoRagdoll)) },
+    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
+];
+
+/// What he looks like.
+const APPEARANCE_ITEMS: &[Item] = &[
+    Item { label: "MODEL SOURCE", kind: Kind::Setting(SettingId::GokuModel) },
+    Item { label: "AURA INTENSITY", kind: Kind::Setting(SettingId::GokuAura) },
+    Item { label: "GOJO LOOK", kind: Kind::Setting(SettingId::GojoLook) },
+    Item { label: "SUKUNA LOOK", kind: Kind::Setting(SettingId::SukunaLook) },
+];
+
+const ABOUT_ITEMS: &[Item] = &[
+    info(InfoId::Version),
+    info(InfoId::Made(0)),
+    info(InfoId::Made(1)),
+    info(InfoId::Played),
+    info(InfoId::Keys),
+    info(InfoId::Pad),
+    Item { label: "SHOW ADVANCED TOOLS", kind: Kind::Toggle(ToggleId::Advanced) },
+];
+
+/// What is there to try or to look into, never needed to play: the fallbacks of before his BT3 files, his free
+/// techniques, the figures.
+const ADVANCED_ITEMS: &[Item] = &[
+    page("FREE TECHNIQUES", PageId::Extras),
+    Item { label: "KAMEHAMEHA", kind: Kind::Setting(SettingId::GokuKame) },
+    Item { label: "EFFECTS", kind: Kind::Setting(SettingId::GokuEffects) },
+    Item { label: "DRAWN BY", kind: Kind::Setting(SettingId::Rotations) },
+    page("DIAGNOSTICS", PageId::Diagnostics),
+];
+
+/// GOKU's techniques outside BT3's panel: ours, or BT3's asked for directly. Their keys work without this page.
+const EXTRA_ITEMS: &[Item] = &[
+    info(InfoId::GojoColumns),
+    Item { label: "KI BARRAGE\tSHIFT+W\tRB+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::GokuKiBarrage)) },
+    Item { label: "KIAI\tCTRL+W\tRB+RIGHT", kind: Kind::Action(ActionId::Fun(FunAction::GokuKiai)) },
+    Item { label: "KAMEHAMEHA\tX\tRB+B", kind: Kind::Action(ActionId::Fun(FunAction::GokuKamehameha)) },
+    Item { label: "SUPER KAMEHA\tSHIFT+X\tLB+RB+B", kind: Kind::Action(ActionId::Fun(FunAction::GokuSuperKamehameha)) },
+    Item { label: "INSTANT KAMEHA\tCTRL+X\tLB+RB+X", kind: Kind::Action(ActionId::Fun(FunAction::GokuInstantKamehameha)) },
+    Item { label: "SPIRIT BOMB\tC\tRB+Y", kind: Kind::Action(ActionId::Fun(FunAction::GokuSpiritBomb)) },
+    Item { label: "SPIN KICK\t-\t-", kind: Kind::Action(ActionId::Fun(FunAction::GokuKick)) },
+];
+
+/// The trainer's pages of before the characters (`LARP_MOD_MENU_FULL=1`).
+const TRAINER: &[Item] = &[
     page("PLAYER", PageId::Player),
     page("VEHICLES", PageId::Vehicles),
     page("VEHICLE SPAWNER", PageId::Spawner),
@@ -262,12 +395,7 @@ const MAIN: &[Item] = &[
     page("TELEPORT", PageId::Teleport),
     page("WORLD", PageId::World),
     page("FUN", PageId::Fun),
-    page("GOJO SATORU", PageId::Gojo),
-    page("SUKUNA", PageId::Sukuna),
     page("FAVORITES", PageId::Favourites),
-    page("SETTINGS", PageId::Settings),
-    page("DIAGNOSTICS", PageId::Diagnostics),
-    Item { label: "CLOSE", kind: Kind::Action(ActionId::Close) },
 ];
 
 const PLAYER_ITEMS: &[Item] = &[
@@ -515,6 +643,49 @@ const SUKUNA_ITEMS: &[Item] = &[
     Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
 ];
 
+/// The pad and the techniques' panel: the trigger's layer, what is shown of it (docs/custom/GOKU_COMMANDES.md).
+const GOKU_CONTROLS: &[Item] = &[
+    Item { label: "PAD LAYOUT", kind: Kind::Setting(SettingId::Controls(0)) },
+    Item { label: "TECHNIQUES PANEL", kind: Kind::Setting(SettingId::Controls(2)) },
+    Item { label: "BUTTON SIGNS", kind: Kind::Setting(SettingId::Controls(1)) },
+];
+
+/// What asks for what, as it is now; a line picked does it.
+const COMMAND_ITEMS: &[Item] = &[
+    info(InfoId::GojoColumns),
+    info(InfoId::Command(0)),
+    info(InfoId::Command(1)),
+    info(InfoId::Command(2)),
+    info(InfoId::Command(3)),
+    info(InfoId::Command(4)),
+    info(InfoId::GokuRecharge),
+    Item { label: "KI BLAST\tW\tRB+X", kind: Kind::Action(ActionId::Fun(FunAction::GokuKiBlast)) },
+    Item { label: "COMBO\tCTRL+V\tRB+A", kind: Kind::Action(ActionId::Fun(FunAction::GokuCombo)) },
+    Item { label: "DASH / DODGE\tN\tL2+CROSS", kind: Kind::Action(ActionId::Fun(FunAction::GokuDash)) },
+    info(InfoId::Guard),
+    info(InfoId::Grab),
+    info(InfoId::Lock),
+    info(InfoId::LockNext),
+    Item { label: "TRANSFORM\tSHIFT+C\tL2+UP", kind: Kind::Action(ActionId::Fun(FunAction::GokuTransform)) },
+    Item { label: "POWER DOWN\tCTRL+C\tL2+DOWN", kind: Kind::Action(ActionId::Fun(FunAction::GokuPowerDown)) },
+    Item { label: "TRANSMISSION\tV\tRB+UP", kind: Kind::Action(ActionId::Fun(FunAction::GokuTeleport)) },
+    Item { label: "FLIGHT\tSHIFT+V\tRB+DOWN", kind: Kind::Action(ActionId::Fun(FunAction::GokuFlight)) },
+    info(InfoId::FastFlight),
+];
+
+/// CUSTOM BATTLE (12/12, docs/custom/BOSS_BATTLES.md): GOKU against another fighter, or the training with it.
+const BATTLE_ITEMS: &[Item] = &[
+    Item { label: "BATTLE", kind: Kind::Toggle(ToggleId::Battle) },
+    Item { label: "OPPONENT", kind: Kind::Setting(SettingId::Battle(0)) },
+    Item { label: "ITS FIGHTING", kind: Kind::Setting(SettingId::Battle(1)) },
+    Item { label: "DIFFICULTY", kind: Kind::Setting(SettingId::Battle(2)) },
+    Item { label: "IT TRANSFORMS", kind: Kind::Setting(SettingId::Battle(6)) },
+    Item { label: "ITS LIFE", kind: Kind::Setting(SettingId::Battle(3)) },
+    Item { label: "ENDLESS LIFE", kind: Kind::Setting(SettingId::Battle(4)) },
+    Item { label: "ITS KI UNLIMITED", kind: Kind::Setting(SettingId::Battle(5)) },
+    Item { label: "RESET LIFE, KI AND PLACES", kind: Kind::Action(ActionId::BattleReset) },
+];
+
 /// GOJO SATORU (04/12): the look needs our models on at launch (LARP_MOD_MODELS=1, LARP_MOD_MODEL=gojo.vmdl);
 /// the techniques work without it. Keys while SKIN GOJO is on ([`crate::keys`]; pad: RB with the face buttons
 /// and the D-pad, LB + RB the stronger ones, [`crate::gojo_pad_layout`]). All the powers of the GTA V Gojo mod's video
@@ -547,12 +718,14 @@ const GOJO_ITEMS: &[Item] = &[
 const FAVOURITE_ITEMS: &[Item] = &[info(InfoId::NoFavourite)];
 
 const SETTINGS_ITEMS: &[Item] = &[
-    Item { label: "SIZE", kind: Kind::Setting(SettingId::Scale) },
-    Item { label: "POSITION", kind: Kind::Setting(SettingId::Anchor) },
-    info(InfoId::Keys),
-    info(InfoId::Pad),
-    Item { label: "SAVE SETTINGS", kind: Kind::Action(ActionId::Save) },
-    Item { label: "RESET ALL", kind: Kind::Action(ActionId::ResetAll) },
+    page("SOUND AND VOICES", PageId::GokuVolumes),
+    page("COMMANDS", PageId::Commands),
+    page("KEYS OF GOKU", PageId::Keys(crate::keys::GOKU_AT)),
+    page("KEYS OF GOJO", PageId::Keys(crate::keys::GOJO_AT)),
+    page("KEYS OF SUKUNA", PageId::Keys(crate::keys::SUKUNA_AT)),
+    page("PAD LAYOUT AND PANEL", PageId::GokuControls),
+    Item { label: "MENU SIZE", kind: Kind::Setting(SettingId::Scale) },
+    Item { label: "MENU POSITION", kind: Kind::Setting(SettingId::Anchor) },
 ];
 
 const DIAGNOSTICS_ITEMS: &[Item] = &[
@@ -563,9 +736,25 @@ const DIAGNOSTICS_ITEMS: &[Item] = &[
     info(InfoId::Pad),
 ];
 
+/// How loud each family of GOKU's sounds is, the first over all the others (`prefs::FAMILIES`).
+const GOKU_VOLUME_ITEMS: &[Item] = &{
+    const fn volume(i: u8) -> Item {
+        Item { label: crate::prefs::FAMILIES[i as usize].1, kind: Kind::Setting(SettingId::GokuVolume(i)) }
+    }
+    [Item { label: "VOICES AND SOUNDS", kind: Kind::Setting(SettingId::GokuVoices) }, volume(0), volume(1), volume(2), volume(3), volume(4), volume(5), volume(6), volume(7), volume(8), volume(9)]
+};
+
 pub(crate) fn items(page: PageId) -> &'static [Item] {
     match page {
-        PageId::Main => main_items(full_menu()),
+        PageId::Main => MAIN,
+        PageId::Characters => CHARACTER_ITEMS,
+        PageId::Transformations => &[],
+        PageId::Gameplay => GAMEPLAY_ITEMS,
+        PageId::Appearance => APPEARANCE_ITEMS,
+        PageId::Commands => COMMAND_ITEMS,
+        PageId::About => ABOUT_ITEMS,
+        PageId::Advanced => ADVANCED_ITEMS,
+        PageId::Extras => EXTRA_ITEMS,
         PageId::Player => PLAYER_ITEMS,
         PageId::Vehicles => VEHICLE_ITEMS,
         PageId::Spawner => SPAWNER_ITEMS,
@@ -575,6 +764,9 @@ pub(crate) fn items(page: PageId) -> &'static [Item] {
         PageId::Fun => FUN_ITEMS,
         PageId::Gojo => GOJO_ITEMS,
         PageId::Sukuna => SUKUNA_ITEMS,
+        PageId::Battle => BATTLE_ITEMS,
+        PageId::GokuVolumes => GOKU_VOLUME_ITEMS,
+        PageId::GokuControls => GOKU_CONTROLS,
         PageId::Teleport => TELEPORT_ITEMS,
         PageId::World => WORLD_ITEMS,
         PageId::Weather => WEATHER_ITEMS,
@@ -613,7 +805,18 @@ pub(crate) fn title(page: PageId) -> &'static str {
         PageId::Fun => "FUN",
         PageId::Gojo => "GOJO SATORU",
         PageId::Sukuna => "SUKUNA",
-        PageId::Keys(_) => "KEYS",
+        PageId::Keys(who) => ["KEYS OF GOJO", "KEYS OF SUKUNA", "KEYS OF GOKU"].get(who as usize).copied().unwrap_or("KEYS"),
+        PageId::Characters => "CHARACTERS",
+        PageId::Transformations => "TRANSFORMATIONS",
+        PageId::Gameplay => "GAMEPLAY",
+        PageId::Appearance => "APPEARANCE",
+        PageId::Commands => "COMMANDS",
+        PageId::About => "ABOUT",
+        PageId::Advanced => "ADVANCED",
+        PageId::Extras => "FREE TECHNIQUES",
+        PageId::Battle => "CUSTOM BATTLE",
+        PageId::GokuVolumes => "SOUND AND VOICES",
+        PageId::GokuControls => "PAD LAYOUT AND PANEL",
         PageId::Teleport => "TELEPORT",
         PageId::World => "WORLD",
         PageId::Weather => "WEATHER",
@@ -632,15 +835,20 @@ pub(crate) struct Row {
 
 /// A line's label, with the key its power has now in its middle column (`NAME\tKEY\tPAD`).
 fn with_key(page: PageId, item: &Item) -> String {
-    use crate::keys::{GOJO_AT, Power, SUKUNA_AT};
+    use crate::keys::{GOJO_AT, GOKU_AT, Power, SUKUNA_AT};
     let power = match item.kind {
+        Kind::Action(ActionId::Fun(FunAction::GokuDash)) => Power::Held(8),
         Kind::Action(ActionId::Fun(f)) => Power::Fun(f),
         Kind::Toggle(ToggleId::Feature(f)) => Power::Switch(f),
         _ => return item.label.to_owned(),
     };
     let mut parts = item.label.splitn(3, '\t');
     let (name, first, pad) = (parts.next().unwrap_or(""), parts.next(), parts.next());
-    let who = if page == PageId::Sukuna { SUKUNA_AT } else { GOJO_AT };
+    let who = match page {
+        PageId::Sukuna => SUKUNA_AT,
+        PageId::Commands | PageId::Extras => GOKU_AT,
+        _ => GOJO_AT,
+    };
     match first.and_then(|_| crate::keys::said_of(who, power)) {
         Some(key) => format!("{name}\t{key}\t{}", pad.unwrap_or("")),
         None => item.label.to_owned(),
@@ -657,6 +865,17 @@ pub(crate) fn rows(page: PageId) -> Vec<Row> {
             rows.extend(crate::keys::lines(who).iter().enumerate().map(|(i, l)| Row { label: format!("{}\t{}", l.label, crate::keys::said(who, i)), kind: Kind::Action(ActionId::Key(who, i as u8)) }));
             rows.push(Row { label: "DEFAULT KEYS".into(), kind: Kind::Action(ActionId::FirstKeys(who)) });
             rows
+        }
+        PageId::Main => own.filter(|r| r.kind != Kind::Page(PageId::Advanced) || ADVANCED.load(std::sync::atomic::Ordering::Relaxed)).collect(),
+        PageId::Advanced => own.chain(TRAINER.iter().filter(|_| full_menu()).map(|i| Row { label: i.label.to_owned(), kind: i.kind })).collect(),
+        PageId::Transformations => {
+            // His forms by name, the one he has marked: taken at once. Then the two commands, with their scenes.
+            let forms = crate::features::GOKU_FORMS.iter().enumerate().map(|(i, (name, ..))| Row {
+                label: (*name).to_owned(),
+                kind: if cfg!(test) || crate::features::goku_form_path(i).is_some() { Kind::Toggle(ToggleId::Form(i as u8)) } else { Kind::Unavailable("MODEL NOT FOUND") },
+            });
+            let asked = [("TRANSFORM (WITH ITS SCENE)", FunAction::GokuTransform), ("POWER DOWN", FunAction::GokuPowerDown)];
+            forms.chain(asked.map(|(label, f)| Row { label: label.to_owned(), kind: Kind::Action(ActionId::Fun(f)) })).collect()
         }
         PageId::Spawner => {
             let mut rows = vec![Row { label: String::new(), kind: Kind::Info(InfoId::Spawn) }];
@@ -842,5 +1061,63 @@ pub(crate) fn rows(page: PageId) -> Vec<Row> {
             .map(|v| Row { label: v.name, kind: Kind::Action(ActionId::SpawnModel(v.model)) })
             .collect(),
         _ => own.collect(),
+    }
+}
+
+/// What the line picked is for, in the menu's last line (a [`crate::COLUMNS`] at most).
+pub(crate) fn hint(kind: Kind) -> &'static str {
+    use crate::features::Feature as F;
+    match kind {
+        Kind::Page(p) => match p {
+            PageId::Characters => "WHO YOU PLAY",
+            PageId::Transformations => "PICK A FORM",
+            PageId::Gameplay => "KI, CHARGE, LOCK-ON, FLIGHT, GOD MODE",
+            PageId::Battle => "FIGHT OR TRAIN AGAINST ANOTHER FIGHTER",
+            PageId::Appearance => "MODELS, AURA, LOOKS",
+            PageId::Settings => "SOUND, CONTROLS, PANEL, MENU SIZE",
+            PageId::About => "VERSION, HOW TO USE THE MENU",
+            PageId::Advanced => "TOOLS NEVER NEEDED TO PLAY",
+            PageId::Commands => "EVERY COMMAND, A LINE PICKED DOES IT",
+            PageId::Keys(_) => "CHOOSE THE KEYS OF THE KEYBOARD",
+            PageId::GokuControls => "THE L2 PANEL AND ITS SIGNS",
+            PageId::GokuVolumes => "LANGUAGE AND HOW LOUD EACH SOUND IS",
+            PageId::Gojo | PageId::Sukuna => "HIS LOOK, HIS TECHNIQUES, HIS KEYS",
+            PageId::Extras => "OUTSIDE THE L2 PANEL",
+            _ => "",
+        },
+        Kind::Toggle(t) => match t {
+            ToggleId::Feature(F::GokuSkin) if !crate::characters::there("goku") => "HIS FILES ARE NOT INSTALLED",
+            ToggleId::Feature(F::GojoSkin) if !crate::characters::there("gojo") => "HIS FILES ARE NOT INSTALLED",
+            ToggleId::Feature(F::SukunaSkin) if !crate::characters::there("sukuna") => "HIS FILES ARE NOT INSTALLED",
+            ToggleId::Feature(F::GokuSkin | F::GojoSkin | F::SukunaSkin) => "ONE CHARACTER AT A TIME, AGAIN : YOURSELF",
+            ToggleId::Feature(F::NoRagdoll) => "THE GAME NEVER MAKES YOU FALL",
+            ToggleId::GodMode => "THE GAME CANNOT HURT YOU",
+            ToggleId::FreeKi => "NOTHING COSTS KI",
+            ToggleId::Form(_) => "TAKEN AT ONCE, WITHOUT ITS SCENE",
+            ToggleId::Battle => "PLAY GOKU FIRST",
+            ToggleId::Advanced => "ADDS THE ADVANCED PAGE TO THE MENU",
+            _ => "",
+        },
+        Kind::Setting(s) => match s {
+            SettingId::GokuStrict => "BT3 : GOES BY ITSELF, HELD : WHEN LET GO",
+            SettingId::GokuModel => "BT3 NEEDS YOUR OWN PREPARED FILES",
+            SettingId::GokuAura => "HOW BRIGHT THE AURA IS",
+            SettingId::GokuVoices => "BT3 NEEDS YOUR OWN PREPARED FILES",
+            SettingId::GokuVolume(0) => "OVER ALL THE OTHERS",
+            SettingId::Controls(0) => "SPARKING : L2 AND A BUTTON",
+            SettingId::Controls(1) => "PLAYSTATION, XBOX OR KEYBOARD SIGNS",
+            SettingId::Controls(2) => "WHEN THE PANEL SHOWS",
+            SettingId::Controls(3) => "WHETHER THE VIEW FOLLOWS THE TARGET",
+            SettingId::Controls(4) => "RECHARGES WITHOUT R1",
+            SettingId::Controls(5) => "WHAT STARTS IT WHILE FLYING",
+            SettingId::GokuKame => "CLASSIC : THE ONE OF BEFORE HIS BT3 FILES",
+            SettingId::GokuEffects => "OURS : THE ONES OF BEFORE HIS BT3 FILES",
+            _ => "",
+        },
+        Kind::Action(ActionId::Key(..)) => "ENTER, THEN THE NEW KEY",
+        Kind::Action(ActionId::FirstKeys(_)) => "EVERY KEY OF THIS PAGE AS AT FIRST",
+        Kind::Action(ActionId::ResetAll) => "EVERYTHING OFF, YOURSELF AGAIN",
+        Kind::Action(ActionId::BattleReset) => "BOTH FIGHTERS AS AT THE START",
+        _ => "",
     }
 }

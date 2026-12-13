@@ -427,7 +427,8 @@ fn watch_mod_menu_keys() {
         let mut keys = larp_modmenu::keys::Watch::default();
         loop {
             std::thread::sleep(Duration::from_millis(10));
-            for key in keys.look(focused(), down) {
+            let ours = focused();
+            for key in keys.look(ours, down) {
                 if !mnk::MENU_OPEN.load(Ordering::Relaxed) {
                     larp_modmenu::key_event(key);
                 }

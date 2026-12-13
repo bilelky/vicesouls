@@ -33,3 +33,13 @@ node_modules/
 /logs/
 /saves/
 /storage/
+
+# vsanim tool packages (12/12): no byte-code committed
+tools/vsanim/__pycache__/
+tools/vsanim/bt3/__pycache__/
+tools/tests/__pycache__/
+tools/providers/__pycache__/
+tools/blender/__pycache__/
+
+# publish control: local deny folders (local paths)
+tools/publish/local.toml

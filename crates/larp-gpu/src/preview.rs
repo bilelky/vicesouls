@@ -40,7 +40,7 @@ use larp_modmenu::anim::{Ease, Key, Mix, key, sample};
 use larp_modmenu::moves::{self, DOWN, LAUNCH, NEAR, Pose, STRIKE, Takedown, UP};
 use larp_modmenu::scene::{FINGER_JOINTS, FINGERS, Grip, HAND_OPEN, HAND_RELAXED, JOINTS, Kick};
 
-use crate::skinned::{VERTEX_BYTES, Vmdl, bone_rows, frames, stretch};
+use crate::skinned::{VERTEX_BYTES, Vmdl, bone_rows, frames, rotation_rows, stretch};
 
 type V3 = [f32; 3];
 type Skeleton = [[f32; 3]; JOINTS.len()];
@@ -123,10 +123,15 @@ impl Model {
         let now = frames(skeleton, &self.vmdl.segments)?;
         let rows = bone_rows(&self.bind, &now);
         let fit = stretch(&self.vmdl.joints, skeleton, &self.vmdl.segments, true);
+        Some(self.skin_rows(&rows, &fit))
+    }
+
+    /// Each vertex under these rows and fits (`skinned::actor_rows`), as the shader has it.
+    fn skin_rows(&self, rows: &[[f32; 12]], fit: &[f32]) -> Vec<(V3, V3)> {
         let axes: Vec<(V3, f32, f32, f32)> = self
             .bind
             .iter()
-            .zip(&fit)
+            .zip(fit)
             .zip(&self.vmdl.segments)
             .map(|(((frame, origin), &k), s)| {
                 let x = frame[0];
@@ -147,8 +152,7 @@ impl Model {
             let du = if u <= 0.0 { 0.0 } else { u.min(len) * (k - 1.0) };
             add(p, x, du)
         };
-        Some(
-            self.vmdl
+        self.vmdl
                 .vertices
                 .chunks(VERTEX_BYTES)
                 .map(|v| {
@@ -161,6 +165,31 @@ impl Model {
                     let nn = [place(s0, n, 0.0), place(s1, n, 0.0)];
                     let normal = std::array::from_fn(|c| nn[0][c] * w0 + nn[1][c] * w1);
                     (pos, normal)
+                })
+                .collect()
+    }
+
+    /// LOCAL (VICE SOULS step 0B, 12/12/2026): each vertex's position and normal for `pose` (local rotations on the
+    /// model's own skeleton, its `SKEL` block) by the rotation path (`skinned::rotation_rows`): no stretch, no rebuilt
+    /// fingers, the twist of every bone as the clip gives it. `None` without a `SKEL` block.
+    fn skin_pose(&self, pose: &larp_modmenu::skel::Pose) -> Option<Vec<(V3, V3)>> {
+        let rows = rotation_rows(&self.vmdl, pose, [0.0; 3])?;
+        let place = |s: usize, p: V3, w: f32| -> V3 {
+            let r = &rows[s];
+            [r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3] * w, r[4] * p[0] + r[5] * p[1] + r[6] * p[2] + r[7] * w, r[8] * p[0] + r[9] * p[1] + r[10] * p[2] + r[11] * w]
+        };
+        Some(
+            self.vmdl
+                .vertices
+                .chunks(VERTEX_BYTES)
+                .map(|v| {
+                    let f = |o: usize| f32::from_le_bytes(v[o..o + 4].try_into().unwrap());
+                    let (p, n) = ([f(0), f(4), f(8)], [f(12), f(16), f(20)]);
+                    let (s0, s1) = (v[28] as usize, v[29] as usize);
+                    let (w0, w1) = (f32::from(v[30]) / 255.0, f32::from(v[31]) / 255.0);
+                    let at = [place(s0, p, 1.0), place(s1, p, 1.0)];
+                    let nn = [place(s0, n, 0.0), place(s1, n, 0.0)];
+                    (std::array::from_fn(|c| at[0][c] * w0 + at[1][c] * w1), std::array::from_fn(|c| nn[0][c] * w0 + nn[1][c] * w1))
                 })
                 .collect(),
         )
@@ -487,7 +516,8 @@ impl Panel {
         let (w, h) = (self.w, self.h);
         let v = &model.vmdl.vertices;
         let projected: Vec<Option<(f32, f32, f32)>> = skinned.iter().map(|(p, _)| cam.project(*p)).collect();
-        for tri in model.vmdl.indices.chunks(3) {
+        let drawn = model.vmdl.parts(Default::default()).into_iter().map(|(a, n)| a as usize..(a + n) as usize);
+        for tri in drawn.flat_map(|r| model.vmdl.indices[r].chunks(3)) {
             let ids = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
             let (Some(a), Some(b), Some(c)) = (projected[ids[0]], projected[ids[1]], projected[ids[2]]) else { continue };
             let area = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
@@ -1692,5 +1722,632 @@ fn hand_signs() {
         let mut labels: Vec<(usize, usize, String)> = signs.iter().enumerate().map(|(i, (name, _))| (8, i * ch + 8, name.to_string())).collect();
         labels.extend(heads.iter().enumerate().map(|(c, h)| (c * cw + 8, ch - 36, h.to_string())));
         write_png(&format!("{out}/hand-signs-{stem}.png"), sw, sh, &sheet, &labels);
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// LOCAL (VICE SOULS, 12/12/2026): a converted clip (.vanm, version 1 or 2) played on a real model, off the game.
+//
+// cargo test --release -p larp-gpu --lib preview::clip_videos -- --ignored --nocapture
+//   LARP_PREVIEW_OUT=<folder>  LARP_MOD_MODEL=<model.vmdl, with its SKEL block for the rotation path>
+//   LARP_PREVIEW_CLIP=<clip.vanm>  [LARP_PREVIEW_LABEL=<name>]  [LARP_PREVIEW_PATHS=rotations,positions]
+//   [LARP_PREVIEW_SOURCE=<folder of the Blender renders of the source skeleton: <stem>_<view>.mp4>]
+//   [LARP_PREVIEW_SLOW=4]
+//
+// Writes, per path: <label>-<path>.mp4 (front, right side and three-quarter views in a studio, the hit volumes as red
+// rings while a window is open, the frame counter, the time and the events' timeline), -squelette.mp4 (the same on a
+// plain background, the skeleton drawn over the model), -ralenti.mp4 (slowed), -<view>.mp4 (one view, 640x720, to
+// stand beside the Blender render of the source: -<view>-source-vs-modele.mp4 when LARP_PREVIEW_SOURCE is given),
+// <label>_sheet.png (eight moments, three-quarter view) and <label>-chemins.csv (the gap between the two render paths
+// on every vertex, per frame) when the model has a SKEL block and the clip its rotations.
+
+type BonePose = larp_modmenu::skel::Pose;
+
+/// The clip's pose on the model's own skeleton: the clip's local rotations and translations found by bone name
+/// (another model's skeleton of the same names plays with this model's bone lengths), the model's rest for a bone
+/// the clip has not.
+fn pose_on(model: &larp_modmenu::skel::Skeleton, clip: &larp_modmenu::skel::Skeleton, pose: &BonePose) -> BonePose {
+    let mut out = model.rest();
+    for (i, b) in model.bones.iter().enumerate() {
+        if let Some(j) = clip.index(&b.name) {
+            if let Some(q) = pose.rotations.get(j) {
+                out.rotations[i] = *q;
+            }
+            if let Some(t) = pose.translations.get(j).copied().flatten() {
+                out.translations[i] = Some(t);
+            }
+        }
+    }
+    out
+}
+
+/// What one frame of a clip preview shows.
+struct ClipFrame {
+    skin: Vec<(V3, V3)>,
+    /// The bones' world positions (parent, child) for the overlay.
+    bones: Vec<(V3, V3)>,
+    joints: Vec<V3>,
+    /// Open hit volumes: centre, radius.
+    hits: Vec<(V3, f32)>,
+    pelvis: V3,
+}
+
+/// ffmpeg reading raw `w` x `h` frames at `fps` into `path`, each stamped with its frame number (`from_frame` +
+/// n * `step_frames`, of `total`) and its time (`from_ms`, `step_ms`).
+fn clip_encoder(path: &str, w: usize, h: usize, fps: u32, from_frame: f32, step_frames: f32, total: usize, from_ms: f32, step_ms: f32) -> std::process::Child {
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.current_dir(FONTS).args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"]);
+    let frame = format!("drawtext=fontfile=arial.ttf:text='image %{{eif\\:floor({from_frame:.3}+n*{step_frames:.5})\\:d}} / {total}':x=12:y=12:fontsize=22:fontcolor=white@0.9:box=1:boxcolor=black@0.45:boxborderw=5");
+    let time = format!("drawtext=fontfile=arial.ttf:text='%{{eif\\:{from_ms:.2}+n*{step_ms:.4}\\:d}} ms':x=12:y=44:fontsize=22:fontcolor=white@0.9:box=1:boxcolor=black@0.45:boxborderw=5");
+    cmd.args(["-vf", &format!("{frame},{time}")]);
+    cmd.args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", path]).stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg")
+}
+
+/// The events' timeline along the bottom of `frame`: the clip from left to right, hit windows in red, other events
+/// as yellow ticks, the moment `at` (0..1) as a white marker.
+fn timeline(frame: &mut [u8], w: usize, h: usize, windows: &[(f32, f32)], ticks: &[f32], at: f32) {
+    let (x0, x1, y0, y1) = (40usize, w - 40, h - 26, h - 14);
+    let put = |frame: &mut [u8], x: usize, y: usize, c: [u8; 3]| {
+        if x < w && y < h {
+            frame[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&c);
+        }
+    };
+    for y in y0..y1 {
+        for x in x0..x1 {
+            put(frame, x, y, [60, 60, 60]);
+        }
+    }
+    let px = |k: f32| x0 + ((x1 - x0) as f32 * k.clamp(0.0, 1.0)) as usize;
+    for &(a, b) in windows {
+        for x in px(a)..=px(b) {
+            for y in y0 + 2..y1 - 2 {
+                put(frame, x, y, [230, 50, 50]);
+            }
+        }
+    }
+    for &t in ticks {
+        for y in y0 - 3..y1 + 3 {
+            put(frame, px(t), y, [250, 220, 60]);
+        }
+    }
+    for y in y0 - 5..y1 + 5 {
+        for dx in 0..3 {
+            put(frame, px(at) + dx, y, [255, 255, 255]);
+        }
+    }
+}
+
+/// The three cameras of a clip preview on a body whose ground is `ground` (z) and pelvis about `centre`: its front
+/// (the body faces +y), its right side (+x), three-quarters before its right.
+fn clip_views(centre: V3, w: usize, h: usize) -> [(Camera, &'static str); 3] {
+    let at = [centre[0], centre[1], centre[2]];
+    let d = 2.9;
+    [
+        (Camera::looking([at[0], at[1] + d, at[2] + 0.1], at, 42.0, w, h), "front"),
+        (Camera::looking([at[0] + d, at[1], at[2] + 0.1], at, 42.0, w, h), "side"),
+        (Camera::looking([at[0] + d * 0.72, at[1] + d * 0.72, at[2] + 0.55], at, 42.0, w, h), "quarter"),
+    ]
+}
+
+/// One panel of a clip preview.
+fn clip_panel(cam: &Camera, look: Look, model: &Model, f: &ClipFrame, overlay: bool) -> Panel {
+    let mut panel = Panel::new(cam, look, &[f.pelvis]);
+    panel.draw(cam, model, &f.skin, [1.0, 1.0, 1.0]);
+    for &(at, r) in &f.hits {
+        let n = norm(sub(cam.eye, at));
+        panel.ring(cam, &Ring { at, radius: r, normal: n, colour: [1.6, 0.25, 0.2], strength: 1.2 });
+        panel.mark(cam, at, [1.8, 0.3, 0.2], 3);
+    }
+    if overlay {
+        for (a, b) in &f.bones {
+            panel.path(cam, &[*a, *b], [0.2, 1.4, 0.3]);
+        }
+        for j in &f.joints {
+            panel.mark(cam, *j, [1.6, 1.6, 0.2], 2);
+        }
+    }
+    panel
+}
+
+#[test]
+#[ignore = "plays a clip on a model into videos: needs LARP_PREVIEW_OUT, LARP_MOD_MODEL, LARP_PREVIEW_CLIP and ffmpeg"]
+fn clip_videos() {
+    use larp_modmenu::clips::Clip;
+    let out = std::env::var("LARP_PREVIEW_OUT").expect("LARP_PREVIEW_OUT");
+    let model = Model::load(&std::env::var("LARP_MOD_MODEL").expect("LARP_MOD_MODEL"));
+    let clip_path = std::env::var("LARP_PREVIEW_CLIP").expect("LARP_PREVIEW_CLIP");
+    let clip = Clip::parse(&std::fs::read(&clip_path).expect("the clip")).unwrap_or_else(|e| panic!("{clip_path}: {e}"));
+    let label = std::env::var("LARP_PREVIEW_LABEL").unwrap_or_else(|_| std::path::Path::new(&clip_path).file_stem().unwrap().to_string_lossy().replace(".vs64", ""));
+    let paths = std::env::var("LARP_PREVIEW_PATHS").unwrap_or_else(|_| "rotations,positions".into());
+    let slow: f32 = std::env::var("LARP_PREVIEW_SLOW").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0);
+    std::fs::create_dir_all(&out).unwrap();
+    let skel = model.vmdl.skel.as_ref().or(model.vmdl.turning.as_ref().map(|t| &t.skel));
+    let clip_skel = clip.rotations.as_ref().map(|r| &r.skeleton);
+    let total = clip.frames.len();
+    let length = clip.length() as f32;
+    let (pw, ph) = (640usize, 720usize);
+    // The body's centre: the bind pelvis; the camera stays, the clip's travel shows.
+    let centre = [model.vmdl.joints[0][0], model.vmdl.joints[0][1], model.vmdl.joints[0][2] + 0.05];
+    // Hit windows (ms) with their nodes and radii, the other events' moments.
+    let mut windows: Vec<(f32, f32, Vec<String>, f32)> = Vec::new();
+    let mut ticks: Vec<f32> = Vec::new();
+    if let Some(r) = &clip.rotations {
+        let ms = |f: u32| f as f32 / clip.rate * 1000.0;
+        for e in &r.events {
+            match e.kind.as_str() {
+                "hit_on" => {
+                    let nodes = e.payload.get("nodes").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+                    let radius = e.payload.get("radii").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64))).unwrap_or(0.1) as f32;
+                    windows.push((ms(e.frame), length, nodes, radius));
+                }
+                "hit_off" => {
+                    if let Some(w) = windows.iter_mut().rev().find(|w| w.1 >= length) {
+                        w.1 = ms(e.frame);
+                    }
+                }
+                _ => ticks.push(ms(e.frame) / length.max(1.0)),
+            }
+        }
+    }
+    let bar: Vec<(f32, f32)> = windows.iter().map(|w| (w.0 / length.max(1.0), w.1 / length.max(1.0))).collect();
+    // What a path shows at `ms`.
+    let frame_at = |path: &str, ms: f32| -> Option<ClipFrame> {
+        let (skin, joints, bones): (Vec<(V3, V3)>, Vec<V3>, Vec<(V3, V3)>) = if path == "rotations" {
+            let (sk, csk) = (skel?, clip_skel?);
+            let pose = pose_on(sk, csk, &clip.pose_at(ms)?);
+            let skin = model.skin_pose(&pose)?;
+            let world = sk.fk(&pose);
+            let joints: Vec<V3> = world.iter().map(|w| w.1).collect();
+            let bones = sk.bones.iter().enumerate().filter_map(|(i, b)| b.parent.map(|p| (world[p].1, world[i].1))).collect();
+            (skin, joints, bones)
+        } else {
+            let s = clip.at(ms);
+            let skin = model.skin(&s)?;
+            let joints: Vec<V3> = s.to_vec();
+            let bones = match skel {
+                Some(sk) => sk.bones.iter().filter_map(|b| {
+                    let parent = &sk.bones[b.parent?].name;
+                    let (ji, jp) = (JOINTS.iter().position(|(n, _)| *n == b.name)?, JOINTS.iter().position(|(n, _)| *n == parent)?);
+                    Some((s[jp], s[ji]))
+                }).collect(),
+                None => Vec::new(),
+            };
+            (skin, joints, bones)
+        };
+        let joint_of = |name: &str| -> Option<V3> {
+            if path == "rotations" { skel?.index(name).map(|i| joints[i]) } else { JOINTS.iter().position(|(n, _)| *n == name).map(|i| joints[i]) }
+        };
+        let hits = windows.iter().filter(|w| ms >= w.0 && ms <= w.1).flat_map(|w| w.2.iter().filter_map(|n| joint_of(n)).map(move |p| (p, w.3))).collect();
+        let pelvis = joints.first().copied().unwrap_or([0.0; 3]);
+        Some(ClipFrame { skin, bones, joints, hits, pelvis })
+    };
+    // The cameras follow the body's travel over the ground (the root's x and y), so that a dash stays in frame; the
+    // travel itself is in the frame's timeline label and the CSV.
+    let views = clip_views(centre, pw, ph);
+    let followed = |cams: &[(Camera, usize, usize)], ms: f32| -> Vec<(Camera, usize, usize)> {
+        let t = clip.travel(ms);
+        cams.iter().map(|(c, x, y)| (Camera { eye: [c.eye[0] + t[0], c.eye[1] + t[1], c.eye[2]], ..c.clone() }, *x, *y)).collect()
+    };
+    let render = |path: &str, cams: &[(Camera, usize, usize)], (w, h): (usize, usize), look: Look, overlay: bool, ms: f32| -> Option<Vec<u8>> {
+        let f = frame_at(path, ms)?;
+        let cams = &followed(cams, ms);
+        let panels: Vec<(Panel, usize, usize)> = std::thread::scope(|scope| {
+            let model = &model;
+            let jobs: Vec<_> = cams.iter().map(|(cam, x, y)| { let f = &f; scope.spawn(move || (clip_panel(cam, look, model, f, overlay), *x, *y)) }).collect();
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        let mut frame = vec![0u8; w * h * 3];
+        for (panel, x, y) in &panels {
+            panel.blit(&mut frame, w, *x, *y);
+        }
+        timeline(&mut frame, w, h, &bar, &ticks, ms / length.max(1.0));
+        Some(frame)
+    };
+    let three: Vec<(Camera, usize, usize)> = views.iter().enumerate().map(|(i, (c, _))| (c.clone(), i * pw, 0)).collect();
+    let fps = clip.rate.round().max(1.0) as u32;
+    let step_ms = 1000.0 / clip.rate;
+    for path in paths.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        if frame_at(path, 0.0).is_none() {
+            eprintln!("{path}: not available on this model/clip (a SKEL block and a version 2 clip are needed for the rotations)");
+            continue;
+        }
+        let mut videos: Vec<(String, Vec<(Camera, usize, usize)>, (usize, usize), Look, bool, f32)> = vec![
+            (format!("{out}/{label}-{path}.mp4"), three.clone(), (pw * 3, ph), Look::Studio, false, 1.0),
+            (format!("{out}/{label}-{path}-squelette.mp4"), three.clone(), (pw * 3, ph), Look::Plain, true, 1.0),
+            (format!("{out}/{label}-{path}-ralenti.mp4"), three.clone(), (pw * 3, ph), Look::Studio, false, slow),
+        ];
+        for (cam, name) in &views {
+            videos.push((format!("{out}/{label}-{path}-{name}.mp4"), vec![(cam.clone(), 0, 0)], (pw, ph), Look::Studio, false, 1.0));
+        }
+        for (file, cams, size, look, overlay, slow_by) in &videos {
+            let step = step_ms / slow_by;
+            let mut enc = clip_encoder(file, size.0, size.1, fps, 0.0, 1.0 / slow_by, total, 0.0, step);
+            let mut stdin = enc.stdin.take().unwrap();
+            let mut ms = 0.0;
+            while ms <= length + 1e-3 {
+                let frame = render(path, cams, *size, *look, *overlay, ms).unwrap();
+                std::io::Write::write_all(&mut stdin, &frame).unwrap();
+                ms += step;
+            }
+            drop(stdin);
+            assert!(enc.wait().unwrap().success(), "ffmpeg failed for {file}");
+            eprintln!("{file}");
+        }
+        // Eight moments, three-quarter view, side by side.
+        let (sw, sh) = (320usize, 360usize);
+        let mut sheet = vec![0u8; sw * 8 * sh * 3];
+        let mut labels = Vec::new();
+        for i in 0..8 {
+            let ms = length * i as f32 / 7.0;
+            let f = frame_at(path, ms).unwrap();
+            let t = clip.travel(ms);
+            let cam = Camera::looking(add(views[2].0.eye, [t[0], t[1], 0.0], 1.0), add(centre, [t[0], t[1], 0.0], 1.0), 42.0, sw, sh);
+            clip_panel(&cam, Look::Studio, &model, &f, false).blit(&mut sheet, sw * 8, i * sw, 0);
+            labels.push((i * sw + 8, 8, format!("image {}", (ms / step_ms).round() as usize)));
+        }
+        write_png(&format!("{out}/{label}-{path}_sheet.png"), sw * 8, sh, &sheet, &labels);
+        // Beside the Blender render of the source skeleton, view by view.
+        if let Ok(src) = std::env::var("LARP_PREVIEW_SOURCE") {
+            let stem = std::path::Path::new(&clip_path).file_stem().unwrap().to_string_lossy().replace(".vs64", "").replace(".source", "");
+            for (_, name) in &views {
+                let a = format!("{src}/{stem}_{name}.mp4");
+                if std::path::Path::new(&a).exists() {
+                    let b = format!("{out}/{label}-{path}-{name}.mp4");
+                    let o = format!("{out}/{label}-{path}-{name}-source-vs-modele.mp4");
+                    let ok = std::process::Command::new("ffmpeg").args(["-y", "-loglevel", "error", "-i", &a, "-i", &b, "-filter_complex", &format!("[0:v]scale={pw}:{ph}[a];[a][1:v]hstack=inputs=2"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", &o]).status().map(|s| s.success()).unwrap_or(false);
+                    eprintln!("{o}: {}", if ok { "ok" } else { "ffmpeg failed" });
+                }
+            }
+        }
+    }
+    // Both paths on every vertex, frame by frame.
+    if frame_at("rotations", 0.0).is_some() && frame_at("positions", 0.0).is_some() {
+        let mut csv = String::from("frame,ms,max_gap_m,mean_gap_m,worst_vertex,max_gap_without_fingers_m,worst_segment_joint,worst_segment_deg,segments_over_30deg\n");
+        let (sk, csk) = (skel.unwrap(), clip_skel.unwrap());
+        let mut ms = 0.0;
+        let mut n = 0;
+        let finger_segment: Vec<bool> = model.vmdl.segments.iter().map(|s| (s[0] as usize) >= FINGERS).collect();
+        let segment_of: Vec<usize> = model.vmdl.vertices.chunks(VERTEX_BYTES).map(|v| if v[30] >= v[31] { v[28] as usize } else { v[29] as usize }).collect();
+        while ms <= length + 1e-3 {
+            let (a, b) = (frame_at("rotations", ms).unwrap(), frame_at("positions", ms).unwrap());
+            let (mut worst, mut worst_i, mut sum, mut worst_body) = (0.0f32, 0usize, 0.0f32, 0.0f32);
+            for (i, (p, q)) in a.skin.iter().zip(&b.skin).enumerate() {
+                let d = length_of(sub(p.0, q.0));
+                sum += d;
+                if d > worst {
+                    worst = d;
+                    worst_i = i;
+                }
+                if !finger_segment[segment_of[i]] && d > worst_body {
+                    worst_body = d;
+                }
+            }
+            // The two paths' matrices per segment: their relative rotation's angle (about the shared bone axis, as
+            // both put the joints at the same places: the twist the position path guessed otherwise).
+            let pose = pose_on(sk, csk, &clip.pose_at(ms).unwrap());
+            let rot_rows = rotation_rows(&model.vmdl, &pose, [0.0; 3]).unwrap();
+            let joints_now = clip.at(ms);
+            let own = crate::skinned::model_fingers_if(true, &model.vmdl.joints, &joints_now);
+            let pos_rows = bone_rows(&model.bind, &frames(&own, &model.vmdl.segments).unwrap());
+            let (mut worst_seg, mut worst_deg, mut over) = (0usize, 0.0f32, 0usize);
+            for (i, (r, q)) in rot_rows.iter().zip(&pos_rows).enumerate() {
+                // trace(R_rot * R_pos^T) = 1 + 2 cos(angle)
+                let mut tr = 0.0;
+                for k in 0..3 {
+                    for c in 0..3 {
+                        tr += r[k * 4 + c] * q[k * 4 + c];
+                    }
+                }
+                let deg = ((tr - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees();
+                if deg > 30.0 {
+                    over += 1;
+                }
+                if deg > worst_deg {
+                    worst_deg = deg;
+                    worst_seg = i;
+                }
+            }
+            let joint = JOINTS[model.vmdl.segments[worst_seg][0] as usize].0;
+            csv.push_str(&format!("{n},{ms:.2},{worst:.4},{:.4},{worst_i},{worst_body:.4},{joint},{worst_deg:.1},{over}\n", sum / a.skin.len().max(1) as f32));
+            ms += step_ms;
+            n += 1;
+        }
+        std::fs::write(format!("{out}/{label}-chemins.csv"), csv).unwrap();
+    }
+}
+
+fn length_of(a: V3) -> f32 {
+    dot(a, a).sqrt()
+}
+
+// LOCAL (VICE SOULS, 12/12/2026): a whole technique as the game plays it, off the game: the same state machine
+// (`larp_modmenu::kame`), the same clip player and fades (`clips::play_phase`, `drawn`, `place`, `turned`), the same
+// rows (`skinned::actor_rows`) over a stand-in for the title's own standing pose.
+//   LARP_PREVIEW_OUT, LARP_MOD_MODEL, LARP_GOKU_ANIMS (the clips' folder), LARP_PREVIEW_GUARD (the standing clip)
+//   LARP_PREVIEW_TECH=kame|kame-up|kame-tap|kame-cancel|kick (comma separated)
+//   LARP_PREVIEW_FORM=<index>: a form's own KAMEHAMEHAs (`larp_modmenu::forms`; also the techs superkame, instant) and,
+//   as `seq:<name>:<clip>+<clip>+...`, its moves one after the other as the runtime plays them (a ball where one fires)
+//   LARP_PREVIEW_SLOW=0: no slowed video
+// Writes <model>_<tech>.mp4, -ralenti.mp4, _sheet.png and -continuite.csv (the fastest joint of every frame).
+#[test]
+#[ignore = "plays whole techniques into videos: needs LARP_PREVIEW_OUT, LARP_MOD_MODEL, LARP_GOKU_ANIMS, LARP_PREVIEW_GUARD and ffmpeg"]
+fn technique_videos() {
+    use crate::skinned::{Posed, actor_rows};
+    use larp_modmenu::clips::{self, Clip};
+    use larp_modmenu::kame::{Act, CLIPS, Input, Kame, Phase, Timing};
+    let env = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n}"));
+    let (out, path) = (env("LARP_PREVIEW_OUT"), env("LARP_MOD_MODEL"));
+    let model = Model::load(&path);
+    let name = std::path::Path::new(&path).file_stem().unwrap().to_string_lossy().into_owned();
+    let guard = Clip::parse(&std::fs::read(env("LARP_PREVIEW_GUARD")).unwrap()).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let (pw, ph) = (640usize, 720usize);
+    const STEP: u64 = 4; // ms: 240 moments a second, every fourth shown at 60
+    const BEFORE: u64 = 600;
+    struct Moment {
+        joints: Skeleton,
+        turned: Option<larp_modmenu::scene::Turned>,
+        what: &'static str,
+        ball: Option<(V3, f32)>,
+        beam: Option<(V3, V3, f32)>,
+    }
+    for tech in env("LARP_PREVIEW_TECH").split(',').map(str::trim) {
+        let form = std::env::var("LARP_PREVIEW_FORM").ok().map(|i| larp_modmenu::forms::form(i.parse().unwrap()).expect("the form's files"));
+        let own = form.as_ref().and_then(|f| match tech { "superkame" => f.superkame.clone(), "instant" => f.instant.clone(), _ => f.kame.clone() });
+        let five: [String; 5] = own.as_ref().map_or(CLIPS.map(str::to_owned), |b| b.clips.clone());
+        let (tech, sequence) = match tech.strip_prefix("seq:").and_then(|t| t.split_once(':')) {
+            Some((name, clips)) => (name, Some(clips.split('+').map(|c| format!("gk_{}_{c}", form.as_ref().unwrap().style)).collect::<Vec<_>>())),
+            None => (tech, None),
+        };
+        // Where each clip of the sequence begins, in milliseconds.
+        let mut starts: Vec<(u64, std::sync::Arc<Clip>)> = Vec::new();
+        for c in sequence.iter().flatten() {
+            let at = starts.last().map_or(0, |(t, c)| t + c.length());
+            starts.push((at, clips::clip(c).unwrap_or_else(|| panic!("{c}"))));
+        }
+        let up = if tech == "kame-up" { 30f32.to_radians() } else { 0.0 };
+        let (held, cancel) = match tech {
+            "kame-tap" => (0, u64::MAX),
+            "kame-cancel" => (9_000, 900),
+            "kame-long" => (6_000, u64::MAX),
+            _ => (2_000, u64::MAX),
+        };
+        let t0 = 10_000u64 * (1 + tech.len() as u64) * 10;
+        let mut kame: Option<Kame> = None;
+        let (mut moments, mut now, mut lean, mut beam_on, mut over_at) = (Vec::new(), t0, 0.0f32, false, None::<u64>);
+        let play = |phase: Phase, began: u64, fade: u64, now: u64| {
+            let i = match phase { Phase::Stance => 0, Phase::Charge => 1, Phase::Thrust => 2, Phase::Beam => 3, _ => 4 };
+            // As `modgame_goku::kame_play`.
+            assert!(clips::play_phase(&five[i], began, now, clips::Phase { speed: 1.0, looped: matches!(phase, Phase::Charge | Phase::Beam), fade, out: 240, planted: true }), "{}", five[i]);
+        };
+        loop {
+            let age = now - t0;
+            let mut what = "garde";
+            let mut shot = None;
+            if !starts.is_empty() {
+                let into = age.saturating_sub(BEFORE);
+                if age >= BEFORE && let Some(i) = starts.iter().position(|s| s.0 / STEP == into / STEP) {
+                    assert!(clips::play_phase(&sequence.as_ref().unwrap()[i], now, now, clips::Phase { speed: 1.0, looped: false, fade: 80, out: 200, planted: true }));
+                }
+                let end = starts.last().map(|(t, c)| t + c.length()).unwrap();
+                if age >= BEFORE && over_at.is_none() && into >= end {
+                    clips::stop(now);
+                    over_at = Some(now);
+                }
+                if age >= BEFORE && into < end {
+                    what = "coups de la forme";
+                    shot = starts.iter().find_map(|(t, c)| c.mark("fire").map(|f| t + f).filter(|f| into >= *f && into < f + 130)).map(|f| (into - f) as f32 / 130.0);
+                }
+            } else if tech == "kick" {
+                if age == BEFORE {
+                    assert!(clips::play_phase("gk_bt_kick", now, now, clips::Phase { speed: 1.0, looped: false, fade: 100, out: 200, planted: true }));
+                    over_at = Some(now + clips::clip("gk_bt_kick").unwrap().length());
+                }
+                if age >= BEFORE && over_at.is_some_and(|o| now < o) {
+                    what = "coup de pied";
+                }
+                if over_at == Some(now / STEP * STEP) || over_at.is_some_and(|o| now >= o && now < o + STEP) {
+                    clips::stop(now);
+                }
+            } else if age >= BEFORE && over_at.is_none() && age % 16 == 0 {
+                // The game's passes: one every 16 ms.
+                if kame.is_none() {
+                    let l = five.clone().map(|c| clips::clip(&c).unwrap_or_else(|| panic!("{c}")).length());
+                    // As `modgame_goku::kame_begin`: BASE keeps its validated times.
+                    let timing = match own.as_ref().filter(|_| form.as_ref().is_some_and(|f| f.style != "base")) {
+                        Some(b) => Timing::of(l[0], l[2], l[4], clips::clip(&five[2]).unwrap().mark("fire").unwrap_or(200), b.held, b.charge_ms, b.beam_ms),
+                        None => Timing::new(l[0], l[2], l[4], false),
+                    };
+                    let (k, first) = Kame::new(timing, now);
+                    if let Act::Play { phase, began, fade } = first { play(phase, began, fade, now) }
+                    kame = Some(k);
+                }
+                let k = kame.as_mut().unwrap();
+                let into = age - BEFORE;
+                for act in k.step(now, Input { held: into < held, cancel: into >= cancel && into < cancel + 16, broken: false }) {
+                    match act {
+                        Act::Play { phase, began, fade } => play(phase, began, fade, now),
+                        Act::Fire { .. } => beam_on = true,
+                        Act::BeamEnds { .. } => beam_on = false,
+                        Act::Over { .. } => { clips::stop(now); over_at = Some(now); }
+                    }
+                }
+                let pitch = if matches!(k.phase(), Phase::Thrust | Phase::Beam) { up } else { 0.0 };
+                lean += (pitch - lean) * (0.016f32 * 12.0).min(1.0);
+                clips::set_lean(lean);
+            }
+            if let (Some(k), None) = (&kame, over_at) {
+                what = match k.phase() { Phase::Stance => "prise de position", Phase::Charge => "charge maintenue", Phase::Thrust => "projection", Phase::Beam => "rayon", _ => "retour" };
+            } else if over_at.is_some_and(|o| now >= o) {
+                what = "retour a la garde";
+            }
+            // As `modgame::push_scene`, the title's character standing at (0, 0, 0) facing +y.
+            let mut joints = guard.at((age as f32) % guard.length() as f32);
+            let (mut turned, mut ball, mut beam) = (None, None, None);
+            if let Some(d) = clips::drawn(now) {
+                if d.planted {
+                    for k in 0..3 { joints[0][k] *= 1.0 - d.weight; }
+                }
+                if let Some((world, share)) = &d.world {
+                    turned = Some(clips::turned(world, [0.0, 1.0], [joints[0][0], joints[0][1], joints[0][2] + d.pose[0][2]], d.weight * share));
+                }
+                let palms = clips::palm(&d.pose, true).zip(clips::palm(&d.pose, false)).map(|((a, _), (b, _))| add(a, sub(b, a), 0.5)).map(|m| [m[0] - d.pose[0][0], m[1] - d.pose[0][1], m[2]]);
+                if let Some(k) = shot
+                    && let Some((r, l)) = clips::palm(&d.pose, true).zip(clips::palm(&d.pose, false))
+                {
+                    // Each from the hand furthest ahead.
+                    let h = if r.0[1] >= l.0[1] { r.0 } else { l.0 };
+                    ball = Some((add([h[0] - d.pose[0][0], h[1] - d.pose[0][1], h[2]], [0.0, 1.0, 0.0], 2.0 * k), 0.12));
+                }
+                if let (Some(k), Some(m), None) = (&kame, palms, over_at) {
+                    let way = [0.0, up.cos(), up.sin()];
+                    if beam_on {
+                        beam = Some((add(m, way, 0.12), way, 0.12));
+                    } else if matches!(k.phase(), Phase::Charge | Phase::Thrust) {
+                        ball = Some((m, 0.05 + 0.12 * k.power(now)));
+                    }
+                }
+                clips::place(&mut joints, &d.pose, [0.0, 1.0], d.weight);
+            }
+            moments.push(Moment { joints, turned, what, ball, beam });
+            now += STEP;
+            if over_at.is_some_and(|o| now > o + 900) {
+                break;
+            }
+        }
+        let skin = |m: &Moment| {
+            let p = Posed { joints: &m.joints, turned: m.turned.as_ref(), camera: [0.0; 3] };
+            actor_rows(&model.vmdl, &model.bind, p, p).map(|r| model.skin_rows(&r.rows, &r.fit)).expect("drawn")
+        };
+        let views = clip_views([0.0, 0.0, -0.1], pw, ph);
+        let panel = |cam: &Camera, m: &Moment, skin: &[(V3, V3)]| {
+            let mut p = Panel::new(cam, Look::Studio, &[m.joints[0]]);
+            p.draw(cam, &model, skin, [1.0; 3]);
+            if let Some((at, r)) = m.ball {
+                p.glow(cam, &Glow { at, radius: r * 1.6, colour: [0.35, 0.8, 1.6], strength: 1.3 });
+            }
+            if let Some((from, way, r)) = m.beam {
+                for i in 0..90 {
+                    p.glow(cam, &Glow { at: add(from, way, i as f32 * 0.05), radius: r, colour: [0.3, 0.75, 1.5], strength: 0.5 });
+                }
+            }
+            p
+        };
+        let picture = |m: &Moment| -> Vec<u8> {
+            let s = skin(m);
+            let mut frame = vec![0u8; pw * 3 * ph * 3];
+            let done: Vec<Panel> = std::thread::scope(|sc| {
+                let jobs: Vec<_> = views.iter().map(|(c, _)| { let (s, panel) = (&s, &panel); sc.spawn(move || panel(c, m, s)) }).collect();
+                jobs.into_iter().map(|j| j.join().unwrap()).collect()
+            });
+            for (i, p) in done.iter().enumerate() {
+                p.blit(&mut frame, pw * 3, i * pw, 0);
+            }
+            frame
+        };
+        // The phases' spans, for the words on the picture.
+        let mut spans: Vec<(&str, usize, usize)> = Vec::new();
+        for (i, m) in moments.iter().enumerate() {
+            match spans.last_mut() {
+                Some(s) if s.0 == m.what => s.2 = i,
+                _ => spans.push((m.what, i, i)),
+            }
+        }
+        for (suffix, each, label) in [("", 4usize, ""), ("-ralenti", 1, " (4x ralenti)")] {
+            if each == 1 && std::env::var("LARP_PREVIEW_SLOW").is_ok_and(|v| v == "0") {
+                continue;
+            }
+            let words: Vec<String> = spans.iter().map(|s| format!("drawtext=fontfile=arial.ttf:text='{}{label}':x=20:y=20:fontsize=32:fontcolor=white:box=1:boxcolor=black@0.5:boxborderw=8:enable='between(n,{},{})'", s.0, s.1.div_ceil(each), s.2 / each)).collect();
+            let file = format!("{out}/{name}_{tech}{suffix}.mp4");
+            let mut cmd = std::process::Command::new("ffmpeg");
+            cmd.current_dir(FONTS).args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{}x{ph}", pw * 3), "-r", "60", "-i", "-", "-vf", &words.join(","), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "19", &file]);
+            let mut enc = cmd.stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
+            let mut stdin = enc.stdin.take().unwrap();
+            for m in moments.iter().step_by(each) {
+                std::io::Write::write_all(&mut stdin, &picture(m)).unwrap();
+            }
+            drop(stdin);
+            assert!(enc.wait().unwrap().success());
+            eprintln!("{file}");
+        }
+        // A picture by phase.
+        let (sw, sh) = (400usize, 450usize);
+        let mut sheet = vec![0u8; sw * spans.len() * sh * 3];
+        let mut labels = Vec::new();
+        for (i, s) in spans.iter().enumerate() {
+            let m = &moments[if s.0 == "projection" { s.2 } else { (s.1 + s.2 * 2) / 3 }];
+            let cam = Camera::looking(views[2].0.eye, [0.0, 0.0, -0.1], 42.0, sw, sh);
+            panel(&cam, m, &skin(m)).blit(&mut sheet, sw * spans.len(), i * sw, 0);
+            labels.push((i * sw + 8, 8, s.0.to_owned()));
+        }
+        write_png(&format!("{out}/{name}_{tech}_sheet.png"), sw * spans.len(), sh, &sheet, &labels);
+        // Continuity: how far the fastest joint goes in 1/60 s, and how sharply a joint's speed changes (a snap).
+        let mut csv = String::from("ms,phase,fastest_joint,cm_in_a_60th,speed_change_cm\n");
+        let mut worst: std::collections::BTreeMap<&str, (f32, f32, u64)> = Default::default();
+        for i in (8..moments.len()).step_by(4) {
+            let (a, b, c) = (&moments[i - 8].joints, &moments[i - 4].joints, &moments[i].joints);
+            let (mut most, mut at, mut jerk) = (0.0f32, 0, 0.0f32);
+            for j in 0..FINGERS {
+                let (u, v) = (sub(b[j], a[j]), sub(c[j], b[j]));
+                if length_of(v) > most { (most, at) = (length_of(v), j); }
+                jerk = jerk.max(length_of(sub(v, u)));
+            }
+            csv.push_str(&format!("{},{},{},{:.2},{:.2}\n", i as u64 * STEP, moments[i].what, JOINTS[at].0, most * 100.0, jerk * 100.0));
+            let w = worst.entry(moments[i].what).or_default();
+            if most > w.0 { *w = (most, w.1, i as u64 * STEP); }
+            w.1 = w.1.max(jerk);
+        }
+        std::fs::write(format!("{out}/{name}_{tech}-continuite.csv"), csv).unwrap();
+        for (w, (m, j, ms)) in worst {
+            eprintln!("  {tech} {w}: fastest joint {:.1} cm in 1/60 s (at {ms} ms), sharpest change {:.1} cm", m * 100.0, j * 100.0);
+        }
+    }
+}
+
+// LOCAL (VICE SOULS, 12/12/2026): the source's bodies on poses made for other bones, as they were drawn (their segments
+// on the pose's joints, stretched to its lengths) and as they are (their own bones, its turns), one above the other.
+//   LARP_PREVIEW_OUT, LARP_PREVIEW_MODELS (a.vmdl;b.vmdl), LARP_GOKU_ANIMS,
+//   LARP_PREVIEW_POSES=<clip>@<ms>,... ; LARP_PREVIEW_SKELETON=<a pose of the title's, optional>
+#[test]
+#[ignore = "draws the bodies on the title's poses: needs LARP_PREVIEW_OUT, LARP_PREVIEW_MODELS, LARP_GOKU_ANIMS, LARP_PREVIEW_POSES and ffmpeg"]
+fn other_bones() {
+    use crate::skinned::{Posed, actor_rows};
+    let env = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n}"));
+    let out = env("LARP_PREVIEW_OUT");
+    std::fs::create_dir_all(&out).unwrap();
+    let mut poses: Vec<(String, Skeleton)> = Vec::new();
+    if let Ok(path) = std::env::var("LARP_PREVIEW_SKELETON") {
+        let s = read_skeleton(&path);
+        let o = s[0];
+        poses.push(("pose GTA".into(), std::array::from_fn(|j| sub(s[j], o))));
+    }
+    for p in env("LARP_PREVIEW_POSES").split(',') {
+        let (name, ms) = p.split_once('@').unwrap_or((p, "0"));
+        let clip = larp_modmenu::clips::Clip::parse(&std::fs::read(format!("{}/{name}.vanm", env("LARP_GOKU_ANIMS"))).unwrap()).unwrap();
+        let s = clip.at(ms.parse().unwrap());
+        poses.push((p.trim_start_matches("gk_dz_goku_").to_owned(), std::array::from_fn(|j| [s[j][0] - s[0][0], s[j][1] - s[0][1], s[j][2]])));
+    }
+    let (w, h) = (330usize, 480usize);
+    for path in env("LARP_PREVIEW_MODELS").split(';') {
+        let name = std::path::Path::new(path).file_stem().unwrap().to_string_lossy().into_owned();
+        let (mut was, now) = (Model::load(path), Model::load(path));
+        was.vmdl.own = None;
+        let mut sheet = vec![0u8; w * poses.len() * h * 2 * 3];
+        let mut labels = Vec::new();
+        for (i, (what, s)) in poses.iter().enumerate() {
+            for (row, model) in [&was, &now].into_iter().enumerate() {
+                let p = Posed { joints: s, turned: None, camera: [0.0; 3] };
+                let r = actor_rows(&model.vmdl, &model.bind, p, p).expect("drawn");
+                let skin = model.skin_rows(&r.rows, &r.fit);
+                let cam = Camera::looking([1.5, 2.2, 0.2], [0.0, 0.0, -0.08], 46.0, w, h);
+                let mut panel = Panel::new(&cam, Look::Studio, &[s[0]]);
+                // The body and its first face.
+                panel.draw(&cam, model, &skin, [1.0; 3]);
+                panel.blit(&mut sheet, w * poses.len(), i * w, row * h);
+                labels.push((i * w + 6, row * h + 6, format!("{} {what}", if row == 0 { "avant" } else { "apres" })));
+            }
+        }
+        write_png(&format!("{out}/{name}_autres-os.png"), w * poses.len(), h * 2, &sheet, &labels);
     }
 }

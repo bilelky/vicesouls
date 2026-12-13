@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{PCSTR, s};
 
 use crate::host::{Host, HostList};
-use crate::skinned::{VERTEX_BYTES, Vmdl, bone_rows, frames, model_fingers, stretch};
+use crate::skinned::{ActorRows, Posed, VERTEX_BYTES, Vmdl, actor_rows, frames};
 
 /// LOCAL (Vodka, 10/12/2026): the upscaling as `crate::dlss::dispatch` reads it from the title's FidelityFX dispatch
 /// (Darner had it from its Streamline path): its colour, depth and motion vectors, and the camera's figures used here.
@@ -75,8 +75,9 @@ const RECENT: Duration = Duration::from_millis(250);
 /// kept (lists in the air).
 const MOST_GUARDS: usize = 8;
 // 12 before the burnt patches (up to 24 of them after the techniques' own glows, 04/12); 36 until the Domain's head
-// burst threw some 80 drops and bits (05/12 night; 8 x 104 x 6 400 bytes of constants, 5.3 MB).
-const MOST_ORBS: usize = 192;
+// burst threw some 80 drops and bits (05/12 night; 8 x 104 x 6 400 bytes of constants, 5.3 MB); 320 for GOKU's
+// particles (12/12: the San Andreas effects engine keeps up to 200 of them, larp-modmenu fx.rs).
+const MOST_ORBS: usize = 320;
 /// The draws of one recording at most: the characters, the glows, SUKUNA's props (8) and puppets (4).
 const MOST_EXTRAS: usize = 12;
 const MOST: usize = MOST_GUARDS + MOST_ORBS + MOST_EXTRAS;
@@ -104,24 +105,26 @@ cbuffer Draw : register(b0) {
     row_major float4x4 clip;       // relative to this camera -> clip (title's depth range)
     row_major float4x4 prev_clip;  // relative to the previous camera -> clip, the previous upscaling
     float4 jitter;                 // xy: the title's jitter as a clip offset; zw: render size
-    float4 look;                   // x: light scale, y: tile size, z: atlas columns, w: has an atlas
+    float4 look;                   // x: light scale, y: tile size, z: atlas columns, w: has an atlas (2: cel shaded)
     float4 copied;                 // x: row pitch of the colour's copy, yz: its size, w: has a copy
-    float4 bones[144];
-    float4 prev_bones[144];
-    float4 axes[48];               // each segment's bind axis (unit) and its origin's position along it
-    float4 fit[48];                // x: how much the part between its two joints is stretched, y: its bind length (0: none)
+    float4 bones[192];
+    float4 prev_bones[192];
+    float4 axes[64];               // each segment's bind axis (unit) and its origin's position along it
+    float4 fit[64];                // x: how much the part between its two joints is stretched, y: its bind length (0: none)
 };
 ByteAddressBuffer atlas : register(t0);
 ByteAddressBuffer scene : register(t1);
 struct I {
     float3 p : POSITION; float3 n : NORMAL; float4 c : COLOR; uint2 s : BLENDINDICES; float2 w : BLENDWEIGHT;
-    float2 uv : TEXCOORD; uint tile : TILE;
+    float2 uv : TEXCOORD;
+    uint4 tile : TILE;             // x: the picture; of a cel shaded model, y: its ramp + 1, z: the tile the ramps are in
+    uint copy : SV_InstanceID;     // 1: the outline of a cel shaded model
 };
 struct V {
     float4 at : SV_Position; float3 n : NORMAL; float4 c : COLOR; float2 uv : TEXCOORD0;
     float3 now : TEXCOORD1; float3 before : TEXCOORD2; float3 rel : TEXCOORD3;
-    nointerpolation uint tile : TILE; nointerpolation float lum : LUMINANCE; nointerpolation float4 glow : GLOW;
-    float3 obj : TEXCOORD4;
+    nointerpolation uint4 tile : TILE; nointerpolation float lum : LUMINANCE; nointerpolation float4 glow : GLOW;
+    float3 obj : TEXCOORD4; nointerpolation uint line_ : LINE;
 };
 float3 place_now(uint s, float4 p) { return float3(dot(bones[s * 3], p), dot(bones[s * 3 + 1], p), dot(bones[s * 3 + 2], p)); }
 float3 place_before(uint s, float4 p) { return float3(dot(prev_bones[s * 3], p), dot(prev_bones[s * 3 + 1], p), dot(prev_bones[s * 3 + 2], p)); }
@@ -171,13 +174,27 @@ V vs(I i) {
     v.tile = i.tile;
     v.lum = scene_luminance();
     v.rel = p;
-    v.glow = i.tile == 254 ? bones[3] : float4(0, 0, 0, 0);
+    v.glow = i.tile.x == 254 ? bones[3] : float4(0, 0, 0, 0);
     v.obj = i.p;
     // A glow (not a ring): its whole shell at the depth of its centre, so that what stands behind its middle does not
     // cut its halo (the camera inside it: the shell's own depth).
-    if (i.tile == 254 && (bones[4].x < 2.5 || bones[4].x > 8.5)) {
+    if (i.tile.x == 254 && (bones[4].x < 2.5 || bones[4].x > 8.5)) {
         float4 cc = mul(clip, float4(bones[0].w, bones[1].w, bones[2].w, 1));
         if (cc.w > 0.2) v.at.z = saturate(cc.z / cc.w) * v.at.w;
+    }
+    v.line_ = i.copy;
+    if (i.copy == 1) {
+        // The outline (GOKU's own models of BT3, 12/12): the model again, spread by a line of the source's picture (448
+        // of them) along its normals, 2.5 cm further: seen past its edges only, outside and where a limb passes before the
+        // body. (There, a pass over the picture darkens the pixels beside the model's edges.)
+        float3 far_ = p + normalize(p) * 0.025;
+        float4 behind = mul(clip, float4(far_, 1));
+        float4 out_ = mul(clip, float4(p + normalize(v.n) * 0.01, 1));
+        float2 way = (out_.xy / out_.w - now.xy / now.w) * jitter.zw;
+        float len = length(way);
+        float wide = max(jitter.w / 448.0, 1.0);
+        if (len > 1e-5) v.at.xy += way / len * wide * 2.0 / jitter.zw * v.at.w;
+        v.at.z = behind.z / behind.w * v.at.w;
     }
     return v;
 }
@@ -200,6 +217,8 @@ float4 sample_tile(float2 uv, uint tile) {
     return lerp(top, bottom, t.y);
 }
 struct O { float4 colour : SV_Target0; float4 motion : SV_Target1; };
+// How lit a cel shaded model is, all over: what the others are where the sun falls on them from the front.
+#define CEL_LIGHT 0.7
 // Value noise and its sum over octaves, for the glows' torn edges and moving insides.
 float hash31(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float vnoise(float3 x) {
@@ -660,12 +679,28 @@ O glow(V v) {
 }
 [RootSignature(RS)]
 O ps(V v) {
-    if (v.tile == 254) return glow(v);
+    if (v.tile.x == 254) return glow(v);
     // A real branch (11/12, SUKUNA's kimono): `?:` reads both sides, and tile 255 (a material without a texture, on a
     // model that has an atlas) then read far past the atlas buffer: the device was removed.
     float4 base = float4(v.c.rgb, 1);
-    if (look.w != 0 && v.tile != 255) base = sample_tile(v.uv, v.tile);
+    if (look.w != 0 && v.tile.x != 255) base = sample_tile(v.uv, v.tile.x);
     if (base.a < 0.5) discard;
+    if (look.w > 1.5 && v.tile.y != 0) {
+        // Cel shaded as the source does: its ramp for this picture, read by how the point faces a light that stands by
+        // the camera, to its right, is taken from the picture's own colour.
+        float3 centre = float3(bones[0].w, bones[1].w, bones[2].w);
+        float3 lamp = normalize(normalize(-centre) + 0.7 * normalize(clip[0].xyz));
+        float turned_ = saturate(0.5 + 0.5 * dot(normalize(v.n), lamp));
+        uint columns = (uint)look.z;
+        uint2 at = uint2(v.tile.z % columns, v.tile.z / columns) * (uint)look.y + uint2((uint)(turned_ * 255), v.tile.y - 1);
+        base.rgb = saturate(base.rgb - texel(at).rgb);
+        if (v.line_ == 1) base.rgb = saturate(base.rgb - 0.78);
+        O c;
+        c.colour = float4(pow(base.rgb, 2.2) * CEL_LIGHT * v.lum * look.x, 1);
+        float2 here = v.now.xy / v.now.z, then_ = v.before.xy / v.before.z;
+        c.motion = float4((then_ - here) * float2(0.5, -0.5) * jitter.zw, 0, 1);
+        return c;
+    }
     float3 albedo = pow(saturate(base.rgb), 2.2);
     float3 n = normalize(v.n);
     float sun = saturate(dot(n, normalize(float3(0.3, -0.25, 0.92))));
@@ -730,6 +765,7 @@ struct InScene {
     props: std::collections::HashMap<u32, Option<Look>>,
     /// The puppets of the recording before (their joints, for the motion written).
     prev_puppets: Vec<(u32, [[f32; 3]; larp_modmenu::scene::JOINTS.len()])>,
+    prev_puppets_turned: Vec<Option<larp_modmenu::scene::Turned>>,
     /// The atlas (or 4 white bytes), read by the pixel shader as a raw buffer.
     atlas: ID3D12Resource,
     constants: (ID3D12Resource, *mut u8),
@@ -737,7 +773,7 @@ struct InScene {
     copy: Option<(ID3D12Resource, (u32, u32), u32)>,
     turn: usize,
     /// The previous upscaling's camera, view matrix and each guard's joints.
-    previous: Option<([f32; 3], [[f32; 4]; 4], Vec<[[f32; 3]; larp_modmenu::scene::JOINTS.len()]>)>,
+    previous: Option<([f32; 3], [[f32; 4]; 4], Vec<[[f32; 3]; larp_modmenu::scene::JOINTS.len()]>, Vec<Option<larp_modmenu::scene::Turned>>)>,
     /// The previous upscaling's glowing spheres.
     previous_orbs: Vec<[f32; larp_modmenu::scene::ORB_FLOATS]>,
     /// VISAGE GOJO (06/12): the look drawn now (an index of `larp_modmenu::features::GOJO_LOOKS`) and the others
@@ -748,6 +784,12 @@ struct InScene {
     /// A look the menu asked for, being read and parsed by a thread of its own (10/12: the switch no longer holds the
     /// picture while 18 to 40 MB are read); drawn once it is there, the current look until then.
     reading: Option<(usize, std::thread::JoinHandle<Result<Parsed, String>>)>,
+    /// The layered effects' squares (`crate::cards`), made at the first scene that has some.
+    cards: Option<crate::cards::Cards>,
+    /// The models that play their own motion (`crate::morphs`), made at the first scene that has one, and those of the
+    /// previous upscaling.
+    morphs: Option<crate::morphs::Morphs>,
+    previous_morphs: Vec<larp_modmenu::morphs::Morph>,
 }
 
 /// One prepared model and its buffers (VISAGE GOJO).
@@ -813,6 +855,8 @@ pub(crate) fn warm() {
             tracing::warn!(%err, "mod menu: the in-scene model's shaders not compiled");
         }
         let _ = SHADERS.set(code);
+        crate::cards::prepare(false);
+        crate::morphs::prepare(false);
         tracing::info!(look, read_ms = read.as_millis() as u64, total_ms = started.elapsed().as_millis() as u64,
             "mod menu: the in-scene model prepared off the render thread (its shaders compiled, its look read)");
     };
@@ -880,7 +924,7 @@ fn chosen_at_draw() -> bool {
 }
 
 fn wanted() -> bool {
-    larp_modmenu::scene::enabled() && std::env::var_os("LARP_MOD_MODEL").is_some() && !FAILED.load(Ordering::Relaxed)
+    larp_modmenu::scene::enabled() && larp_modmenu::characters::first_model().is_some() && !FAILED.load(Ordering::Relaxed)
 }
 
 /// Chooses the scene upscaling `id` will draw, on the title's thread as it records the upscaling (05/12). Darner turns
@@ -917,7 +961,7 @@ impl InScene {
         // The look chosen at launch (LARP_MOD_MODEL_LOOK), else the first (LARP_MOD_MODEL); the first if the chosen
         // one does not load.
         let mut look = larp_modmenu::features::gojo_look();
-        let first = std::env::var_os("LARP_MOD_MODEL").ok_or("LARP_MOD_MODEL not set")?;
+        let first = larp_modmenu::characters::first_model().ok_or("no model of ours installed")?;
         let mut others = Vec::new();
         // The launch look as warm() read it, if it is still the one asked for (else read here).
         let ready = FIRST_LOOK.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|(at, _)| *at == look);
@@ -966,6 +1010,7 @@ impl InScene {
             sprites: larp_modmenu::sprites::sheet().and_then(|s| upload(&s.bytes).ok()),
             props: Default::default(),
             prev_puppets: Vec::new(),
+            prev_puppets_turned: Vec::new(),
             atlas,
             constants,
             copy: None,
@@ -975,6 +1020,9 @@ impl InScene {
             look,
             others,
             reading: None,
+            cards: None,
+            morphs: None,
+            previous_morphs: Vec::new(),
         })
     }
 
@@ -995,6 +1043,16 @@ impl InScene {
         }
         let want = larp_modmenu::features::gojo_look();
         if want == self.look {
+            // The other forms read while nothing is asked for, one after the other.
+            static PICTURES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+            if self.reading.is_none()
+                && PICTURES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 90 == 0
+                && let Some(next) = larp_modmenu::features::looks_ahead().into_iter().find(|l| *l != self.look && !self.others.iter().any(|o| o.0 == *l))
+                && let Some(path) = larp_modmenu::features::gojo_look_path(next)
+                && let Ok(t) = std::thread::Builder::new().name("larp-gojo-look".into()).spawn(move || parse(&path))
+            {
+                self.reading = Some((next, t));
+            }
             return;
         }
         let at = match self.others.iter().position(|(i, _)| *i == want) {
@@ -1047,7 +1105,7 @@ impl InScene {
             element(s!("BLENDINDICES"), DXGI_FORMAT_R8G8_UINT, 28),
             element(s!("BLENDWEIGHT"), DXGI_FORMAT_R8G8_UNORM, 30),
             element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 32),
-            element(s!("TILE"), DXGI_FORMAT_R8_UINT, 40),
+            element(s!("TILE"), DXGI_FORMAT_R8G8B8A8_UINT, 40),
         ];
         // SAFETY: the blobs' own bytes and the layout, alive through the call.
         let make = |glowing: bool| -> Result<ID3D12PipelineState, String> { unsafe {
@@ -1395,9 +1453,9 @@ impl InScene {
         // The upscaling's near and far are swapped when its depth is reversed.
         let (near, far) = if camera.depth_inverted() { (camera.far, camera.near) } else { (camera.near, camera.far) };
         let clip = larp_modmenu::scene::clip_matrix_range(scene, aspect, near, far);
-        let (prev_camera, prev_clip, prev_skeletons) = match &self.previous {
-            Some((c, m, s)) => (*c, *m, s.clone()),
-            None => (scene.camera, clip, scene.skeletons.clone()),
+        let (prev_camera, prev_clip, prev_skeletons, prev_turned) = match &self.previous {
+            Some((c, m, s, t)) => (*c, *m, s.clone(), t.clone()),
+            None => (scene.camera, clip, scene.skeletons.clone(), scene.turned.clone()),
         };
         let jitter = [2.0 * camera.jitter[0] / width as f32, -2.0 * camera.jitter[1] / height as f32];
         let atlas = self.model.atlas.as_ref();
@@ -1405,12 +1463,12 @@ impl InScene {
             light_scale(),
             atlas.map_or(1.0, |a| a.tile as f32),
             atlas.map_or(1.0, |a| a.columns as f32),
-            if atlas.is_some() { 1.0 } else { 0.0 },
+            atlas.map_or(0.0, |_| if self.model.own.is_some() { 2.0 } else { 1.0 }),
         ];
         let copied = copy.as_ref().map_or([0.0; 4], |(_, pitch)| [*pitch as f32, width as f32, height as f32, 1.0]);
         self.turn = (self.turn + 1) % SLOTS;
         let slot = self.turn * MOST * DRAW_STRIDE;
-        let mut drawn = 0;
+        let (mut drawn, mut morphs_drawn) = (0, 0);
         {
             // SAFETY: an open list; the textures in the layouts drawn in; constants written in a slot not read by a list in
             // the air (SLOTS upscalings apart).
@@ -1420,6 +1478,37 @@ impl InScene {
                 let dsv_desc = D3D12_DEPTH_STENCIL_VIEW_DESC { Format: dsv_format, ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D, ..Default::default() };
                 let dsv = host.dsv(&depth, Some(&dsv_desc));
                 l.OMSetRenderTargets(2, Some(rtvs.as_ptr()), false, Some(&dsv));
+                l.RSSetViewports(&[D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]);
+                l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
+                // Before all that is bound below: the models that play their own motion bind their own.
+                if !scene.morphs.is_empty() {
+                    let frame = crate::cards::Frame {
+                        clip,
+                        camera: scene.camera,
+                        jitter,
+                        size: [width, height],
+                        light: light_scale(),
+                        copy: copy.as_ref().map(|(b, pitch)| (b, *pitch)),
+                        depth: None,
+                        formats,
+                    };
+                    let before = crate::morphs::Before { camera: prev_camera, clip: prev_clip, morphs: &self.previous_morphs };
+                    let drawn = match &mut self.morphs {
+                        Some(m) => m.record(host, l, &frame, &before, &scene.morphs),
+                        // (Drawn from the next picture.)
+                        none => crate::morphs::Morphs::new(host).map(|m| {
+                            *none = m;
+                            0
+                        }),
+                    };
+                    morphs_drawn = drawn.unwrap_or_else(|err| {
+                        static TOLD: AtomicBool = AtomicBool::new(false);
+                        if !TOLD.swap(true, Ordering::Relaxed) {
+                            tracing::warn!(%err, "mod menu: the moving models are not drawn");
+                        }
+                        0
+                    });
+                }
                 l.SetGraphicsRootSignature(&self.root);
                 l.SetPipelineState(&pso);
                 l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1436,8 +1525,6 @@ impl InScene {
                     SizeInBytes: (self.model.indices.len() * 4) as u32,
                     Format: DXGI_FORMAT_R32_UINT,
                 }));
-                l.RSSetViewports(&[D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]);
-                l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
                 l.SetGraphicsRootShaderResourceView(1, self.atlas.GetGPUVirtualAddress());
                 // Without a copy, the atlas stands in (the shader reads no scene then).
                 l.SetGraphicsRootShaderResourceView(2, copy.as_ref().map_or(self.atlas.GetGPUVirtualAddress(), |(b, _)| b.GetGPUVirtualAddress()));
@@ -1445,14 +1532,18 @@ impl InScene {
                 // model (its buffers bound in the look's place).
                 let mut actors = Vec::new();
                 for (k, s) in scene.skeletons.iter().take(MOST_GUARDS).enumerate() {
-                    actors.push((None, s, prev_skeletons.get(k).unwrap_or(s)));
+                    let turned = scene.turned.get(k).and_then(|t| t.as_ref());
+                    let before = prev_skeletons.get(k).map_or((s, turned), |b| (b, prev_turned.get(k).and_then(|t| t.as_ref())));
+                    actors.push((None, (s, turned), before));
                 }
-                for (id, s) in scene.puppets.iter().take(4) {
+                for (k, (id, s)) in scene.puppets.iter().enumerate().take(4) {
                     if let Some(Some(own)) = self.props.get(id) {
-                        actors.push((Some(own), s, self.prev_puppets.iter().find(|p| p.0 == *id).map_or(s, |p| &p.1)));
+                        let turned = scene.puppets_turned.get(k).and_then(|t| t.as_ref());
+                    let before = self.prev_puppets.get(k).filter(|p| p.0 == *id).map_or((s, turned), |p| (&p.1, self.prev_puppets_turned.get(k).and_then(|t| t.as_ref())));
+                    actors.push((Some(own), (s, turned), before));
                     }
                 }
-                for (own, skeleton, before_skeleton) in actors {
+                for (who, (own, skeleton, before_skeleton)) in actors.into_iter().enumerate() {
                     let (model, bind) = own.map_or((&self.model, &self.bind), |o: &Look| (&o.model, &o.bind));
                     let look_of = match own {
                         Some(o) => {
@@ -1463,20 +1554,21 @@ impl InScene {
                             l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                             l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
                             let a = o.model.atlas.as_ref();
-                            [look[0], a.map_or(1.0, |a| a.tile as f32), a.map_or(1.0, |a| a.columns as f32), if a.is_some() { 1.0 } else { 0.0 }]
+                            [look[0], a.map_or(1.0, |a| a.tile as f32), a.map_or(1.0, |a| a.columns as f32), a.map_or(0.0, |_| if o.model.own.is_some() { 2.0 } else { 1.0 })]
                         }
                         None => look,
                     };
-                    let rel = |s: &[[f32; 3]], c: [f32; 3]| -> Vec<[f32; 3]> { s.iter().map(|j| [j[0] - c[0], j[1] - c[1], j[2] - c[2]]).collect() };
-                    // The fingers with the model's own lengths (skinned::model_fingers), now and before alike.
-                    let own = model_fingers(&model.joints, skeleton);
-                    let Some(now) = frames(&rel(&own, scene.camera), &model.segments) else { continue };
-                    let before_joints = model_fingers(&model.joints, before_skeleton);
-                    let before = frames(&rel(&before_joints, prev_camera), &model.segments).unwrap_or_else(|| now.clone());
-                    // Each segment fitted to this skeleton's lengths between its joints (`bend` in the shader; the same fit
-                    // before and now: lengths barely change), rigid frames after it.
-                    let fit = stretch(&model.joints, skeleton, &model.segments, true);
-                    let (rows, prev_rows) = (bone_rows(&bind, &now), bone_rows(&bind, &before));
+                    let Some(ActorRows { rows, prev_rows, fit, source }) = actor_rows(
+                        model,
+                        bind,
+                        Posed { joints: skeleton.0, turned: skeleton.1, camera: scene.camera },
+                        Posed { joints: before_skeleton.0, turned: before_skeleton.1, camera: prev_camera },
+                    ) else {
+                        continue;
+                    };
+                    if let Some(source) = source {
+                        larp_modmenu::nodes::tell(if own.is_some() { 1 } else { who }, source);
+                    }
                     let mut c = vec![0f32; DRAW_BYTES / 4];
                     c[0..16].copy_from_slice(clip.as_flattened());
                     c[16..32].copy_from_slice(prev_clip.as_flattened());
@@ -1502,7 +1594,11 @@ impl InScene {
                     let at = slot + drawn * DRAW_STRIDE;
                     std::ptr::copy_nonoverlapping(c.as_ptr().cast::<u8>(), self.constants.1.add(at), DRAW_BYTES);
                     l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
-                    l.DrawIndexedInstanced(model.indices.len() as u32, 1, 0, 0, 0);
+                    // A cel shaded model twice: itself and its outline.
+                    let copies = if model.own.is_some() { 2 } else { 1 };
+                    for (first, count) in model.parts(skeleton.1.map(|t| t.face).unwrap_or_default()) {
+                        l.DrawIndexedInstanced(count, copies, first, 0, 0);
+                    }
                     drawn += 1;
                 }
                 // SUKUNA's rigid models (11/12): each drawn by the model's pipeline with its own buffers, every vertex on segment 0,
@@ -1567,6 +1663,30 @@ impl InScene {
                         drawn += 1;
                     }
                 }
+                if !scene.cards.is_empty() {
+                    if self.cards.is_none() {
+                        self.cards = crate::cards::Cards::new(host).unwrap_or_else(|err| {
+                            static TOLD: AtomicBool = AtomicBool::new(false);
+                            if !TOLD.swap(true, Ordering::Relaxed) {
+                                tracing::warn!(%err, "mod menu: the layered effects are not drawn");
+                            }
+                            None
+                        });
+                    }
+                    if let Some(cards) = &mut self.cards {
+                        let frame = crate::cards::Frame {
+                            clip,
+                            camera: scene.camera,
+                            jitter,
+                            size: [width, height],
+                            light: light_scale(),
+                            copy: copy.as_ref().map(|(b, pitch)| (b, *pitch)),
+                            depth: None,
+                            formats,
+                        };
+                        drawn += cards.record(host, l, &frame, &scene.cards).map_err(|_| "the layered effects' pipeline was not made")?;
+                    }
+                }
             }
         }
         // The textures back in the title's layouts.
@@ -1581,10 +1701,11 @@ impl InScene {
         for this in [colour_this, motion_this, depth_this] {
             crate::texture::host_written(this);
         }
-        self.previous = Some((scene.camera, clip, scene.skeletons.clone()));
-        self.prev_puppets = scene.puppets.clone();
+        self.previous = Some((scene.camera, clip, scene.skeletons.clone(), scene.turned.clone()));
+        (self.prev_puppets, self.prev_puppets_turned) = (scene.puppets.clone(), scene.puppets_turned.clone());
         self.previous_orbs.clone_from(&scene.orbs);
-        Ok(drawn)
+        self.previous_morphs.clone_from(&scene.morphs);
+        Ok(drawn + morphs_drawn)
     }
 }
 
@@ -1666,9 +1787,10 @@ mod tests {
 
     #[test]
     fn a_guards_constants_fit_their_stride() {
-        // Matrices (32 floats), three float4s, then 144 + 144 bone rows, 48 axes, 48 fits: the layout of `Draw`.
-        assert_eq!(super::DRAW_BYTES, (32 + 12 + 576 * 2 + 192 * 2) * 4);
-        assert_eq!((super::PREV_AT, super::AXES_AT, super::FIT_AT), (44 + 576, 44 + 1152, 44 + 1152 + 192), "offsets in floats");
+        // Matrices (32 floats), three float4s, then 192 + 192 bone rows, 64 axes, 64 fits (64 segments, for
+        // the models with nodes of their own): the layout of `Draw`.
+        assert_eq!(super::DRAW_BYTES, (32 + 12 + 768 * 2 + 256 * 2) * 4);
+        assert_eq!((super::PREV_AT, super::AXES_AT, super::FIT_AT), (44 + 768, 44 + 1536, 44 + 1536 + 256), "offsets in floats");
         assert!(super::DRAW_STRIDE % 256 == 0 && super::DRAW_STRIDE >= super::DRAW_BYTES);
     }
 }

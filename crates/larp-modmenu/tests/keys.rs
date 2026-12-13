@@ -71,11 +71,13 @@ fn a_key_is_changed_in_the_menu_and_kept() {
     board.look();
 
     board.press(&[F4]);
+    board.go_to("CHARACTERS");
+    board.press(&[ENTER]);
     board.go_to("GOJO SATORU");
     board.press(&[ENTER]);
-    board.go_to("SKIN GOJO");
-    board.press(&[ENTER]);
     assert!(features::skin_on());
+    board.go_to("GOJO, HIS TECHNIQUES");
+    board.press(&[ENTER]);
     board.go_to("KEYS");
     board.press(&[ENTER]);
     board.go_to("BLUE");
@@ -128,5 +130,30 @@ fn a_key_is_changed_in_the_menu_and_kept() {
     board.go_to("DEFAULT KEYS");
     board.press(&[ENTER]);
     assert!(!std::fs::read_to_string(&file).unwrap().contains('['));
+
+    // GOKU, from SETTINGS: a technique of his panel moved, read while held as the one before was.
+    board.press(&[BACK]);
+    board.press(&[BACK]);
+    board.go_to("GOKU");
+    board.press(&[ENTER]);
+    board.press(&[BACK]);
+    board.go_to("SETTINGS");
+    board.press(&[ENTER]);
+    board.go_to("KEYS OF GOKU");
+    board.press(&[ENTER]);
+    board.go_to("DASH / DODGE");
+    board.press(&[ENTER]);
+    board.press(&[G]);
+    assert!(says("DASH / DODGE : G"), "{}", shown().join("\n"));
+    board.press(&[F4]);
+    let held = |k: u8| {
+        features::move_keys_in(|vk| vk == k);
+        let now = features::fight_held();
+        features::move_keys_in(|_| false);
+        now
+    };
+    let dash = held(G as u8);
+    assert!(dash != 0 && held(0x4E) == 0, "G dashes, N is the game's again");
+    assert_eq!(features::fight_held(), 0);
     let _ = std::fs::remove_file(&file);
 }

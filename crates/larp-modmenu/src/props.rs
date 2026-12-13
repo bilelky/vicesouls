@@ -13,20 +13,19 @@ pub const WHEEL: u32 = 3;
 /// Mahoraga: a skinned model, drawn on a skeleton of ours ([`crate::scene::Scene::puppets`]).
 pub const MAHORAGA: u32 = 4;
 
+/// From this on, the looks of the characters (`features::gojo_look_path`): another one drawn on joints of ours.
+pub const LOOKS: u32 = 1_000;
+
 /// A prop in the scene: which, and its rows (world: x, y, z each as a row of three and its translation).
 pub type Placed = (u32, [[f32; 4]; 3]);
 
 /// The file of prop `index`, when it is there.
 pub fn path(index: u32) -> Option<std::path::PathBuf> {
+    if let Some(look) = index.checked_sub(LOOKS) {
+        return crate::features::gojo_look_path(look as usize).map(Into::into);
+    }
     let name = PROPS.get(index as usize)?;
-    let folder = match std::env::var_os("LARP_MOD_PROPS").filter(|v| !v.is_empty()) {
-        Some(v) => std::path::PathBuf::from(v),
-        None => {
-            let gojo = std::path::PathBuf::from(std::env::var_os("LARP_MOD_MODEL")?);
-            gojo.parent()?.parent()?.parent()?.join("sukuna").join("props")
-        }
-    };
-    let file = folder.join(format!("{name}.vmdl"));
+    let file = crate::characters::folder("sukuna", "props", "LARP_MOD_PROPS")?.join(format!("{name}.vmdl"));
     file.is_file().then_some(file)
 }
 

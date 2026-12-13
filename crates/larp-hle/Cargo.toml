@@ -39,6 +39,8 @@ windows-sys = { workspace = true, features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Media",
+    # LOCAL (crate::modgame): GOKU's sounds (waveOut, 12/12).
+    "Win32_Media_Audio",
     # LOCAL (crate::modgame): GOJO's sounds (MCI).
     "Win32_Media_Multimedia",
     "Win32_Security",
