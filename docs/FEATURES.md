@@ -9,9 +9,10 @@ will come below it), then CLOSE. The menu is in English.
 |---|---|---|
 | SKIN GOJO: his model, the white dot crosshair, the keys | (none) | (none) |
 | GOJO LOOK: blindfold, eyes, realistic, T-shirt | (none) | (none) |
-| BLUE (PULLS ALL IN) | W | RB + X |
-| QUICK BLUE | Shift+W | RB + left |
-| MAX BLUE | Ctrl+W | LB + RB + X |
+| KEYS: every key below, changed by the player (since v1.6.3) | (none) | (none) |
+| BLUE (PULLS ALL IN) | Z (left of X: W on AZERTY, Y on QWERTZ) | RB + X |
+| QUICK BLUE | Shift+Z | RB + left |
+| MAX BLUE | Ctrl+Z | LB + RB + X |
 | RED (PUSHES ALL AWAY) | X | RB + B |
 | RED PISTOL: finger-gun shots | Shift+X | RB + right |
 | RED SMASH | Ctrl+X | LB + RB + right |
@@ -28,7 +29,8 @@ will come below it), then CLOSE. The menu is in English.
 | NO RAGDOLL | (none) | (none) |
 | RESET ALL: turns every feature off | (none) | (none) |
 
-In the menu, the GOJO SATORU page shows the same table: technique, key, controller.
+In the menu, the GOJO SATORU page shows the same table: technique, key (as the player set it), controller.
+The **KEYS** page changes them: see [Change the keys](../README.md#change-the-keys).
 
 On the controller, the buttons of a combination do not reach the game (no jump or punch with the technique); RB, LB and the
 buttons a layer leaves free still do. While the menu is open, the D-pad, A and B move in it and the sticks and triggers still move

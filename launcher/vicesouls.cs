@@ -448,6 +448,8 @@ static class Launch
     {
         var v = new Dictionary<string, string>();
         v[prefix + "MOD_MENU"] = "1";
+        // The characters' keys, chosen in the menu in game (GOJO SATORU > KEYS): kept here, beside vicesouls.ini.
+        if (prefix == "LARP_") v[prefix + "MOD_KEYS"] = Path.Combine(Settings.Here, "vicesouls-keys.toml");
         string models = Path.Combine(Files.ModDir, "models");
         string[] keys = { "MOD_MODEL", "MOD_MODEL_EYES", "MOD_MODEL_REAL", "MOD_MODEL_TSHIRT" };
         for (int i = 0; i < 4; i++)
@@ -1189,7 +1191,7 @@ static class Picker
 static class Updater
 {
     /// This launcher's version: the tag of the release it is part of (to be raised with every release).
-    public const string Version = "1.6.2";
+    public const string Version = "1.6.3";
     const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
 
     public class Release
@@ -1278,7 +1280,7 @@ static class Updater
         }
     }
 
-    /// Downloads the release's zip, checks it, and copies it over this folder: vicesouls.ini kept, files that are not in
+    /// Downloads the release's zip, checks it, and copies it over this folder: vicesouls.ini and vicesouls-keys.toml kept, files that are not in
     /// the zip left alone, the running launcher renamed to vicesouls.exe.old first. `progress` gets 0..100 and a text.
     /// Returns an error or null.
     public static string Apply(Release r, Action<int, string> progress)
@@ -1324,7 +1326,8 @@ static class Updater
                 foreach (var e in entries)
                 {
                     string rel = e.FullName.Substring(top.Length).Replace('/', '\\');
-                    if (rel == "" || rel.Equals("vicesouls.ini", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (rel == "" || rel.Equals("vicesouls.ini", StringComparison.OrdinalIgnoreCase)
+                        || rel.Equals("vicesouls-keys.toml", StringComparison.OrdinalIgnoreCase)) continue;
                     string dst = Path.GetFullPath(Path.Combine(here, rel));
                     if (!dst.StartsWith(here + "\\", StringComparison.OrdinalIgnoreCase)) return "a file of the zip points outside this folder: " + e.FullName;
                     Directory.CreateDirectory(Path.GetDirectoryName(dst));
@@ -1371,6 +1374,16 @@ static class Updater
 
 class MainWindow : Form
 {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern uint MapVirtualKey(uint code, uint kind);
+
+    /// Z on a QWERTY keyboard, W on an AZERTY one, Y on a QWERTZ one (scan code 0x2C).
+    static string LeftOfX()
+    {
+        uint k = MapVirtualKey(0x2C, 1);
+        return k >= 'A' && k <= 'Z' && k != 'X' && k != 'C' && k != 'V' ? ((char)k).ToString() : "Z";
+    }
+
     public static readonly Color Bg = Color.FromArgb(14, 14, 20), Card = Color.FromArgb(26, 26, 38), Fg = Color.FromArgb(238, 238, 248),
         Dim = Color.FromArgb(150, 150, 172), Accent = Color.FromArgb(110, 165, 255), Red = Color.FromArgb(255, 95, 85), Good = Color.FromArgb(120, 220, 140);
 
@@ -1490,10 +1503,12 @@ class MainWindow : Form
             sukunaFrames.Add(frame);
             sx += 124;
         }
-        const string gojoInfo = "In game: F4, then GOJO SATORU > SKIN GOJO.    W Blue   X Red   C Hollow Purple\r\n" +
-            "V Teleport   F2 Infinity   (+ Shift and Ctrl for the stronger ones)   RESET ALL: all off.";
-        const string sukunaInfo = "In game: F4, then SUKUNA > SKIN SUKUNA.   W Dismantle   X Cleave   C Flame Arrow\r\n" +
-            "Shift+C Malevolent Shrine   V Teleport   (the SUKUNA page lists every key and pad button)";
+        // The key left of X, by its letter on this keyboard (the plugin's first key of BLUE and DISMANTLE).
+        string left = LeftOfX();
+        string gojoInfo = "In game: F4, then GOJO SATORU > SKIN GOJO.    " + left + " Blue   X Red   C Hollow Purple\r\n" +
+            "V Teleport   F2 Infinity   (+ Shift and Ctrl for the stronger ones)   Change them: KEYS.";
+        string sukunaInfo = "In game: F4, then SUKUNA > SKIN SUKUNA.   " + left + " Dismantle   X Cleave   C Flame Arrow\r\n" +
+            "Shift+C Malevolent Shrine   V Teleport   (all on the SUKUNA page; change them: KEYS)";
         // One character shown at a time (both are in the game: the menu turns each on).
         Action<bool> showSukuna = on =>
         {

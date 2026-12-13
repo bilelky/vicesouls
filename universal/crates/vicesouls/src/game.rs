@@ -33,6 +33,11 @@ pub fn start() {
         }
         Err(_) => crate::log::line(&format!("settings: no {} (the mod menu stays off unless LARP_MOD_MENU=1 is set)", file.display())),
     }
+    // The keys the player chose in the menu: the launcher's file, else one beside the plugin.
+    if std::env::var_os("LARP_MOD_KEYS").is_none() {
+        // SAFETY (edition 2024): as above.
+        unsafe { std::env::set_var("LARP_MOD_KEYS", crate::log::own_dir().join("vicesouls-keys.toml")) };
+    }
     let _ = tracing_subscriber::fmt()
         .with_writer(|| crate::log::Writer)
         .with_ansi(false)
@@ -66,8 +71,8 @@ pub fn tick() {
     }
 }
 
-/// F4 opens the menu, Backspace, the arrows, Enter and Escape move in it, and GOJO SATORU's keys F2, W, X, C and V
-/// are sent with Shift and Ctrl when held (the emulator's `watch_mod_menu_keys`): one press per key down, every
+/// F4 opens the menu, Backspace, the arrows, Enter and Escape move in it, and the keys of the character worn
+/// (`larp_modmenu::keys`, the player's choice) are sent with Shift and Ctrl when held (the emulator's `watch_mod_menu_keys`): one press per key down, every
 /// 10 ms while the game's window has the focus.
 fn watch_keys() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -75,7 +80,6 @@ fn watch_keys() {
     if !larp_modmenu::enabled() {
         return;
     }
-    const WATCHED: [u16; 13] = [0x26, 0x28, 0x25, 0x27, 0x0D, 0x1B, 0x73, 0x08, 0x57, 0x58, 0x43, 0x71, 0x56];
     let focused = || {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
@@ -85,22 +89,11 @@ fn watch_keys() {
     // SAFETY: a plain query.
     let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
     let _ = std::thread::Builder::new().name("vicesouls keys".into()).spawn(move || {
-        let mut held: [bool; WATCHED.len()] = std::array::from_fn(|i| focused() && down(WATCHED[i]));
+        let mut keys = larp_modmenu::keys::Watch::default();
         loop {
             std::thread::sleep(Duration::from_millis(10));
-            let ours = focused();
-            for (i, &vk) in WATCHED.iter().enumerate() {
-                let now = ours && down(vk);
-                let pressed = now && !held[i];
-                held[i] = now;
-                if !pressed {
-                    continue;
-                }
-                let mut sent = vk;
-                if matches!(vk, 0x71 | 0x57 | 0x58 | 0x43 | 0x56) {
-                    sent |= if down(0x10) { larp_modmenu::KEY_SHIFT } else { 0 } | if down(0x11) { larp_modmenu::KEY_CTRL } else { 0 };
-                }
-                larp_modmenu::key_event(sent);
+            for key in keys.look(focused(), down) {
+                larp_modmenu::key_event(key);
             }
         }
     });

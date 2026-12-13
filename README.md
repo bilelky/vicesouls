@@ -18,7 +18,7 @@ service, no protection bypass. Saves are never modified, and everything is tempo
 
 ## Install and play
 
-1. Download **`vicesouls-universal-v1.6.2.zip`** from [Releases](../../releases) and extract it **anywhere** (for
+1. Download **`vicesouls-universal-v1.6.3.zip`** from [Releases](../../releases) and extract it **anywhere** (for
    example `D:\vicesouls`).
 2. Double-click **`vicesouls.exe`**, then click **INSTALL**. The launcher finds by itself, with a progress bar:
    - your Vodka folder (from its launcher's settings, else a look through your folders and drives, USB disks included);
@@ -63,10 +63,15 @@ would run twice). Uninstall deletes the folder.
   on the controller). With the menu open, the sticks and triggers still move the character.
 - **GOJO SATORU > SKIN GOJO** turns GOJO on: his model, a small white dot crosshair at the centre of the screen (where
   the techniques go), and the keys below.
+- **KEYS**, on each character's page, changes them: Enter on a power, then press its new key (see
+  [Change the keys](#change-the-keys)).
+
+The first key is the one left of X on your keyboard: **Z** on QWERTY, **W** on AZERTY, **Y** on QWERTZ (it was W
+everywhere before v1.6.3, which is walking forward on a QWERTY keyboard).
 
 | Key | Alone | Shift + | Ctrl + |
 |---|---|---|---|
-| **W** | BLUE (pulls everything in) | QUICK BLUE | MAX BLUE |
+| **Z** (left of X) | BLUE (pulls everything in) | QUICK BLUE | MAX BLUE |
 | **X** | RED (pushes everything away, finger gun) | RED PISTOL | RED SMASH (Ctrl+Shift+X: MAX RED) |
 | **C** | HOLLOW PURPLE (wipes everything out) | DOMAIN EXPANSION | 0.2-SECOND DOMAIN |
 | **V** | TELEPORT | TAUNT | TAKE-DOWN |
@@ -97,7 +102,7 @@ GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 
 | Key | Alone | Shift + | Ctrl + | Ctrl + Shift + |
 |---|---|---|---|---|
-| **W** | DISMANTLE | DASH CLEAVE | DISMANTLE, WIDE | MAHORAGA (buggy for now) |
+| **Z** (left of X) | DISMANTLE | DASH CLEAVE | DISMANTLE, WIDE | MAHORAGA (buggy for now) |
 | **X** | CLEAVE | GROUND STOMP | GROUND SLAM | (none) |
 | **C** | FLAME ARROW | MALEVOLENT SHRINE | SHRINE, OPEN | WHEEL |
 | **V** | TELEPORT | LAUGH | BLACK FLASH | COMBO |
@@ -105,6 +110,21 @@ GOJO SATORU page also has GOD MODE, NO RAGDOLL and RESET ALL.
 On an Xbox controller: RB (or LB + RB) with the face buttons and the D-pad, as GOJO; the SUKUNA page of the menu lists
 every technique with its key and its buttons. A domain's key pressed again closes it. His effects take about 400 MB
 of RAM once his first technique is used.
+
+### Change the keys
+
+Open the menu (F4), the character's page, then **KEYS**. Each character has his own.
+
+- Enter on a power, then press its new key, alone or with Shift and Ctrl. A to Z, 0 to 9, F1 to F24 (except F4 and F10),
+  the numeric keypad, Space, Tab, punctuation and the mouse's middle and side buttons can be used.
+- Delete instead of a key leaves the power without one; Esc cancels.
+- Moving a power from a key alone to another one takes along what the old key did with Shift and Ctrl. To move only one of
+  those, choose its own line.
+- A key another power has is exchanged with it, so two powers never share one.
+- **DEFAULT KEYS** puts that character's first keys back.
+
+They are saved at once in `vicesouls-keys.toml` beside `vicesouls.exe`, and kept by the updates. The controller's buttons
+are not changed there.
 
 ## What is in the package
 
