@@ -405,8 +405,8 @@ fn menu_pad(pad: PadState) -> (PadState, bool) {
     (shown, open)
 }
 
-/// LOCAL (mod menu): F4 opens it, Backspace and the arrows, Enter and Escape move in it, and GOJO SATORU's keys F2, W,
-/// X, C and V (taken only while SKIN GOJO is on) are sent with Shift and Ctrl when they are held: a thread of its own
+/// LOCAL (mod menu): F4 opens it, Backspace and the arrows, Enter and Escape move in it, and the keys of the character
+/// worn (`larp_modmenu::keys`, the player's choice) are sent with Shift and Ctrl when they are held: a thread of its own
 /// looks at them every 10 ms while our window has the focus, as Darner's settings menu thread did. One press per key
 /// down (no repeat, as there); nothing while the layer's own menu (F10) is open.
 fn watch_mod_menu_keys() {
@@ -415,7 +415,6 @@ fn watch_mod_menu_keys() {
     if !larp_modmenu::enabled() {
         return;
     }
-    const WATCHED: [u16; 13] = [0x26, 0x28, 0x25, 0x27, 0x0D, 0x1B, 0x73, 0x08, 0x57, 0x58, 0x43, 0x71, 0x56];
     let focused = || {
         let mut process = 0;
         // SAFETY: plain queries; a null window gives process 0.
@@ -425,23 +424,13 @@ fn watch_mod_menu_keys() {
     // SAFETY: a plain query.
     let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
     let _ = std::thread::Builder::new().name("mod menu keys".into()).spawn(move || {
-        // A key already held when the watcher starts is not a press.
-        let mut held: [bool; WATCHED.len()] = std::array::from_fn(|i| focused() && down(WATCHED[i]));
+        let mut keys = larp_modmenu::keys::Watch::default();
         loop {
             std::thread::sleep(Duration::from_millis(10));
-            let ours = focused();
-            for (i, &vk) in WATCHED.iter().enumerate() {
-                let now = ours && down(vk);
-                let pressed = now && !held[i];
-                held[i] = now;
-                if !pressed || mnk::MENU_OPEN.load(Ordering::Relaxed) {
-                    continue;
+            for key in keys.look(focused(), down) {
+                if !mnk::MENU_OPEN.load(Ordering::Relaxed) {
+                    larp_modmenu::key_event(key);
                 }
-                let mut sent = vk;
-                if matches!(vk, 0x71 | 0x57 | 0x58 | 0x43 | 0x56) {
-                    sent |= if down(0x10) { larp_modmenu::KEY_SHIFT } else { 0 } | if down(0x11) { larp_modmenu::KEY_CTRL } else { 0 };
-                }
-                larp_modmenu::key_event(sent);
             }
         }
     });

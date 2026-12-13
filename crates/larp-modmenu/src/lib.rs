@@ -27,6 +27,7 @@ pub mod config;
 pub mod features;
 pub mod moves;
 pub mod garments;
+pub mod keys;
 mod outfits;
 pub mod peds;
 pub mod places;
@@ -132,6 +133,8 @@ struct Menu {
     /// A line the renderer gives (frame rate, memory), shown on the diagnostics page.
     status: String,
     generation: u64,
+    /// The character and the line of its keys a key is waited for ([`keys`]).
+    waiting: Option<(u8, u8)>,
 }
 
 fn menu() -> MutexGuard<'static, Menu> {
@@ -143,7 +146,7 @@ fn menu() -> MutexGuard<'static, Menu> {
 
 impl Menu {
     fn new(config: Config) -> Menu {
-        Menu { stack: vec![(PageId::Main, 0)], notice: None, config, status: String::new(), generation: 1 }
+        Menu { stack: vec![(PageId::Main, 0)], notice: None, config, status: String::new(), generation: 1, waiting: None }
     }
 
     fn page(&self) -> (PageId, usize) {
@@ -156,11 +159,14 @@ impl Menu {
 
     /// Applies one event; whether anything shown changed.
     fn handle(&mut self, event: Event, open: bool) -> (bool, bool) {
+        // Anything but a key (the pad, F4) ends the wait for one.
+        let waited = self.wait(None);
         // (the menu open afterwards, the view changed)
         match event {
             Event::Toggle => return (!open, true),
             Event::Close => return (false, open),
             _ if !open => return (false, false),
+            Event::Back | Event::Select if waited => return (true, true),
             _ => {}
         }
         let (page, at) = self.page();
@@ -209,6 +215,36 @@ impl Menu {
         (true, true)
     }
 
+    /// Begins or ends the wait for a power's key; whether one was waited for.
+    fn wait(&mut self, what: Option<(u8, u8)>) -> bool {
+        keys::wait(what.is_some());
+        std::mem::replace(&mut self.waiting, what).is_some()
+    }
+
+    /// A key pressed while a power waits for its own; whether it was for that.
+    fn key_chosen(&mut self, vk: u16) -> bool {
+        const VK_ESCAPE: u16 = 0x1B;
+        const VK_F4: u16 = 0x73;
+        let Some((who, line)) = self.waiting else { return false };
+        let key = match vk & 0xFF {
+            VK_F4 => return false,
+            VK_ESCAPE => {
+                self.wait(None);
+                return true;
+            }
+            keys::NO_KEY => None,
+            _ if keys::allowed(vk) => Some(vk),
+            _ => {
+                self.say("KEY OF THE MENU : TAKE ANOTHER");
+                return true;
+            }
+        };
+        self.wait(None);
+        let said = keys::choose(who, line as usize, key);
+        self.say(said);
+        true
+    }
+
     fn set_cursor(&mut self, at: usize) {
         if let Some(top) = self.stack.last_mut() {
             top.1 = at;
@@ -250,6 +286,14 @@ impl Menu {
                 self.say("RESET ALL : EVERYTHING OFF");
             }
             ActionId::Close => return Some(false),
+            ActionId::Key(who, line) => {
+                self.notice = None;
+                self.wait(Some((who, line)));
+            }
+            ActionId::FirstKeys(who) => {
+                let said = keys::reset(who);
+                self.say(said);
+            }
             ActionId::FillHealth => {
                 FILL_HEALTH.store(true, Ordering::Relaxed);
                 self.say("FULL HEALTH REQUESTED");
@@ -448,6 +492,8 @@ impl Menu {
         match id {
             InfoId::Version => format!("VERSION {VERSION} (PHASE 2 : INTERFACE)"),
             InfoId::Keys => "KEYS : F4, ARROWS, ENTER, BACKSPACE, ESC".to_owned(),
+            InfoId::KeyColumns => columns("POWER", "KEY", ""),
+            InfoId::KeyHelp => "ENTER ON A POWER, THEN ITS NEW KEY".to_owned(),
             InfoId::GojoColumns => columns("TECHNIQUE", "KEYBOARD", "PAD"),
             InfoId::Pad => "PAD : L3+R3, D-PAD, A, B".to_owned(),
             InfoId::Status => {
@@ -504,7 +550,10 @@ impl Menu {
                 // `NAME\tKEY\tPAD`: in columns, under the page's heading (the GOJO page).
                 _ if item.label.contains('\t') => {
                     let mut parts = item.label.split('\t');
-                    let (name, key, pad) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                    let (name, mut key, pad) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+                    if matches!(item.kind, Kind::Action(ActionId::Key(who, line)) if self.waiting == Some((who, line))) {
+                        key = "< PRESS A KEY >";
+                    }
                     let label = format!("{cursor} {}", columns(name, key, pad)).trim_end().to_owned();
                     let pad = COLUMNS.saturating_sub(label.len() + value.len()).max(1);
                     format!("{label}{}{value}", " ".repeat(pad))
@@ -524,6 +573,7 @@ impl Menu {
         lines.push((String::new(), Style::Normal));
         match &self.notice {
             Some((text, _)) => lines.push((text.clone(), Style::Notice)),
+            None if self.waiting.is_some() => lines.push((fit("PRESS A KEY  (DEL : NO KEY, ESC : CANCEL)"), Style::Notice)),
             None => lines.push((fit("UP/DOWN  ENTER  BACK  F4 CLOSE"), Style::Footer)),
         }
         View { lines, scale: self.config.scale, anchor: self.config.anchor, generation: self.generation }
@@ -597,80 +647,14 @@ pub fn handle(event: Event) {
 pub const KEY_SHIFT: u16 = 0x100;
 pub const KEY_CTRL: u16 = 0x200;
 
-/// GOJO SATORU's keys (menu closed, SKIN GOJO on; the GTA V mod's video, 04/12; W, X, C, V in place of F5 to F8 since
-/// 04/12 night, the player's ask: the letters as the keyboard's layout names them, the bottom row of an AZERTY one): W
-/// BLEU (Shift: BLEU RAPIDE, Ctrl: BLEU MAX), X ROUGE (Shift: PISTOLET, Ctrl: FRAPPE, Ctrl+Shift: ROUGE MAX), C VIOLET
-/// (Shift: EXTENSION DU TERRITOIRE, Ctrl: DOMAINE 0.2), V TELEPORTATION (Shift: PROVOCATION, Ctrl: TAKE-DOWN). F2
-/// switches INFINI GOJO, Shift+F2 MARCHE SUR L'EAU. (F3 is the panel's, F9 the capture's, F10 opens a window's menu,
-/// F12 the debugger's.)
-pub fn gojo_key(vk: u16) -> Option<features::FunAction> {
-    use features::FunAction as F;
-    let (key, shift, ctrl) = (vk & 0xFF, vk & KEY_SHIFT != 0, vk & KEY_CTRL != 0);
-    if features::is_set(features::Feature::SukunaSkin) {
-        return sukuna_key(key, shift, ctrl);
-    }
-    Some(match (key, shift, ctrl) {
-        (KEY_BLUE, false, false) => F::GojoBlue,
-        (KEY_BLUE, true, false) => F::GojoBlueBlast,
-        (KEY_BLUE, _, true) => F::GojoBlueMax,
-        (KEY_RED, false, false) => F::GojoRed,
-        (KEY_RED, true, false) => F::GojoRedPistol,
-        (KEY_RED, false, true) => F::GojoRedSmash,
-        (KEY_RED, true, true) => F::GojoRedMax,
-        (KEY_PURPLE, false, false) => F::GojoPurple,
-        (KEY_PURPLE, true, false) => F::GojoDomain,
-        (KEY_PURPLE, _, true) => F::GojoDomainFlash,
-        (KEY_TELEPORT, false, false) => F::GojoTeleport,
-        (KEY_TELEPORT, true, false) => F::GojoTaunt,
-        (KEY_TELEPORT, _, true) => F::GojoTakedown,
-        _ => return None,
-    })
-}
-
-/// SUKUNA's keys (SKIN SUKUNA on; the same four keys as GOJO's): W DISMANTLE (Shift: DASH CLEAVE, Ctrl: DISMANTLE
-/// WIDE), X CLEAVE (Shift: GROUND STOMP, Ctrl: GROUND SLAM, Ctrl+Shift: FLAME ARROW), C FLAME ARROW (Shift: MALEVOLENT
-/// SHRINE, Ctrl: SHRINE WITHOUT A BARRIER), V TELEPORT (Shift: LAUGH, Ctrl: BLACK FLASH).
-fn sukuna_key(key: u16, shift: bool, ctrl: bool) -> Option<features::FunAction> {
-    use features::FunAction as F;
-    Some(match (key, shift, ctrl) {
-        (KEY_BLUE, false, false) => F::SukunaDismantle,
-        (KEY_BLUE, true, false) => F::SukunaDashCleave,
-        (KEY_BLUE, true, true) => F::SukunaMahoraga,
-        (KEY_BLUE, _, true) => F::SukunaDismantleMax,
-        (KEY_RED, false, false) => F::SukunaCleave,
-        (KEY_RED, true, false) => F::SukunaStomp,
-        (KEY_RED, false, true) => F::SukunaSlam,
-        (KEY_RED, true, true) => F::SukunaFuga,
-        (KEY_PURPLE, false, false) => F::SukunaFuga,
-        (KEY_PURPLE, true, false) => F::SukunaDomain,
-        (KEY_PURPLE, true, true) => F::SukunaWheel,
-        (KEY_PURPLE, _, true) => F::SukunaShrine,
-        (KEY_TELEPORT, false, false) => F::SukunaTeleport,
-        (KEY_TELEPORT, true, false) => F::SukunaLaugh,
-        (KEY_TELEPORT, true, true) => F::SukunaCombo,
-        (KEY_TELEPORT, _, true) => F::SukunaBlackFlash,
-        _ => return None,
-    })
-}
-
-/// GOJO's technique keys (virtual keys): W, X, C, V.
-const KEY_BLUE: u16 = 0x57;
-const KEY_RED: u16 = 0x58;
-const KEY_PURPLE: u16 = 0x43;
-const KEY_TELEPORT: u16 = 0x56;
-
-/// The keys GOJO takes from the title while SKIN GOJO is on (F2, W, X, C, V: the title's own uses of them, and the
-/// keyboard's stand-in pad's X and C, wait till SKIN GOJO is off).
-const GOJO_KEYS: [u8; 5] = [0x71, 0x57, 0x58, 0x43, 0x56];
-
 /// Shift and Ctrl (the generic codes and both sides). Darner's keyboard stand-in pad presses L3 with Shift and R3 with
 /// Ctrl: held with GOJO's keys (Shift + W, Ctrl + X…) they would also crouch or look back. While SKIN GOJO is on the
 /// title gets neither, as on the earlier base where they pressed nothing.
 const MODIFIERS: [u8; 6] = [0x10, 0x11, 0xA0, 0xA1, 0xA2, 0xA3];
 
-/// Whether F2 is GOJO's (Infinity, Shift + F2 water walk): Darner's advisor (F2) waits while SKIN GOJO is on.
+/// Whether F2 is the character's (Infinity, Shift + F2 water walk, unless the player put them elsewhere): Darner's advisor (F2) waits while SKIN GOJO is on.
 pub fn takes_f2() -> bool {
-    enabled() && features::skin_on()
+    enabled() && features::skin_on() && keys::taken(0x71)
 }
 
 /// The keys the title is given of `held`: not those still held from the menu (`stuck`), and with SKIN GOJO on
@@ -679,9 +663,9 @@ fn title_keys(held: Vec<u8>, stuck: &[u8], gojo: bool) -> Vec<u8> {
     held.into_iter().filter(|k| !stuck.contains(k) && !(gojo && gojo_holds(*k))).collect()
 }
 
-/// GOJO's keys and Shift and Ctrl (Windows virtual keys), kept from the title while SKIN GOJO is on.
+/// The keys of the character worn ([`keys`]) and Shift and Ctrl (Windows virtual keys), kept from the title while SKIN GOJO is on.
 fn gojo_holds(vk: u8) -> bool {
-    GOJO_KEYS.contains(&vk) || MODIFIERS.contains(&vk)
+    keys::taken(vk) || MODIFIERS.contains(&vk)
 }
 
 /// Whether the title must not see `vk` (a Windows virtual key, as the layout gives it) held. For readers of the
@@ -692,7 +676,7 @@ pub fn withheld_from_title(vk: u8) -> bool {
 }
 
 /// A key the settings menu's key thread saw go down (Windows virtual key, plus [`KEY_SHIFT`] and [`KEY_CTRL`] for the
-/// GOJO keys); whether the menu took it.
+/// characters' keys); whether the menu took it.
 pub fn key_event(vk: u16) -> bool {
     const VK_BACK: u16 = 0x08;
     const VK_RETURN: u16 = 0x0D;
@@ -705,15 +689,24 @@ pub fn key_event(vk: u16) -> bool {
     if !enabled() {
         return false;
     }
-    // GOJO SATORU's techniques, menu closed, only while SKIN GOJO is on (else the keys stay the title's).
+    // The techniques of the character worn, menu closed (else the keys stay the title's).
     if !is_open() && features::skin_on() {
-        if let Some(t) = gojo_key(vk) {
-            features::ask_fun(t);
-            return true;
+        match keys::pressed(vk) {
+            Some(keys::Power::Fun(t)) => {
+                features::ask_fun(t);
+                return true;
+            }
+            Some(keys::Power::Switch(f)) => {
+                flip_gojo(f);
+                return true;
+            }
+            None => {}
         }
-        if vk & 0xFF == 0x71 {
-            let f = if vk & KEY_SHIFT != 0 { features::Feature::GojoWaterWalk } else { features::Feature::GojoInfinity };
-            flip_gojo(f);
+    }
+    if is_open() {
+        let mut m = menu();
+        if m.key_chosen(vk) {
+            m.generation += 1;
             return true;
         }
     }
@@ -1226,6 +1219,14 @@ pub fn view() -> Option<View> {
 mod tests {
     use super::*;
 
+    /// The technique a character has on a key.
+    fn fun_of(who: u8, key: u16) -> Option<features::FunAction> {
+        match keys::pressed_by(who, key) {
+            Some(keys::Power::Fun(f)) => Some(f),
+            _ => None,
+        }
+    }
+
     fn walk(m: &mut Menu, events: &[Event]) -> bool {
         let mut open = false;
         for &e in events {
@@ -1382,10 +1383,10 @@ mod tests {
         let bits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 0x10, b: 0x20, lb: 0x40, rb: 0x80, x: 0x100, y: 0x200, l3: 0x400, r3: 0x800 };
         assert!(sukuna_pad_layout(&bits, false).contains(&(bits.x, T::SukunaDismantle)));
         assert!(sukuna_pad_layout(&bits, true).contains(&(bits.y, T::SukunaDomain)));
-        assert_eq!(sukuna_key(0x57, false, false), Some(T::SukunaDismantle));
-        assert_eq!(sukuna_key(0x43, true, false), Some(T::SukunaDomain));
-        assert_eq!(sukuna_key(0x56, false, true), Some(T::SukunaBlackFlash));
-        assert_eq!(sukuna_key(0x41, false, false), None);
+        assert_eq!(fun_of(1, 0x57), Some(T::SukunaDismantle));
+        assert_eq!(fun_of(1, 0x43 | KEY_SHIFT), Some(T::SukunaDomain));
+        assert_eq!(fun_of(1, 0x56 | KEY_CTRL), Some(T::SukunaBlackFlash));
+        assert_eq!(fun_of(1, 0x41), None);
         // Every technique of the page has a key and a pad combination that asks for it.
         let on_pad: Vec<T> = sukuna_pad_layout(&bits, false).into_iter().chain(sukuna_pad_layout(&bits, true)).map(|p| p.1).collect();
         for item in pages::items(PageId::Sukuna) {
@@ -1531,22 +1532,22 @@ mod tests {
     #[test]
     fn gojo_keys_with_shift_and_ctrl_pick_the_video_powers() {
         use features::FunAction as F;
-        assert_eq!(gojo_key(0x57), Some(F::GojoBlue));
-        assert_eq!(gojo_key(0x57 | KEY_SHIFT), Some(F::GojoBlueBlast));
-        assert_eq!(gojo_key(0x57 | KEY_CTRL), Some(F::GojoBlueMax));
-        assert_eq!(gojo_key(0x58 | KEY_SHIFT), Some(F::GojoRedPistol));
-        assert_eq!(gojo_key(0x58 | KEY_CTRL), Some(F::GojoRedSmash));
-        assert_eq!(gojo_key(0x58 | KEY_CTRL | KEY_SHIFT), Some(F::GojoRedMax));
-        assert_eq!(gojo_key(0x43 | KEY_SHIFT), Some(F::GojoDomain));
-        assert_eq!(gojo_key(0x43 | KEY_CTRL), Some(F::GojoDomainFlash));
-        assert_eq!(gojo_key(0x56), Some(F::GojoTeleport));
-        assert_eq!(gojo_key(0x56 | KEY_SHIFT), Some(F::GojoTaunt));
-        assert_eq!(gojo_key(0x56 | KEY_CTRL), Some(F::GojoTakedown));
+        assert_eq!(fun_of(0, 0x57), Some(F::GojoBlue));
+        assert_eq!(fun_of(0, 0x57 | KEY_SHIFT), Some(F::GojoBlueBlast));
+        assert_eq!(fun_of(0, 0x57 | KEY_CTRL), Some(F::GojoBlueMax));
+        assert_eq!(fun_of(0, 0x58 | KEY_SHIFT), Some(F::GojoRedPistol));
+        assert_eq!(fun_of(0, 0x58 | KEY_CTRL), Some(F::GojoRedSmash));
+        assert_eq!(fun_of(0, 0x58 | KEY_CTRL | KEY_SHIFT), Some(F::GojoRedMax));
+        assert_eq!(fun_of(0, 0x43 | KEY_SHIFT), Some(F::GojoDomain));
+        assert_eq!(fun_of(0, 0x43 | KEY_CTRL), Some(F::GojoDomainFlash));
+        assert_eq!(fun_of(0, 0x56), Some(F::GojoTeleport));
+        assert_eq!(fun_of(0, 0x56 | KEY_SHIFT), Some(F::GojoTaunt));
+        assert_eq!(fun_of(0, 0x56 | KEY_CTRL), Some(F::GojoTakedown));
         // F5 to F8 no more (W, X, C, V since 04/12 night).
-        assert_eq!((gojo_key(0x74), gojo_key(0x77 | KEY_CTRL)), (None, None));
+        assert_eq!((fun_of(0, 0x74), fun_of(0, 0x77 | KEY_CTRL)), (None, None));
         // F2 switches INFINI, not a technique; F4 is the menu's.
-        assert_eq!(gojo_key(0x71), None);
-        assert_eq!(gojo_key(0x73), None);
+        assert_eq!(fun_of(0, 0x71), None);
+        assert_eq!(fun_of(0, 0x73), None);
         // Each fun action has its own bit of the u32 asked.
         assert!(F::ALL.len() <= 32);
         assert!(F::ALL.iter().enumerate().all(|(i, f)| *f as usize == i));

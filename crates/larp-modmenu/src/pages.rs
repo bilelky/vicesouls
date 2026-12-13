@@ -53,6 +53,8 @@ pub(crate) enum PageId {
     /// GOJO SATORU: his look and his three techniques.
     Gojo,
     Sukuna,
+    /// The keys of a character (its index in `keys::CHARACTERS`).
+    Keys(u8),
     Teleport,
     World,
     /// The weather types (WORLD → METEO).
@@ -92,6 +94,9 @@ pub(crate) enum SettingId {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActionId {
+    /// A power's key to choose (the character, its line), and a character's first keys back.
+    Key(u8, u8),
+    FirstKeys(u8),
     Save,
     ResetAll,
     Close,
@@ -184,6 +189,9 @@ pub(crate) enum InfoId {
     Collections,
     /// The heading of the GOJO page's columns: technique, keyboard, pad.
     GojoColumns,
+    /// How a character's key is changed, and the heading of its keys.
+    KeyHelp,
+    KeyColumns,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -485,6 +493,7 @@ const FUN_ITEMS: &[Item] = &[
 const SUKUNA_ITEMS: &[Item] = &[
     Item { label: "SKIN SUKUNA", kind: Kind::Toggle(ToggleId::Feature(Feature::SukunaSkin)) },
     Item { label: "  SUKUNA LOOK", kind: Kind::Setting(SettingId::SukunaLook) },
+    page("  KEYS", PageId::Keys(crate::keys::SUKUNA_AT)),
     Item { label: "", kind: Kind::Info(InfoId::GojoColumns) },
     Item { label: "DISMANTLE\tW\tRB+X", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDismantle)) },
     Item { label: "DISMANTLE, WIDE\tCTRL+W\tLB+RB+X", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDismantleMax)) },
@@ -507,12 +516,13 @@ const SUKUNA_ITEMS: &[Item] = &[
 ];
 
 /// GOJO SATORU (04/12): the look needs our models on at launch (LARP_MOD_MODELS=1, LARP_MOD_MODEL=gojo.vmdl);
-/// the techniques work without it. Keys while SKIN GOJO is on ([`crate::gojo_key`]; pad: RB with the face buttons
+/// the techniques work without it. Keys while SKIN GOJO is on ([`crate::keys`]; pad: RB with the face buttons
 /// and the D-pad, LB + RB the stronger ones, [`crate::gojo_pad_layout`]). All the powers of the GTA V Gojo mod's video
 /// (04/12). A label `NAME\tKEY\tPAD` is shown in columns under the GOJO_COLUMNS heading (11/12, the player).
 const GOJO_ITEMS: &[Item] = &[
     Item { label: "SKIN GOJO", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoSkin)) },
     Item { label: "  GOJO LOOK", kind: Kind::Setting(SettingId::GojoLook) },
+    page("  KEYS", PageId::Keys(crate::keys::GOJO_AT)),
     Item { label: "", kind: Kind::Info(InfoId::GojoColumns) },
     Item { label: "BLUE\tW\tRB+X", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlue)) },
     Item { label: "QUICK BLUE\tSHIFT+W\tRB+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::GojoBlueBlast)) },
@@ -559,7 +569,7 @@ pub(crate) fn items(page: PageId) -> &'static [Item] {
         PageId::Player => PLAYER_ITEMS,
         PageId::Vehicles => VEHICLE_ITEMS,
         PageId::Spawner => SPAWNER_ITEMS,
-        PageId::Category(_) => &[],
+        PageId::Category(_) | PageId::Keys(_) => &[],
         PageId::Weapons => WEAPON_ITEMS,
         PageId::Collections | PageId::Equip | PageId::Outfits | PageId::Give | PageId::Drop | PageId::DropKind(_) | PageId::Places(_) | PageId::PlaceGroup(_) | PageId::Wardrobe | PageId::WardrobeOf(_) | PageId::WardrobeCat(..) | PageId::WardrobeKind(..) | PageId::SavedOutfits | PageId::Bodyguards | PageId::BodyguardGroup(_) | PageId::PlayerModels | PageId::PlayerModelGroup(_) => &[],
         PageId::Fun => FUN_ITEMS,
@@ -603,6 +613,7 @@ pub(crate) fn title(page: PageId) -> &'static str {
         PageId::Fun => "FUN",
         PageId::Gojo => "GOJO SATORU",
         PageId::Sukuna => "SUKUNA",
+        PageId::Keys(_) => "KEYS",
         PageId::Teleport => "TELEPORT",
         PageId::World => "WORLD",
         PageId::Weather => "WEATHER",
@@ -619,11 +630,34 @@ pub(crate) struct Row {
     pub(crate) kind: Kind,
 }
 
+/// A line's label, with the key its power has now in its middle column (`NAME\tKEY\tPAD`).
+fn with_key(page: PageId, item: &Item) -> String {
+    use crate::keys::{GOJO_AT, Power, SUKUNA_AT};
+    let power = match item.kind {
+        Kind::Action(ActionId::Fun(f)) => Power::Fun(f),
+        Kind::Toggle(ToggleId::Feature(f)) => Power::Switch(f),
+        _ => return item.label.to_owned(),
+    };
+    let mut parts = item.label.splitn(3, '\t');
+    let (name, first, pad) = (parts.next().unwrap_or(""), parts.next(), parts.next());
+    let who = if page == PageId::Sukuna { SUKUNA_AT } else { GOJO_AT };
+    match first.and_then(|_| crate::keys::said_of(who, power)) {
+        Some(key) => format!("{name}\t{key}\t{}", pad.unwrap_or("")),
+        None => item.label.to_owned(),
+    }
+}
+
 /// The lines of a page: its own, and on the spawner page the catalogue's categories (or that it is being read), on
 /// a category page its vehicles by name.
 pub(crate) fn rows(page: PageId) -> Vec<Row> {
-    let own = items(page).iter().map(|i| Row { label: i.label.to_owned(), kind: i.kind });
+    let own = items(page).iter().map(|i| Row { label: with_key(page, i), kind: i.kind });
     match page {
+        PageId::Keys(who) => {
+            let mut rows = vec![Row { label: String::new(), kind: Kind::Info(InfoId::KeyHelp) }, Row { label: String::new(), kind: Kind::Info(InfoId::KeyColumns) }];
+            rows.extend(crate::keys::lines(who).iter().enumerate().map(|(i, l)| Row { label: format!("{}\t{}", l.label, crate::keys::said(who, i)), kind: Kind::Action(ActionId::Key(who, i as u8)) }));
+            rows.push(Row { label: "DEFAULT KEYS".into(), kind: Kind::Action(ActionId::FirstKeys(who)) });
+            rows
+        }
         PageId::Spawner => {
             let mut rows = vec![Row { label: String::new(), kind: Kind::Info(InfoId::Spawn) }];
             let categories = crate::catalogue::categories();
