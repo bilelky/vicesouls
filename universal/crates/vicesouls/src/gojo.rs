@@ -205,6 +205,8 @@ static FIRST_LOOK: Mutex<Option<(usize, Result<Parsed, String>)>> = Mutex::new(N
 static WARMING: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
 static GOJO: Mutex<Option<Gojo>> = Mutex::new(None);
+/// [`make_ahead`] is at it.
+static MAKING: AtomicBool = AtomicBool::new(false);
 /// When an upscaler's call last reached [`draw`] with the model wanted and nothing failed (ms since [`START`]).
 static LAST_DRAW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -369,6 +371,23 @@ impl Gojo {
             morphs: None,
             previous_morphs: Vec::new(),
         })
+    }
+
+    /// The pipelines for these formats, the effects' too, before a picture needs them ([`make_ahead`]). What fails here is
+    /// tried again, and told, where it is drawn.
+    fn ahead(&mut self, formats: [DXGI_FORMAT; 2]) {
+        let _ = self.pipeline(formats);
+        let three = [formats[0], formats[1], DXGI_FORMAT_D32_FLOAT];
+        crate::cards::prepare(true);
+        self.cards = crate::cards::Cards::new(&self.host).ok().flatten();
+        if let Some(c) = &mut self.cards {
+            let _ = c.ahead(&self.host, three);
+        }
+        crate::morphs::prepare(true);
+        self.morphs = crate::morphs::Morphs::new(&self.host).ok().flatten();
+        if let Some(m) = &mut self.morphs {
+            let _ = m.ahead(&self.host, three);
+        }
     }
 
     /// VISAGE GOJO: the look the menu asks for (inscene.rs's `follow_look`).
@@ -868,11 +887,61 @@ pub fn test_skeleton(path: &std::ffi::OsStr, ahead: f32) -> [[f32; 3]; larp_modm
     skeleton
 }
 
+/// Everything the first picture with a character needs, made on a thread of its own from the first picture upscaled on: the
+/// card's driver took up to 6 s at the pipelines, once for each change of our shaders, and the game stood still (13/12). True
+/// once it is there.
+fn make_ahead(list: &ID3D12GraphicsCommandList, frame: &Frame) -> Result<bool, String> {
+    if GOJO.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return Ok(true);
+    }
+    warm();
+    if SHADERS.get().is_none() || MAKING.swap(true, Ordering::Relaxed) {
+        return Ok(false);
+    }
+    // SAFETY: live resources the upscaler is given; a live list; the out value is ours.
+    let (pd, md) = unsafe { (frame.picture.GetDesc(), frame.motion.GetDesc()) };
+    let formats = [crate::render::target_view(pd.Format), crate::render::target_view(md.Format)];
+    let mut device: Option<ID3D12Device> = None;
+    let got = unsafe { list.GetDevice(&mut device) };
+    let Some(device) = device.filter(|_| got.is_ok()) else {
+        MAKING.store(false, Ordering::Relaxed);
+        return Err("no device".into());
+    };
+    let work = move || {
+        let started = Instant::now();
+        match Gojo::new(&device) {
+            Ok(mut g) => {
+                if !formats.contains(&DXGI_FORMAT_UNKNOWN) {
+                    g.ahead(formats);
+                }
+                crate::log::line(&format!("gojo: model loaded ({} vertices, atlas {}), all made in {} ms off the render thread", g.model.vertices.len() / VERTEX_BYTES, g.model.atlas.is_some(), started.elapsed().as_millis()));
+                *GOJO.lock().unwrap_or_else(|e| e.into_inner()) = Some(g);
+            }
+            Err(e) => {
+                FAILED.store(true, Ordering::Relaxed);
+                crate::log::line(&format!("gojo: the model not loaded: {e}"));
+            }
+        }
+    };
+    // (The tests look at the very picture they give.)
+    if cfg!(test) {
+        work();
+    } else if std::thread::Builder::new().name("vicesouls-gojo-make".into()).spawn(work).is_err() {
+        MAKING.store(false, Ordering::Relaxed);
+    }
+    Ok(cfg!(test) && !FAILED.load(Ordering::Relaxed))
+}
+
 pub fn draw(list: &ID3D12GraphicsCommandList, frame: &Frame) -> Result<usize, String> {
     if !wanted() {
         return Ok(0);
     }
     let _timed = larp_modmenu::perf::time(larp_modmenu::perf::Part::Scene);
+    if !make_ahead(list, frame)? {
+        // Not drawn over the picture meanwhile: that way would make its own, on this thread.
+        LAST_DRAW.store(now_ms(), Ordering::Relaxed);
+        return Ok(0);
+    }
     let Some(scene) = larp_modmenu::scene::peek(frame.jitter) else {
         LAST_DRAW.store(now_ms(), Ordering::Relaxed);
         return Ok(0);
@@ -882,28 +951,14 @@ pub fn draw(list: &ID3D12GraphicsCommandList, frame: &Frame) -> Result<usize, St
         return Ok(0);
     }
     let mut guard = GOJO.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.is_none() {
-        warm();
-        if SHADERS.get().is_none() {
-            return Ok(0);
-        }
-        let mut device: Option<ID3D12Device> = None;
-        // SAFETY: a live list; the out value is ours.
-        unsafe { list.GetDevice(&mut device) }.map_err(|e| e.to_string())?;
-        match Gojo::new(&device.ok_or("no device")?) {
-            Ok(g) => {
-                crate::log::line(&format!("gojo: model loaded ({} vertices, atlas {})", g.model.vertices.len() / VERTEX_BYTES, g.model.atlas.is_some()));
-                *guard = Some(g);
-            }
-            Err(e) => {
-                FAILED.store(true, Ordering::Relaxed);
-                return Err(format!("the model not loaded: {e}"));
-            }
-        }
-    }
     let Some(g) = guard.as_mut() else { return Ok(0) };
+    let started = Instant::now();
     g.follow_look();
+    let read = started.elapsed();
     let drawn = g.record(list, frame, &scene)?;
+    if started.elapsed().as_millis() >= 60 {
+        crate::log::line(&format!("gojo: a picture's drawing took {} ms, {} of them its look's", started.elapsed().as_millis(), read.as_millis()));
+    }
     LAST_DRAW.store(now_ms(), Ordering::Relaxed);
     Ok(drawn)
 }

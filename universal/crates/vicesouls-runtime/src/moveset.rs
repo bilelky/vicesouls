@@ -236,6 +236,8 @@ pub struct Action {
     /// How near that takes it, from middle to middle less its target's width (0: an arm's length); from there its blows
     /// reach (those of a Stand).
     pub arm: f32,
+    /// Metres a second back from a target nearer than that: who lets his Stand strike makes room for it.
+    pub gives: f32,
     pub seek: bool,
     /// How far it takes a target from (the rules' when it says none).
     pub seek_far: f32,
@@ -342,6 +344,9 @@ pub struct Technique {
     pub powered: bool,
     /// Somebody to do it to is needed, this far at most.
     pub target: Option<f32>,
+    /// How far its shots go before the one they go to has had the time to leave (metres): a pilot does not do it from
+    /// further. Infinite without any.
+    pub near: f32,
     pub does: Does,
 }
 
@@ -361,6 +366,25 @@ pub struct Moveset {
     pub blows: Vec<Blow>,
     pub actions: Vec<Action>,
     pub start: Vec<Link>,
+}
+
+/// The seconds a shot is given to get to whom it is meant for.
+const IN_TIME: f32 = 1.5;
+
+/// [`Technique::near`] of one that begins with `first`: the shots of it and of what follows it by itself.
+fn reached(actions: &[Action], shots: &[Shot], first: usize) -> f32 {
+    let (mut seen, mut next, mut near) = (vec![false; actions.len()], vec![first], f32::INFINITY);
+    while let Some(i) = next.pop() {
+        if std::mem::replace(&mut seen[i], true) {
+            continue;
+        }
+        let a = &actions[i];
+        for s in a.events.iter().filter_map(|e| if let Do::Fire { shots, .. } = &e.1 { Some(shots) } else { None }).flatten() {
+            near = near.min(shots[*s].speed * (shots[*s].life as f32 / 60.0).min(IN_TIME) + shots[*s].radius);
+        }
+        next.extend(a.links.iter().filter(|l| matches!(l.on, On::End | On::After)).map(|l| l.to));
+    }
+    near
 }
 
 struct At<'a>(&'a Table, String);
@@ -670,6 +694,7 @@ impl Moveset {
                 levels,
                 lunge: t.positive("lunge", Some(0.0))?,
                 arm: t.positive("arm", Some(0.0))?,
+                gives: t.positive("gives", Some(0.0))?,
                 seek: t.flag("seek") || t.0.contains_key("seek_far"),
                 seek_far: t.positive("seek_far", Some(rules.seek))?,
                 cone: t.positive("cone", Some(0.0))?,
@@ -746,7 +771,12 @@ impl Moveset {
                 (None, None) => Does::Nothing,
                 (Some(a), Some(h)) => Does::Either(*of_action.get(a).ok_or_else(|| format!("{}: no action {a}", t.1))?, h.to_owned()),
             };
+            let near = match does {
+                Does::Action(a) | Does::Either(a, _) => reached(&made, &shots, a),
+                _ => f32::INFINITY,
+            };
             techniques.push(Technique {
+                near,
                 slot,
                 name: t.text("name")?.to_owned(),
                 kind: t.text("kind")?.to_owned(),

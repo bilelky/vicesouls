@@ -27,6 +27,9 @@ struct World {
     played: Vec<(u32, String)>,
     /// Whose blows leave from a Stand: it is before him, as near the other as its fists ask, two metres from him at most.
     stands: [bool; 2],
+    /// How long each pass lasts, in turn (ns).
+    rate: Vec<u64>,
+    passes: usize,
 }
 
 impl World {
@@ -43,7 +46,7 @@ impl World {
                 Body { now, out: Default::default(), clip: String::new(), away: false }
             })
             .collect();
-        World { at, bodies, wall: 1.0e9, told: Vec::new(), hash: 0, played: Vec::new(), stands: [false; 2] }
+        World { at, bodies, wall: 1.0e9, told: Vec::new(), hash: 0, played: Vec::new(), stands: [false; 2], rate: vec![STEP_NS], passes: 0 }
     }
 
     /// [`World::new`], the Stands of those who have one before them.
@@ -59,8 +62,10 @@ impl World {
         String::from_utf8(unsafe { std::slice::from_raw_parts(p, n) }.to_vec()).unwrap()
     }
 
-    /// One pass of the host, a step of the clock long.
+    /// One pass of the host, a step of the clock long unless [`World::rate`] says another.
     fn pass(&mut self) {
+        let dt = self.rate[self.passes % self.rate.len()];
+        self.passes += 1;
         let mut actors: Vec<VsActorIn> = self.bodies.iter().map(|b| VsActorIn { hands: [b.now.at; 2], ..b.now }).collect();
         for i in (0..2).filter(|i| self.stands[*i]) {
             let (me, him) = (actors[i].at, actors[1 - i].at);
@@ -71,7 +76,7 @@ impl World {
         let targets: Vec<VsTarget> = self.bodies.iter().map(|b| VsTarget { id: b.now.body, flags: VS_TARGET_BODY, radius: 0.35, at: b.now.at, facing: b.now.facing }).collect();
         let input = VsInput { size: size_of::<VsInput>() as u32, actor_count: 2, actors: actors.as_ptr(), contact_count: 0, contacts: core::ptr::null(), target_count: 2, targets: targets.as_ptr() };
         let mut out = core::ptr::null();
-        assert_eq!(unsafe { vs_step(self.at, STEP_NS, &input, &mut out) }, VS_OK);
+        assert_eq!(unsafe { vs_step(self.at, dt, &input, &mut out) }, VS_OK);
         let o = unsafe { &*out };
         self.hash = o.state_hash;
         let told = if o.command_count == 0 { vec![] } else { unsafe { std::slice::from_raw_parts(o.commands, o.command_count as usize) }.to_vec() };
@@ -81,7 +86,7 @@ impl World {
             b.now.flags &= !VS_ACTOR_WHOLE;
             b.now.wound = 0.0;
             for i in 0..3 {
-                b.now.at[i] += a.velocity[i] / 60.0;
+                b.now.at[i] += a.velocity[i] * if dt == STEP_NS { 1.0 / 60.0 } else { dt as f32 / 1.0e9 };
                 assert!(b.now.at[i].is_finite());
             }
             b.now.at[1] = b.now.at[1].min(self.wall);
@@ -545,7 +550,7 @@ fn the_player_s_movesets_fight() {
         }
         (w.hash, hits, ends, [w.bodies[0].out.life, w.bodies[1].out.life])
     };
-    for (a, b) in [("base", "base"), ("ssj", "ssj4"), ("ssj2", "ssj3"), ("god", "blue"), ("ui", "mui"), ("base", "vbase"), ("vssj", "vssj2"), ("vgod", "vblue"), ("vevo", "vego"), ("jotaro", "jotaro"), ("base", "jotaro"), ("jotaro", "vbase"), ("dio", "dio"), ("jotaro", "dio"), ("dio", "base")] {
+    for (a, b) in [("base", "base"), ("ssj", "ssj4"), ("ssj2", "ssj3"), ("god", "blue"), ("ui", "mui"), ("base", "vbase"), ("vssj", "vssj2"), ("vgod", "vblue"), ("vevo", "vego"), ("jotaro", "jotaro"), ("base", "jotaro"), ("jotaro", "vbase"), ("dio", "dio"), ("jotaro", "dio"), ("dio", "base"), ("gojo", "gojo"), ("sukuna", "sukuna"), ("gojo", "sukuna"), ("base", "gojo"), ("sukuna", "vbase"), ("jotaro", "gojo")] {
         if !there(a) || !there(b) {
             continue;
         }
@@ -556,7 +561,7 @@ fn the_player_s_movesets_fight() {
     // The better pilot wins, each level over the one before: every form, from several distances, on either side.
     let duel = |better: f32, worse: f32| {
         let (mut won, mut of) = (0, 0);
-        for f in ["base", "ssj", "ssj2", "ssj3", "ssj4", "vbase", "vssj", "vssj2", "vblue"].into_iter().filter(|f| there(f)) {
+        for f in ["base", "ssj", "ssj2", "ssj3", "ssj4", "vbase", "vssj", "vssj2", "vblue", "gojo", "sukuna"].into_iter().filter(|f| there(f)) {
             let before = won;
             // (Closer than a few metres, every one of these fights is the same.)
             for apart in [4.2, 7.9, 11.6, 15.3, 19.0, 22.7] {
@@ -581,10 +586,10 @@ fn the_player_s_movesets_fight() {
 fn exchanges_are_won_by_either() {
     let Some(dir) = std::env::var_os("VICESOULS_MOVES") else { return };
     let mut all = [0; 2];
-    for f in ["base", "vbase", "jotaro", "dio"] {
+    for f in ["base", "vbase", "jotaro", "dio", "gojo", "sukuna"] {
         let Ok(set) = std::fs::read_to_string(std::path::Path::new(&dir).join(format!("{f}.toml"))) else { continue };
         let mut won = [0; 2];
-        for k in 0..60 {
+        for k in 0..240 {
             let mut w = World::played([&set, &set]);
             w.wall = 60.0;
             // (Each begins at its own moment: begun at the same one, their first exchange is one and the same.)
@@ -592,7 +597,7 @@ fn exchanges_are_won_by_either() {
                 w.pass();
             }
             for b in w.bodies.iter_mut() {
-                (b.now.life, b.now.pilot, b.now.level) = (40_000.0, VS_PILOT_FIGHT, 0.4 + 0.0097 * k as f32);
+                (b.now.life, b.now.pilot, b.now.level) = (40_000.0, VS_PILOT_FIGHT, 0.4 + 0.0024 * k as f32);
             }
             for _ in 0..300 * 60 {
                 if w.bodies.iter().any(|b| b.out.out != 0) {
@@ -617,7 +622,7 @@ fn a_fight_shows_the_techniques() {
     let field = |line: &str, name: &str| line.split(&format!("{name} = \"")).nth(1).map(|l| l.split('"').next().unwrap().to_owned());
     for level in [0.25, 0.5, 1.0] {
         let (mut all, mut won) = (0, [0; 2]);
-        for f in ["base", "ssj", "ssj2", "ssj3", "ssj4", "god", "blue", "ui", "mui", "vbase", "vssj", "vssj2", "vgod", "vblue", "vevo", "vego", "jotaro", "dio"].into_iter().filter(|f| there(f)) {
+        for f in ["base", "ssj", "ssj2", "ssj3", "ssj4", "god", "blue", "ui", "mui", "vbase", "vssj", "vssj2", "vgod", "vblue", "vevo", "vego", "jotaro", "dio", "gojo", "sukuna"].into_iter().filter(|f| there(f)) {
             let set = read(f);
             let slots: Vec<(String, String)> = set.lines().filter(|l| l.contains("slot = ")).filter_map(|l| Some((field(l, "to")?, field(l, "kind")?))).collect();
             let mut shown = BTreeMap::new();
@@ -994,4 +999,71 @@ fn a_stand_strikes_and_is_struck_for_its_user() {
     }
     assert_eq!(hits.iter().map(|h| (h.target, h.amount)).collect::<Vec<_>>(), [(101, 50.0)]);
     assert!(hits[0].at[1] > 0.3, "on the Stand: {:?}", hits[0].at);
+}
+
+/// The pictures a second change nothing to it: 30, 60, 120, 144, and passes of any length.
+fn rates() -> [(&'static str, Vec<u64>); 5] {
+    [("60", vec![STEP_NS]), ("30", vec![STEP_NS * 2]), ("120", vec![STEP_NS / 2]), ("144", vec![6_944_444]), ("uneven", vec![9_000_000, 31_000_000, 14_000_000, 47_000_000, 16_000_000])]
+}
+
+#[test]
+fn time_stopped_lasts_as_long_at_any_rate() {
+    let set = with_stand();
+    for (name, rate) in rates() {
+        let mut w = World::new([&set, &set]);
+        w.rate = rate;
+        w.bodies[0].now.at[1] = 0.0;
+        w.bodies[0].now.ask = 2;
+        let (mut at, mut began, mut over, mut struck, mut hits) = (0u64, None, None, false, Vec::new());
+        while at < 5_000_000_000 {
+            at += w.rate[w.passes % w.rate.len()];
+            w.pass();
+            for c in w.told.iter().filter(|c| c.kind == VS_COMMAND_STOP) {
+                if c.amount == 1.0 { began = Some(at) } else { over = Some(at) }
+            }
+            if let (Some(b), false) = (began, struck)
+                && at > b + 300_000_000
+            {
+                struck = true;
+                w.press(0, VS_BUTTON_STRIKE);
+            }
+            if began.is_some() && over.is_none() {
+                assert_eq!((w.bodies[1].out.stopped, w.bodies[1].out.life), (2, LIFE), "{name}");
+            }
+            hits.extend(w.hits().iter().map(|h| (h.amount, h.flags & VS_HIT_KEPT != 0)));
+        }
+        let lasted = (over.unwrap() - began.unwrap()) as f32 / 1.0e9;
+        assert!((lasted - 2.0).abs() < 0.06, "{name}: {lasted} s");
+        assert_eq!(hits, [(100.0, true), (100.0, false)], "{name}");
+        assert_eq!((w.bodies[1].out.stopped, w.bodies[1].out.life), (0, LIFE - 100.0), "{name}");
+    }
+}
+
+/// The player's movesets at those rates: every technique that needs nobody's help is done, and time always goes on again.
+#[test]
+fn the_player_s_movesets_at_any_rate() {
+    let Some(dir) = std::env::var_os("VICESOULS_MOVES") else { return };
+    for f in ["base", "vbase", "jotaro", "dio", "gojo", "sukuna"] {
+        let Ok(set) = std::fs::read_to_string(std::path::Path::new(&dir).join(format!("{f}.toml"))) else { continue };
+        for (name, rate) in rates() {
+            let mut w = World::played([&set, &set]);
+            w.wall = 60.0;
+            w.rate = rate;
+            for b in w.bodies.iter_mut() {
+                (b.now.life, b.now.pilot, b.now.level) = (40_000.0, VS_PILOT_FIGHT, 0.75);
+            }
+            let (mut at, mut hits, mut stops, mut longest, mut since) = (0u64, 0, 0, 0u64, 0u64);
+            while at < 120_000_000_000 {
+                let dt = w.rate[w.passes % w.rate.len()];
+                at += dt;
+                w.pass();
+                hits += w.hits().len();
+                stops += w.told.iter().filter(|c| c.kind == VS_COMMAND_STOP && c.amount == 1.0).count();
+                since = if w.bodies.iter().any(|b| b.out.stopped != 0) { since + dt } else { 0 };
+                longest = longest.max(since);
+            }
+            println!("{f} at {name}: {hits} hits, {stops} times stopped, {:.2} s at most, lives {:?}", longest as f32 / 1.0e9, [w.bodies[0].out.life, w.bodies[1].out.life]);
+            assert!(hits > 20 && longest < 12_000_000_000, "{f} at {name}");
+        }
+    }
 }

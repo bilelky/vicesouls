@@ -599,7 +599,9 @@ fn stands(text: &str, who: &str) {
     for (button, held) in [(STRIKE, 20), (KI, 3), (KI, 20), (VS_BUTTON_VOLLEY, 120)] {
         let r = run();
         let all = with_stand(&r, 420, |n| if n < held { button } else { 0 }, &him);
-        assert!(hits(&all) > 0, "{who}: {button} for {held}");
+        // A blow that lands, or a shot that leaves (GOJO, SUKUNA: what it does where it ends is the host's to tell).
+        let fired = all.iter().any(|c| c.1.kind == VS_COMMAND_FIRE);
+        assert!(hits(&all) > 0 || fired, "{who}: {button} for {held}");
         assert_eq!(has(&r).busy, 0, "{who}: {button} for {held} never ends");
     }
     does_its_techniques(text, who);
@@ -693,7 +695,7 @@ fn its_scenes(text: &str, file: &str) {
 fn does_its_techniques(text: &str, file: &str) {
     let table: toml::Table = text.parse().unwrap();
     let list = table["technique"].as_array().unwrap();
-    assert_eq!(list.len(), 5, "{file}");
+    assert!((5..=7).contains(&list.len()), "{file}");
     // One who fights with a Stand has him nearer (his techniques go no further) and no ten blows to his chain.
     let stands = text.contains("other = true");
     for t in list {

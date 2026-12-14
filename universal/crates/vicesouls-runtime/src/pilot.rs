@@ -90,6 +90,8 @@ const LOOKS: [f32; 2] = [42.0, 19.0];
 const REACTS: [f32; 2] = [40.0, 5.0];
 /// How near it fights by hand (metres).
 const NEAR: f32 = 2.6;
+/// From how far it thinks of nothing but coming back, nearly always.
+const AWAY: f32 = 60.0;
 
 fn mix(of: [f32; 2], level: f32) -> f32 {
     of[0] + (of[1] - of[0]) * level
@@ -186,6 +188,10 @@ impl Mind {
                 self.take(Plan::Wait, 24 + more);
             }
         }
+        // Its guard's time is over, the other's row is not: it does not let go just before the last blow.
+        if self.left == 0 && self.plan == Plan::Guard && danger && fights && self.chance(mix([0.3, 0.9], s.level)) {
+            self.left = 12;
+        }
         if self.left == 0 || self.plan == Plan::Wait && s.since > 40 && self.looked >= mix(LOOKS, s.level) as u32 {
             self.choose(s, fights, &mut w);
             self.looked = 0;
@@ -216,7 +222,8 @@ impl Mind {
             }
             Plan::Close => {
                 // A dash at the one it looks at; it strikes from its run.
-                w.held = if self.beat == 2 { VS_BUTTON_DODGE } else { 0 };
+                // (From very far it runs on, the button held: a dash at a time, they would take a minute to meet.)
+                w.held = if self.beat == 2 || self.beat > 2 && s.far > AWAY { VS_BUTTON_DODGE } else { 0 };
                 if s.far <= NEAR {
                     self.take(Plan::Strike, if fights { mix([26.0, 130.0], s.level) as u32 } else { 90 });
                 }
@@ -227,8 +234,9 @@ impl Mind {
                 if s.far > NEAR + 2.5 || s.fallen && !landed {
                     self.left = 0;
                 } else if tap(9, 2) {
-                    // Its end: a finisher when it has struck enough.
-                    let ends = landed && fights && self.beat > mix([30.0, 95.0], s.level) as u32 && self.chance(mix([0.1, 0.5], s.level));
+                    // Its end: a finisher when it has struck enough, and always as its time is over: a row begun again and
+                    // again on one who has nothing left to get out of it with would last to the end of the fight.
+                    let ends = landed && fights && (self.left < 20 || self.beat > mix([30.0, 95.0], s.level) as u32 && self.chance(mix([0.1, 0.5], s.level)));
                     w.held = if ends { VS_BUTTON_KI } else { VS_BUTTON_STRIKE };
                     // Which end: the stick says, as for the player.
                     if ends {
@@ -251,9 +259,13 @@ impl Mind {
             return self.take(Plan::Wait, 20);
         }
         if fights {
+            if s.far > AWAY && s.coming > 60.0 && self.chance(0.75) {
+                return self.take(Plan::Close, 90);
+            }
             // Out of ki, or the other is out of the way: it recharges, if it is let.
+            // (Nothing is recharged in the powered-up mode: it would stand there until its end.)
             let low = mix([0.12, 0.35], s.level);
-            if (s.energy < low || s.fallen && s.energy < 0.8) && calm || s.energy < 0.05 {
+            if !s.powered && ((s.energy < low || s.fallen && s.energy < 0.8) && calm || s.energy < 0.05) {
                 return self.take(Plan::Charge, 60 + (s.level * 120.0) as u32);
             }
             // Sent far off, or far away, the other leaves it the time to gather all it has: what its last technique asks for.

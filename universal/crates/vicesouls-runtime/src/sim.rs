@@ -719,6 +719,7 @@ impl Actor {
                 (dot(unit(to)?, p.way) > 0.95 && pace > 0.0).then_some(len(to) / pace)
             })
             .fold(f32::MAX, f32::min);
+        let far = foe.map_or(f32::MAX, |t| len(sub(t.at, self.at())));
         Sight {
             set,
             pilot: self.now.pilot,
@@ -731,10 +732,10 @@ impl Actor {
             powered: tank.powered > 0,
             rises: tank.stocks >= 1.0 && tank.weak == 0 && set.techniques.iter().any(|t| t.powered && t.does != Does::Nothing),
             life: if self.now.life > 0.0 { self.life / self.now.life } else { 1.0 },
-            ready: set.techniques.iter().filter(|t| !matches!(t.does, Does::Host(_)) && self.ready(set, &around, t.slot).0 == 0).map(|t| (t.slot, t.kind.as_str())).collect(),
+            ready: set.techniques.iter().filter(|t| !matches!(t.does, Does::Host(_)) && far <= t.near && self.ready(set, &around, t.slot).0 == 0).map(|t| (t.slot, t.kind.as_str())).collect(),
             locked: self.locked != 0,
             anyone: around.iter().any(|t| t.flags & VS_TARGET_BODY != 0),
-            far: foe.map_or(f32::MAX, |t| len(sub(t.at, self.at()))),
+            far,
             strikes: does.is_some_and(|(d, a)| a.events.iter().any(|e| matches!(e.1, Do::Strike { .. }) && e.0 + 8 >= d.frame && e.0 <= d.frame + 30)),
             commits: does.is_some_and(|(_, a)| a.commits && a.flung.is_none()),
             guards: does.is_some_and(|(_, a)| a.guards),
@@ -1395,6 +1396,10 @@ impl Sim {
                     // Never past it: a step of the fastest is a metre.
                     let pace = act.lunge.min((len(t) - arm + 0.03).max(0.0) / STEP_S);
                     unit(t).map_or([0.0; 3], |w| w.map(|c| c * pace))
+                }
+                Some(t) if act.gives > 0.0 && d.age >= act.moves_from && len(flat(t)) < arm - 0.05 && (!d.landed || act.looped) => {
+                    let pace = act.gives.min((arm - len(flat(t))) / STEP_S);
+                    unit(flat(t)).map_or([0.0; 3], |w| w.map(|c| -c * pace))
                 }
                 _ if act.run > 0.0 && d.age >= act.moves_from && act.steered && a.now.stick[0].hypot(a.now.stick[1]) < PUSHED => [0.0; 3],
                 _ if act.run > 0.0 && d.age >= act.moves_from => {

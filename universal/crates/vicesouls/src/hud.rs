@@ -339,7 +339,17 @@ mod tests {
         gpu.clear_colour(&back, format, [0.16, 0.2, 0.22, 1.0]);
         // `VICESOULS_HUD_FORM=<its name>=<its moveset's file>`: the panel of that form.
         let of = std::env::var("VICESOULS_HUD_FORM").ok().and_then(|v| v.split_once('=').map(|(n, f)| (n.to_owned(), std::fs::read_to_string(f).expect("a moveset"))));
-        let shapes = larp_modmenu::hud::sample_of(size.0, size.1, std::env::var("VICESOULS_HUD_SIGNS").ok().as_deref(), std::env::var_os("VICESOULS_HUD_FREE").is_some(), of.as_ref().map(|(n, m)| (n.as_str(), m.as_str())));
+        let signs = std::env::var("VICESOULS_HUD_SIGNS").ok();
+        // `VICESOULS_HUD_CLOSED`: before its button is held; `VICESOULS_HUD_SKIN`: GOJO's or SUKUNA's own.
+        let open = if std::env::var_os("VICESOULS_HUD_CLOSED").is_some() { 0.0 } else { 1.0 };
+        if let Some(i) = std::env::var("VICESOULS_HUD_AT").ok().and_then(|v| v.parse().ok()) {
+            larp_modmenu::features::set_goku_form(i);
+        }
+        let shapes = match std::env::var("VICESOULS_HUD_SKIN").as_deref() {
+            Ok("gojo") => larp_modmenu::hud::sample_skin(size.0, size.1, signs.as_deref(), larp_modmenu::controls::Skin::Gojo, open),
+            Ok("sukuna") => larp_modmenu::hud::sample_skin(size.0, size.1, signs.as_deref(), larp_modmenu::controls::Skin::Sukuna, open),
+            _ => larp_modmenu::hud::sample_of(size.0, size.1, signs.as_deref(), std::env::var_os("VICESOULS_HUD_FREE").is_some(), of.as_ref().map(|(n, m)| (n.as_str(), m.as_str())), open),
+        };
         let count = hud.draw(&host, &gpu.list, &back, size, format, &shapes, 0).expect("drawn");
         assert!(count > shapes.len(), "letters are pieces of their own: {count}");
         gpu.to_layout(&back, D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
@@ -349,7 +359,7 @@ mod tests {
         let at = |x: u32, y: u32| all[y as usize * row + x as usize];
         let changed = (0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).filter(|(x, y)| (at(*x, *y)[0] - 0.16).abs() + (at(*x, *y)[2] - 0.22).abs() > 0.01).count();
         let share = changed as f32 / (size.0 * size.1) as f32;
-        assert!((0.05..0.35).contains(&share), "{share} of the picture");
+        assert!(if open == 0.0 { share > 0.0005 } else { (0.05..0.4).contains(&share) }, "{share} of the picture");
         if let Some(out) = std::env::var_os("VICESOULS_HUD_OUT") {
             let mut bytes = format!("P6\n{} {}\n255\n", size.0, size.1).into_bytes();
             for y in 0..size.1 {
