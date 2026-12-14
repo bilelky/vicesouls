@@ -72,7 +72,8 @@ type Parsed = (Vmdl, Vec<([[f32; 3]; 3], [f32; 3])>);
 
 fn parse(path: &std::ffi::OsStr) -> Result<Parsed, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.to_string_lossy()))?;
-    let model = Vmdl::parse(&bytes)?;
+    let mut model = Vmdl::parse(&bytes)?;
+    model.add_smaller();
     let bind = frames(&model.joints, &model.segments).ok_or("the model's bind joints make no frames")?;
     Ok((model, bind))
 }
@@ -614,7 +615,7 @@ impl Gojo {
         };
         let jitter = [2.0 * frame.jitter[0] / width as f32, -2.0 * frame.jitter[1] / height as f32];
         let atlas = self.model.atlas.as_ref();
-        let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.columns as f32), shaded(&self.model)];
+        let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.across()), shaded(&self.model)];
         // The picture's copy, for the scene's brightness (8-byte colour only; GENERIC_READ holds the copy's read).
         let copy = if formats[0] == DXGI_FORMAT_R16G16B16A16_FLOAT { self.copy_buffer((width, height)) } else { None };
         let copied = copy.as_ref().map_or([0.0; 4], |(_, pitch)| [*pitch as f32, width as f32, height as f32, 1.0]);
@@ -749,7 +750,7 @@ impl Gojo {
                         l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                         l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
                         let a = o.model.atlas.as_ref();
-                        [look[0], a.map_or(1.0, |a| a.size()), a.map_or(1.0, |a| a.columns as f32), shaded(&o.model)]
+                        [look[0], a.map_or(1.0, |a| a.size()), a.map_or(1.0, |a| a.across()), shaded(&o.model)]
                     }
                     None => look,
                 };
@@ -781,7 +782,7 @@ impl Gojo {
             for (id, m) in scene.props.iter().take(MOST_PROPS) {
                 let Some(Some(prop)) = self.props.get(id) else { continue };
                 let atlas = prop.model.atlas.as_ref();
-                let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
+                let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.across()), if atlas.is_some() { 1.0 } else { 0.0 }];
                 l.IASetVertexBuffers(
                     0,
                     Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: prop.vertices.GetGPUVirtualAddress(), SizeInBytes: prop.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
@@ -1040,6 +1041,81 @@ mod tests {
         assert_eq!(drawn_right, 0, "hidden behind nearer depth");
         assert!(gpu.device_ok(), "device removed");
     }
+    /// How much a character twinkles: drawn eight times, a fraction of a pixel aside each time as the upscaler's jitter does,
+    /// and how much each pixel of his changes (the mean, over those he fills every time, of their deviation over their mean).
+    /// `VICESOULS_TWINKLE=<models, ; between>` prints each; `VICESOULS_TWINKLE_MOST` is what none may pass.
+    #[test]
+    fn a_character_does_not_twinkle() {
+        let Ok(models) = std::env::var("VICESOULS_TWINKLE") else {
+            eprintln!("VICESOULS_TWINKLE not set: skipped");
+            return;
+        };
+        let most: f32 = std::env::var("VICESOULS_TWINKLE_MOST").ok().and_then(|m| m.parse().ok()).unwrap_or(1.0);
+        let _ = SHADERS.set(compile_both());
+        for model in models.split(';') {
+            // SAFETY (edition 2024): no other thread of this test reads the variables.
+            unsafe { std::env::set_var("LARP_MOD_MODEL", model) };
+            let Some(gpu) = crate::testgpu::Gpu::new() else { return eprintln!("enhanced barriers not supported: skipped") };
+            let mut gojo = Gojo::new(&gpu.device).expect("model loaded");
+            let parsed = parse(std::path::Path::new(model).as_os_str()).expect("model read");
+            let l = Look::upload(&gojo.host, parsed).expect("uploaded");
+            (gojo.model, gojo.bind, gojo.vertices, gojo.indices, gojo.atlas) = (l.model, l.bind, l.vertices, l.indices, l.atlas);
+            let joints = gojo.model.joints.clone();
+            let (lo, hi) = joints.iter().fold((f32::MAX, f32::MIN), |(a, b), j| (a.min(j[2]), b.max(j[2])));
+            let n = 512u32;
+            let mut seen: Vec<Vec<f32>> = Vec::new();
+            for k in 0..8u32 {
+                let picture = gpu.texture(n, DXGI_FORMAT_R16G16B16A16_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+                let motion = gpu.texture(n, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+                let depth = gpu.texture(n, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
+                gpu.clear_colour(&picture, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.0, 0.0, 1.0, 1.0]);
+                gpu.clear_colour(&motion, DXGI_FORMAT_R16G16_FLOAT, [0.0; 4]);
+                gpu.clear_depth(&depth, &[(0, 0, n as i32, n as i32, 0.0)]);
+                gpu.to_layout(&picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_GENERIC_READ);
+                gpu.to_layout(&motion, D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_GENERIC_READ);
+                gpu.to_layout(&depth, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, D3D12_BARRIER_LAYOUT_GENERIC_READ);
+                // 3.5 m ahead and facing the camera, as behind him in play; a pixel is 2 x 3.5 x tan(25) / 512 m wide there.
+                let pixel = 2.0 * 3.5 * 25f32.to_radians().tan() / n as f32;
+                let (dx, dz) = ((k as f32 * 0.618).fract() * pixel, (k as f32 * 0.755).fract() * pixel);
+                let mut skeleton = [[f32::NAN; 3]; larp_modmenu::scene::JOINTS.len()];
+                for (to, j) in skeleton.iter_mut().zip(&joints) {
+                    *to = [-j[0] + dx, 3.5 - j[1], j[2] - (lo + hi) / 2.0 + dz];
+                }
+                let _ = larp_modmenu::scene::complete(&mut skeleton);
+                let scene = larp_modmenu::scene::Scene { fov: 50.0, near: 0.15, skeletons: vec![skeleton], ..Default::default() };
+                let frame = Frame { picture: &picture, depth: &depth, motion: &motion, size: [n, n], jitter: [0.0, 0.0] };
+                assert_eq!(gojo.record(&gpu.list, &frame, &scene).expect("recorded"), 1);
+                gpu.to_layout(&picture, D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+                let colour = gpu.read_rgba16f(&picture);
+                if let Ok(out) = std::env::var("VICESOULS_TWINKLE_OUT") {
+                    let name = std::path::Path::new(model).file_stem().unwrap().to_string_lossy().into_owned();
+                    let bytes: Vec<u8> = colour.iter().flatten().flat_map(|f| f.to_le_bytes()).collect();
+                    std::fs::write(std::path::Path::new(&out).join(format!("{name}.{k}.rgba32f")), bytes).unwrap();
+                }
+                // The ground is pure blue, which he never is.
+                seen.push(colour.iter().map(|p| if p[..3] != [0.0, 0.0, 1.0] { 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2] } else { -1.0 }).collect());
+            }
+            let (mut sum, mut many, mut strong) = (0f64, 0u32, 0u32);
+            let light = seen[0].iter().filter(|v| **v >= 0.0).sum::<f32>() / seen[0].iter().filter(|v| **v >= 0.0).count().max(1) as f32;
+            for i in 0..(n * n) as usize {
+                let v: Vec<f32> = seen.iter().map(|s| s[i]).collect();
+                if v.iter().any(|x| *x < 0.0) {
+                    continue;
+                }
+                let mean = v.iter().sum::<f32>() / 8.0;
+                let off = (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / 8.0).sqrt() / light;
+                sum += f64::from(off);
+                many += 1;
+                strong += u32::from(off > 0.25);
+            }
+            let twinkle = (sum / f64::from(many.max(1))) as f32;
+            eprintln!("{model}: {many} pixels, twinkle {:.2} %, pixels that change by a quarter of his light {:.2} %", twinkle * 100.0, 100.0 * strong as f32 / many.max(1) as f32);
+            assert!(many > 5_000, "he is drawn: {many}");
+            assert!(gpu.device_ok(), "device removed");
+            assert!(twinkle < most, "{model} twinkles: {twinkle}");
+        }
+    }
+
     /// SUKUNA's effects (11/12): a sprite of the sheet (`LARP_MOD_SPRITES`, skipped without it), 2 m wide, 4 m ahead and
     /// facing the camera, drawn into a black picture: its light is added in the middle, the corners stay black, the
     /// device stays (the shader reads the sheet where its table says).
