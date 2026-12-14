@@ -139,7 +139,11 @@ struct Step {
     commands: Vec<VsCommand>,
     balls: Vec<VsProjectile>,
     actors: Vec<VsActorOut>,
+    helpers: Vec<VsHelper>,
 }
+
+/// The kinds of names a moveset has (`vs_name`).
+const KINDS: usize = 8;
 
 struct Dll {
     instance: *mut c_void,
@@ -147,7 +151,7 @@ struct Dll {
     load: VsLoadFn,
     name: VsNameFn,
     /// The names of each moveset's clips, shots, actions, what its techniques are for the host, its marks.
-    names: HashMap<u32, [Vec<String>; 5]>,
+    names: HashMap<u32, [Vec<String>; KINDS]>,
     techniques: VsTechniquesFn,
     perf: Option<VsPerfFn>,
     spend: VsSpendFn,
@@ -213,7 +217,7 @@ impl Dll {
             set: u32,
             text: &'a str,
             /// Each name, shorter than its room, and its length; made before the call.
-            names: [Vec<([u8; 64], usize)>; 5],
+            names: [Vec<([u8; 64], usize)>; KINDS],
         }
         unsafe extern "C" fn call(a: *mut c_void) -> i32 {
             // SAFETY: [`guarded`] hands the arguments below; a wrong pointer of the runtime's faults here, under the guard.
@@ -223,7 +227,7 @@ impl Dll {
                 if r != VS_OK {
                     return r;
                 }
-                for kind in 0..5 {
+                for kind in 0..KINDS {
                     while a.names[kind].len() < a.names[kind].capacity() {
                         let (mut p, mut n) = (core::ptr::null(), 0usize);
                         if (a.dll.name)(a.dll.instance, a.set, kind as u32, a.names[kind].len() as u32, &mut p, &mut n) != VS_OK || p.is_null() || n > 64 {
@@ -242,7 +246,7 @@ impl Dll {
                 VS_OK
             }
         }
-        let mut a = Args { dll: self, set, text, names: [1024, 256, 1024, 16, 512].map(Vec::with_capacity) };
+        let mut a = Args { dll: self, set, text, names: [1024, 256, 1024, 16, 512, 3, 32, 32].map(Vec::with_capacity) };
         match guarded(call, &mut a) {
             VS_OK => {
                 let names = a.names.map(|of| of.iter().map(|(t, n)| String::from_utf8_lossy(&t[..*n]).into_owned()).collect());
@@ -272,7 +276,7 @@ impl Dll {
                 if r != VS_OK {
                     return r;
                 }
-                if out.is_null() || (*out).size as usize != size_of::<VsOutput>() || (*out).command_count > MOST as u32 || (*out).projectile_count > MOST as u32 || (*out).actor_count > BODIES as u32 {
+                if out.is_null() || (*out).size as usize != size_of::<VsOutput>() || (*out).command_count > MOST as u32 || (*out).projectile_count > MOST as u32 || (*out).actor_count > BODIES as u32 || (*out).helper_count > HELPERS as u32 {
                     return VS_BAD_SIZE;
                 }
                 // Into room made before the call: nothing is allocated under the guard.
@@ -285,9 +289,13 @@ impl Dll {
                 for i in 0..(*out).actor_count as usize {
                     a.out.actors.push(*(*out).actors.add(i));
                 }
+                for i in 0..(*out).helper_count as usize {
+                    a.out.helpers.push(*(*out).helpers.add(i));
+                }
                 VS_OK
             }
         }
+        const HELPERS: usize = 64;
         const MOST: usize = 512;
         const BODIES: usize = 16;
         let mut a = Args {
@@ -302,7 +310,7 @@ impl Dll {
                 target_count: targets.len() as u32,
                 targets: targets.as_ptr(),
             },
-            out: Step { commands: Vec::with_capacity(MOST), balls: Vec::with_capacity(MOST), actors: Vec::with_capacity(BODIES) },
+            out: Step { commands: Vec::with_capacity(MOST), balls: Vec::with_capacity(MOST), actors: Vec::with_capacity(BODIES), helpers: Vec::with_capacity(HELPERS) },
         };
         match guarded(call, &mut a) {
             VS_OK => Ok(a.out),
@@ -555,6 +563,9 @@ fn answered(body: &VsActorIn, a: &VsActorOut, techniques: Vec<Technique>, out: &
                 },
                 VS_COMMAND_POWER => Said::Power(k.amount != 0.0),
                 VS_COMMAND_STOP => Said::Stop { seconds: if k.amount != 0.0 { k.push } else { 0.0 } },
+                VS_COMMAND_CALL => Said::Called { what: name(set, 7, k.extra), at: k.at },
+                VS_COMMAND_GONE => Said::Gone { at: k.at, struck: k.extra != 0 },
+                VS_COMMAND_FORM => Said::Form(name(set, 6, k.value)),
                 VS_COMMAND_WEAK => Said::Weak(k.amount != 0.0),
                 VS_COMMAND_BLINK => Said::Blink { at: k.at, way: k.way, target: k.target },
                 _ => return None,
@@ -569,7 +580,7 @@ fn answered(body: &VsActorIn, a: &VsActorOut, techniques: Vec<Technique>, out: &
         charge: a.charge,
         velocity: a.velocity,
         facing: a.facing,
-        tank: Tank { energy: a.energy, energy_most: a.energy_most, stocks: a.stocks, stocks_most: a.stocks_most, power: a.power, powered: a.powered != 0, recharging: a.recharging != 0, power_s: a.power_s },
+        tank: Tank { energy: a.energy, energy_most: a.energy_most, stocks: a.stocks, stocks_most: a.stocks_most, power: a.power, powered: a.powered != 0, recharging: a.recharging != 0, power_s: a.power_s, spares: a.spares, spares_most: a.spares_most, guard: a.guard, guard_most: a.guard_most },
         target: if a.busy != 0 { a.target } else { 0 },
         locked: a.locked,
         combo: a.combo,
@@ -596,6 +607,8 @@ fn answered(body: &VsActorIn, a: &VsActorOut, techniques: Vec<Technique>, out: &
             _ => larp_modmenu::remote::Stopped::No,
         },
         stop_s: a.stop_s,
+        helpers: out.helpers.iter().filter(|h| h.actor == body.id).map(|h| larp_modmenu::remote::Helper { id: h.id, what: name(h.set, 7, h.what), clip: name(h.set, 0, h.clip), clip_ms: h.clip_s * 1000.0, at: h.at, facing: h.facing }).collect(),
+        words: [0, 1, 2].map(|i| name(body.set, 5, i)),
     }
 }
 

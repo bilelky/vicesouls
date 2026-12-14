@@ -8,7 +8,7 @@
 use core::ffi::c_void;
 
 /// Raised at any change of a structure or of what a function does.
-pub const VS_API_VERSION: u32 = 10;
+pub const VS_API_VERSION: u32 = 11;
 
 pub const VS_OK: i32 = 0;
 pub const VS_BAD_ARGUMENT: i32 = -1;
@@ -68,11 +68,16 @@ pub const VS_HIT_EVADED: u32 = 4;
 pub const VS_HIT_OUT: u32 = 8; // its life is over with this one
 /// Time stands still for whom it struck: shown, but nothing taken yet. All of them come again as one hit when time goes on.
 pub const VS_HIT_KEPT: u32 = 16;
+/// With VS_HIT_GUARDED: its guard had no strength left, it opens.
+pub const VS_HIT_CRUSHED: u32 = 32;
 
 /// What a target is (`VsTarget::flags`).
 pub const VS_TARGET_BODY: u32 = 1; // a living body: blows, homing shots
 pub const VS_TARGET_THING: u32 = 2; // a vehicle: shots only
 pub const VS_TARGET_OTHER: u32 = 4; // the runtime's own: an actor's other body (`VsActorIn::other`), under the same number
+pub const VS_TARGET_HELPER: u32 = 8; // the runtime's own: a helper that can be struck; nobody locks on to it
+/// The numbers of the helpers' bodies: those a host uses for its own are under it.
+pub const VS_HELPER_BODY: u64 = 1 << 63;
 
 /// The commands given back, in order.
 pub const VS_COMMAND_PLAY: u32 = 1; // value: the clip (`vs_name`); amount: its fade in seconds; at[0]: 1 looped
@@ -93,6 +98,10 @@ pub const VS_COMMAND_TRADE: u32 = 16; // an exchange of blows goes on, once a st
 pub const VS_COMMAND_STOP: u32 = 17; // amount 1: time stands still for all but this actor, for `push` seconds; 0: it goes on
 pub const VS_COMMAND_LOCK: u32 = 10; // target: who it is locked on to now (0: nobody); extra 0: as asked, 1: the one it had is lost
 
+pub const VS_COMMAND_CALL: u32 = 18; // a helper comes; value: its number (`VsHelper::id`), extra: what it is (`vs_name` kind 7); at, way
+pub const VS_COMMAND_GONE: u32 = 19; // a helper is gone; value: its number; at; extra 1: it was struck, 0: it has done what it came for
+pub const VS_COMMAND_FORM: u32 = 20; // it becomes another form; value: its name (`vs_name` kind 6): the host gives it that moveset
+
 /// Why something is not done (`VS_COMMAND_REFUSED`, extra; `VsTechnique::why`), several at once.
 pub const VS_WHY_ENERGY: u32 = 1;
 pub const VS_WHY_STOCKS: u32 = 2;
@@ -102,6 +111,8 @@ pub const VS_WHY_FAR: u32 = 16; // there is somebody, too far
 pub const VS_WHY_BUSY: u32 = 32; // what it does now has to end first
 pub const VS_WHY_MISSING: u32 = 64; // its moveset names it, nothing does it yet
 pub const VS_WHY_BLOCKED: u32 = 128; // something stands in its way
+pub const VS_WHY_SPARES: u32 = 256; // no spare stock left
+pub const VS_WHY_LIFE: u32 = 512; // it has too much life left for it
 
 /// How `vs_spend` takes.
 pub const VS_SPEND_ASK: u32 = 1; // only asks whether it could
@@ -291,6 +302,28 @@ pub struct VsActorOut {
     /// Time stands still: 1 by this one, 2 for this one (0: it does not); for how long still (seconds).
     pub stopped: u32,
     pub stop_s: f32,
+    /// The strength its guard has left, of how much (0: it has no such measure).
+    pub guard: f32,
+    pub guard_most: f32,
+    /// Its spare stocks (those of its substitutions, say), apart from the others; the most of them.
+    pub spares: f32,
+    pub spares_most: f32,
+}
+
+/// A body an actor has called: it goes to the one it was called for, does what it came for, and is gone. The host only shows
+/// it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VsHelper {
+    pub id: u32,
+    pub actor: u32,
+    /// The moveset its names are of; what it is (`vs_name` kind 7), its clip (kind 0) and how far into it (seconds).
+    pub set: u32,
+    pub what: u32,
+    pub clip: u32,
+    pub clip_s: f32,
+    pub at: [f32; 3],
+    pub facing: [f32; 3],
 }
 
 /// A technique of an actor's moveset as it stands now (`vs_techniques`): what a host shows and what `VsActorIn::ask` does
@@ -329,6 +362,8 @@ pub struct VsOutput {
     pub commands: *const VsCommand,
     pub projectile_count: u32,
     pub projectiles: *const VsProjectile,
+    pub helper_count: u32,
+    pub helpers: *const VsHelper,
 }
 
 /// Microseconds spent in `vs_step`, over the calls since the instance began.
@@ -346,7 +381,8 @@ pub type VsCreateFn = unsafe extern "C" fn(*const VsCreate, *mut *mut c_void) ->
 /// A moveset's text (UTF-8, see docs/MOVESET.md) under the number `set`; the same number again replaces it.
 pub type VsLoadFn = unsafe extern "C" fn(*mut c_void, u32, *const u8, usize) -> i32;
 /// The name of a clip (`kind` 0), a shot (1), an action (2) or what the host does for the technique of a slot (3) of a
-/// moveset; readable until that moveset is loaded again.
+/// moveset; its marks (4), its words for its energy, its stocks and its spares (5: 0, 1, 2), the forms it becomes (6), its
+/// helpers (7); readable until that moveset is loaded again.
 pub type VsNameFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *mut *const u8, *mut usize) -> i32;
 pub type VsStepFn = unsafe extern "C" fn(*mut c_void, u64, *const VsInput, *mut *const VsOutput) -> i32;
 /// `energy` and `stocks` taken at once from actor `id` for something the host does itself (both or neither): `VS_OK`, or

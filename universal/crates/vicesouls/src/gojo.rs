@@ -28,8 +28,8 @@ const SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/inscene.hlsl"));
 /// As inscene.rs.
 const MOST_GUARDS: usize = 8;
 const MOST_ORBS: usize = 192;
-/// The draws of one recording at most: the characters, the glows, the rigid models (24) and SUKUNA's puppets (4).
-const MOST_EXTRAS: usize = MOST_PROPS + 4;
+/// The draws of one recording at most: the characters, the glows, the rigid models (24) and the bodies of ours.
+const MOST_EXTRAS: usize = MOST_PROPS + larp_modmenu::scene::PUPPETS;
 /// The rigid models: SUKUNA's, and what the two who fight throw.
 const MOST_PROPS: usize = 24;
 const GLOW_TILE: u8 = 254;
@@ -732,7 +732,7 @@ impl Gojo {
                 let before = prev_skeletons.get(k).map_or((s, turned), |b| (b, prev_turned.get(k).and_then(|t| t.as_ref())));
                 actors.push((None, (s, turned), before));
             }
-            for (k, (id, s)) in scene.puppets.iter().enumerate().take(4) {
+            for (k, (id, s)) in scene.puppets.iter().enumerate().take(larp_modmenu::scene::PUPPETS) {
                 if let Some(Some(own)) = self.props.get(id) {
                     let turned = scene.puppets_turned.get(k).and_then(|t| t.as_ref());
                     let before = self.prev_puppets.get(k).filter(|p| p.0 == *id).map_or((s, turned), |p| (&p.1, self.prev_puppets_turned.get(k).and_then(|t| t.as_ref())));

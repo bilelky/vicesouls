@@ -45,6 +45,45 @@ pub struct Energy {
     /// powered-up mode lasts so many (0: none).
     pub power_charge: u32,
     pub power_lasts: u32,
+    /// Stocks of another kind, apart from the others: the most, at the start, how many come by themselves in a second.
+    pub spares_most: f32,
+    pub spares_start: f32,
+    pub spares_gain: f32,
+}
+
+/// The strength of its guard (`[guard]`): what its guard stops wears it, at nothing it opens.
+#[derive(Clone, Copy, Debug)]
+pub struct Guarding {
+    pub most: f32,
+    /// A second, once it has not guarded anything for `after` steps.
+    pub regen: f32,
+    pub after: u32,
+}
+
+/// A body its actor calls (`[helper.x]`): a double, something summoned. It comes, goes to the one it is for, does what it came
+/// for (`rounds` times) and goes.
+#[derive(Clone, Debug)]
+pub struct Helper {
+    /// Each a clip and its frames (0 frames: none).
+    pub comes: (usize, u32),
+    pub runs: usize,
+    pub does: (usize, u32),
+    pub goes: (usize, u32),
+    /// What it can take before it is gone (0: nothing touches it).
+    pub life: f32,
+    /// The steps it is there at most.
+    pub lasts: u32,
+    /// Metres a second; how near it stops (from middle to middle less the other's width).
+    pub pace: f32,
+    pub arm: f32,
+    /// Its blows: frame, which.
+    pub blows: Vec<(u32, usize)>,
+    /// Above 0: they reach whoever is this near, all round it.
+    pub around: f32,
+    pub rounds: u32,
+    /// The most of them its actor has at once: one more, and the oldest goes.
+    pub most: usize,
+    pub radius: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -146,6 +185,8 @@ pub struct Link {
     pub landed: bool,
     /// Only while fewer than these were made in a row.
     pub until_row: Option<u32>,
+    /// Only with this share of its life left at most (a life that is the host's says nothing: always).
+    pub under: Option<f32>,
     /// `near`: this far, centre to centre (0: at arm's length).
     pub within: f32,
     /// Only with (or without) someone its action would take as a target; only on foot (or in the air).
@@ -192,6 +233,10 @@ pub enum Do {
     Sense { to: Vec<usize>, steps: u32, again: bool },
     /// Time stands still for everyone else for so many steps.
     Stop { steps: u32 },
+    /// A helper comes, this far to its right and ahead of it.
+    Call { helper: usize, right: f32, ahead: f32 },
+    /// It becomes another form, by its name: the host's to do.
+    Form(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -266,6 +311,7 @@ pub struct Action {
     pub cost: f32,
     pub stocks: f32,
     pub needs: f32,
+    pub spares: f32,
     /// Only in the powered-up mode.
     pub powered: bool,
     /// Its energy comes back while it runs.
@@ -286,6 +332,10 @@ pub struct Action {
     pub breaks: u32,
     /// Its body goes as the blow sent it: how much it falls (m/s, each second), how much of its pace it loses (a second).
     pub flung: Option<(f32, f32)>,
+    /// In the air by itself, falling and slowing as one sent off does: from a leap (m/s up, and where the stick asks), or as
+    /// what it did before had it.
+    pub air: Option<(f32, f32)>,
+    pub leap: Option<[f32; 2]>,
     /// It is on the ground, down: its life over, it stays so.
     pub down: bool,
     /// The frames nothing touches it.
@@ -342,6 +392,8 @@ pub struct Technique {
     pub pays: f32,
     pub stocks: f32,
     pub powered: bool,
+    /// Only with this share of its life left at most.
+    pub under: Option<f32>,
     /// Somebody to do it to is needed, this far at most.
     pub target: Option<f32>,
     /// How far its shots go before the one they go to has had the time to leave (metres): a pilot does not do it from
@@ -359,6 +411,12 @@ pub struct Moveset {
     pub action_names: Vec<String>,
     /// The marks' names.
     pub cues: Vec<String>,
+    /// What it calls its energy, its stocks, its spares; the forms it becomes; its helpers.
+    pub words: Vec<String>,
+    pub forms: Vec<String>,
+    pub helper_names: Vec<String>,
+    pub helpers: Vec<Helper>,
+    pub guard: Option<Guarding>,
     pub lock: Option<Lock>,
     pub trade: Option<Trade>,
     pub techniques: Vec<Technique>,
@@ -449,6 +507,11 @@ fn react(t: &At) -> Result<u32, String> {
     })
 }
 
+/// `under`: a share of its life.
+fn share(t: &At) -> Result<Option<f32>, String> {
+    if t.0.contains_key("under") { Ok(Some(t.positive("under", None)?.min(1.0))) } else { Ok(None) }
+}
+
 fn link(t: &At, actions: &HashMap<&str, usize>) -> Result<Link, String> {
     let on = match t.text("on")? {
         "press" => On::Press,
@@ -495,9 +558,10 @@ fn link(t: &At, actions: &HashMap<&str, usize>) -> Result<Link, String> {
         Some(d) => return t.bad(&format!("`dir` = {d}")),
     };
     let either = |key: &str| t.0.get(key).and_then(Value::as_bool);
+    let under = share(t)?;
     let to = t.text("to")?;
     let Some(&to) = actions.get(to) else { return t.bad(&format!("no action {to}")) };
-    Ok(Link { on, button, dir, to, after: t.frames("after", Some(0))?, landed: t.flag("landed"), until_row: if t.0.contains_key("until_row") { Some(t.frames("until_row", None)?) } else { None }, within: t.positive("within", Some(0.0))?, target: either("target"), grounded: either("grounded"), before: if t.0.contains_key("before") { Some(t.frames("before", None)?) } else { None }, hard: t.flag("hard"), behind: either("behind"), angle: t.positive("angle", Some(120.0))?.to_radians(), react: if t.0.contains_key("react") { Some(react(t)?) } else { None }, faster: t.positive("faster", Some(0.0))?, keep: t.positive("keep", Some(1.0))? })
+    Ok(Link { on, button, dir, to, under, after: t.frames("after", Some(0))?, landed: t.flag("landed"), until_row: if t.0.contains_key("until_row") { Some(t.frames("until_row", None)?) } else { None }, within: t.positive("within", Some(0.0))?, target: either("target"), grounded: either("grounded"), before: if t.0.contains_key("before") { Some(t.frames("before", None)?) } else { None }, hard: t.flag("hard"), behind: either("behind"), angle: t.positive("angle", Some(120.0))?.to_radians(), react: if t.0.contains_key("react") { Some(react(t)?) } else { None }, faster: t.positive("faster", Some(0.0))?, keep: t.positive("keep", Some(1.0))? })
 }
 
 impl Moveset {
@@ -529,6 +593,7 @@ impl Moveset {
                     return e.bad("`most` is nothing");
                 }
                 let stocks_most = e.positive("stocks_most", Some(0.0))?;
+                let spares_most = e.positive("spares_most", Some(0.0))?;
                 Some(Energy {
                     most,
                     start: e.positive("start", Some(most))?.min(most),
@@ -538,13 +603,28 @@ impl Moveset {
                     stocks_most,
                     stocks_start: e.positive("stocks_start", Some(0.0))?.min(stocks_most),
                     stocks_gain: e.positive("stocks_gain", Some(0.0))?,
+                    spares_most,
+                    spares_start: e.positive("spares_start", Some(spares_most))?.min(spares_most),
+                    spares_gain: e.positive("spares_gain", Some(0.0))?,
                     power_charge: (e.positive("power_charge_s", Some(0.0))? * 60.0).min(36_000.0) as u32,
                     power_lasts: (e.positive("power_s", Some(0.0))? * 60.0).min(36_000.0) as u32,
                 })
             }
         };
-        let (shots, blows, actions) = (tables(&doc, "shot")?, tables(&doc, "blow")?, tables(&doc, "action")?);
-        let (of_shot, of_blow, of_action) = (index(&shots), index(&blows), index(&actions));
+        let words = ["name", "stocks_name", "spares_name"].map(|k| doc.get("energy").and_then(|e| e.get(k)).and_then(Value::as_str).unwrap_or_default().to_owned()).to_vec();
+        let guard = match doc.get("guard").and_then(Value::as_table) {
+            None => None,
+            Some(g) => {
+                let g = At(g, "[guard]".into());
+                let most = g.positive("most", None)?;
+                if most <= 0.0 {
+                    return g.bad("`most` is nothing");
+                }
+                Some(Guarding { most, regen: g.positive("regen", Some(0.0))?, after: (g.positive("after_s", Some(1.0))? * 60.0).min(36_000.0) as u32 })
+            }
+        };
+        let (shots, blows, actions, helpers) = (tables(&doc, "shot")?, tables(&doc, "blow")?, tables(&doc, "action")?, tables(&doc, "helper")?);
+        let (of_shot, of_blow, of_action, of_helper) = (index(&shots), index(&blows), index(&actions), index(&helpers));
         let shot_names = shots.iter().map(|s| s.0.to_owned()).collect();
         let shots = shots
             .iter()
@@ -582,6 +662,31 @@ impl Moveset {
             })
         };
         let seconds = |e: &At| Ok::<u32, String>((e.positive("seconds", None)? * 60.0).min(36_000.0) as u32);
+        let mut bodies = Vec::new();
+        for (_, t) in &helpers {
+            let mut part = |key: &str| match (t.0.get(key), t.0.get(&format!("{key}_frames")).and_then(Value::as_integer)) {
+                (None, None) => Ok((0, 0)),
+                (Some(Value::String(c)), Some(n)) if (1..=36_000).contains(&n) => Ok((clip(c), n as u32)),
+                _ => t.bad(&format!("`{key}`, `{key}_frames`")),
+            };
+            let (comes, does, goes) = (part("comes")?, part("does")?, part("goes")?);
+            if does.1 == 0 {
+                return t.bad("it does nothing");
+            }
+            let mut blows = Vec::new();
+            for b in t.list("blows")? {
+                let which = b.text("blow")?;
+                let at = b.frames("at", None)?;
+                if at == 0 || at > does.1 {
+                    return b.bad("`at` is not in `does`");
+                }
+                blows.push((at, *of_blow.get(which).ok_or_else(|| format!("{}: no blow {which}", b.1))?));
+            }
+            let pace = t.positive("pace", Some(0.0))?;
+            let runs = if pace > 0.0 { clip(t.text("runs")?) } else { does.0 };
+            bodies.push(Helper { comes, runs, does, goes, life: t.positive("life", Some(0.0))?, lasts: ((t.positive("lasts", None)? * 60.0) as u32).clamp(1, 36_000), pace, arm: t.positive("arm", Some(0.8))?, blows, around: t.positive("around", Some(0.0))?, rounds: t.frames("rounds", Some(1))?.max(1), most: t.frames("most", Some(4))?.clamp(1, 16) as usize, radius: t.positive("radius", Some(0.35))? });
+        }
+        let mut forms: Vec<String> = Vec::new();
         let mut made = Vec::new();
         let mut cues: Vec<String> = Vec::new();
         for (_, t) in &actions {
@@ -619,6 +724,14 @@ impl Moveset {
                             _ => vec![e.text("to").ok().and_then(|a| of_action.get(a).copied()).ok_or_else(|| format!("{}: `to`", e.1))?],
                         };
                         Do::Sense { to, steps: seconds(&e)?, again: e.flag("again") }
+                    }
+                    "call" => Do::Call { helper: e.text("helper").ok().and_then(|h| of_helper.get(h).copied()).ok_or_else(|| format!("{}: `helper`", e.1))?, right: e.number("right", Some(0.0))?, ahead: e.number("ahead", Some(0.0))? },
+                    "form" => {
+                        let name = e.text("form")?;
+                        Do::Form(forms.iter().position(|f| f == name).unwrap_or_else(|| {
+                            forms.push(name.to_owned());
+                            forms.len() - 1
+                        }))
                     }
                     "stop" => Do::Stop { steps: seconds(&e)?.max(1) },
                     d => return e.bad(&format!("`do` = {d}")),
@@ -665,8 +778,21 @@ impl Moveset {
             }
             let cost = t.positive("cost", Some(0.0))?;
             let first = events.iter().find_map(|e: &(u32, Do)| if let Do::Fire { shots: of, .. } = &e.1 { Some(shots[of[0]].cost) } else { None }).unwrap_or(0.0);
+            let falls = (t.positive("falls", Some(0.0))?, t.positive("slows", Some(0.0))?);
+            let leap = match t.0.get("leap").and_then(Value::as_array).map(|v| v.iter().map(|x| x.as_float().or(x.as_integer().map(|i| i as f64)).map(|f| f as f32).filter(|f| (0.0..=100.0).contains(f))).collect::<Option<Vec<_>>>()) {
+                None if t.0.contains_key("leap") => return t.bad("`leap` is not two speeds"),
+                None => None,
+                Some(Some(v)) if v.len() == 2 => Some([v[0], v[1]]),
+                _ => return t.bad("`leap` is not two speeds"),
+            };
+            if t.flag("flung") && (leap.is_some() || t.flag("air")) {
+                return t.bad("sent off and in the air by itself");
+            }
             made.push(Action {
                 cost,
+                spares: t.positive("spares", Some(0.0))?,
+                air: (leap.is_some() || t.flag("air")).then_some(falls),
+                leap,
                 stocks: t.positive("stocks", Some(0.0))?,
                 needs: t.positive("needs", Some(0.0))?.max(cost + first),
                 powered: t.flag("powered"),
@@ -722,7 +848,7 @@ impl Moveset {
                     Some(Some(n)) if (1..=600).contains(&n) && t.0.contains_key("scene") => n as u32,
                     _ => return t.bad("`breaks`"),
                 },
-                flung: if t.flag("flung") { Some((t.positive("falls", Some(0.0))?, t.positive("slows", Some(0.0))?)) } else { None },
+                flung: if t.flag("flung") { Some(falls) } else { None },
                 down: t.flag("down"),
                 untouched: match t.0.get("untouched").and_then(Value::as_array).map(|v| v.iter().map(Value::as_integer).collect::<Option<Vec<_>>>()) {
                     None => None,
@@ -784,12 +910,13 @@ impl Moveset {
                 pays: t.positive("pays", Some(t.positive("energy", Some(0.0))?))?,
                 stocks: t.positive("stocks", Some(0.0))?,
                 powered: t.flag("powered"),
+                under: share(&t)?,
                 target: if t.0.contains_key("target") { Some(t.positive("target", None)?) } else { None },
                 does,
             });
         }
         techniques.sort_by_key(|t| t.slot);
         let action_names = actions.iter().map(|a| a.0.to_owned()).collect();
-        Ok(Moveset { rules, energy, clips, shot_names, action_names, cues, lock, trade, techniques, shots, blows, actions: made, start })
+        Ok(Moveset { rules, energy, clips, shot_names, action_names, cues, words, forms, helper_names: helpers.iter().map(|h| h.0.to_owned()).collect(), helpers: bodies, guard, lock, trade, techniques, shots, blows, actions: made, start })
     }
 }

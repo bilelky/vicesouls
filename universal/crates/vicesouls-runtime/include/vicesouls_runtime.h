@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define VS_API_VERSION 10u
+#define VS_API_VERSION 11u
 
 #define VS_OK 0
 #define VS_BAD_ARGUMENT (-1)
@@ -48,6 +48,8 @@ extern "C" {
 #define VS_TARGET_BODY 1u  /* a living body: blows, homing shots */
 #define VS_TARGET_THING 2u /* a vehicle: shots only */
 #define VS_TARGET_OTHER 4u /* the runtime's own: an actor's other body, under the same number */
+#define VS_TARGET_HELPER 8u /* the runtime's own: a helper that can be struck; nobody locks on to it */
+#define VS_HELPER_BODY (1ull << 63) /* the helpers' bodies have their numbers from here up: a host's own are under it */
 
 #define VS_COMMAND_PLAY 1u  /* value: the clip (vs_name); amount: its fade, seconds; at[0]: 1 looped */
 #define VS_COMMAND_FIRE 2u  /* value: the projectile; extra: its shot; at, way; amount: hand, 0 right, 1 left, 2 both */
@@ -65,6 +67,9 @@ extern "C" {
 #define VS_COMMAND_WEAK 15u /* amount 1: it is weakened until its energy is whole, 0: no more */
 #define VS_COMMAND_TRADE 16u /* an exchange of blows goes on, once a step; target: with whom; amount: its share (0 to 1); extra 1: won, 2: lost, 3: given up */
 #define VS_COMMAND_STOP 17u /* amount 1: time stands still for all but this actor, for `push` seconds; 0: it goes on */
+#define VS_COMMAND_CALL 18u /* a helper comes; value: its number; extra: what it is (vs_name kind 7); at, way */
+#define VS_COMMAND_GONE 19u /* a helper is gone; value: its number; at; extra 1: it was struck */
+#define VS_COMMAND_FORM 20u /* it becomes another form; value: its name (vs_name kind 6): the host gives it that moveset */
 #define VS_COMMAND_UNTOUCHED 11u /* what hurt it since the last step did not: the host gives back what it lost */
 
 #define VS_WHY_ENERGY 1u
@@ -75,6 +80,8 @@ extern "C" {
 #define VS_WHY_BUSY 32u
 #define VS_WHY_MISSING 64u
 #define VS_WHY_BLOCKED 128u
+#define VS_WHY_SPARES 256u /* no spare stock left */
+#define VS_WHY_LIFE 512u   /* too much life left for it */
 
 #define VS_SPEND_ASK 1u     /* only asks whether it could */
 #define VS_SPEND_POWERED 2u /* refused out of its powered-up mode */
@@ -91,6 +98,8 @@ extern "C" {
 #define VS_HIT_EVADED 4u
 #define VS_HIT_OUT 8u     /* its life is over with this one */
 #define VS_HIT_KEPT 16u   /* time stands still for it: shown, nothing taken yet; one hit for all of them when time goes on */
+
+#define VS_HIT_CRUSHED 32u /* with VS_HIT_GUARDED: its guard had no strength left, it opens */
 
 #define VS_REACT_STAGGER 0u
 #define VS_REACT_LAUNCH 1u
@@ -120,13 +129,17 @@ typedef struct { uint32_t id, busy; float clip_s, charge; float velocity[3], fac
                  float boost[2], boost_s, sense_s; /* blows and shots multiplied by, how long still; how long it still evades */
                  uint32_t aloft, away; /* aloft 1: a scene holds its height too, its feet are not put on the ground; away 1: the scene has it out of sight */
                  float life, life_most; uint32_t out, thrown; /* thrown 1: sent off, 2: in another's scene, 3: down */ float dealt; uint32_t pressed;
-                 uint32_t stopped; float stop_s; /* time stands still, 1: by it, 2: for it; for how long still */ } VsActorOut;
+                 uint32_t stopped; float stop_s; /* time stands still, 1: by it, 2: for it; for how long still */
+                 float guard, guard_most; /* the strength its guard has left, of how much (0: none) */
+                 float spares, spares_most; /* its spare stocks, apart from the others */ } VsActorOut;
+typedef struct { uint32_t id, actor, set, what, clip; float clip_s; float at[3], facing[3]; } VsHelper; /* vs_name kinds 7 and 0, in `set` */
 typedef struct { uint32_t slot, why; float energy, stocks; uint32_t powered, target, running; uint8_t name[48], kind[16]; } VsTechnique;
 typedef struct {
     uint32_t size; uint64_t tick, state_hash;
     uint32_t actor_count; const VsActorOut* actors;
     uint32_t command_count; const VsCommand* commands;
     uint32_t projectile_count; const VsProjectile* projectiles;
+    uint32_t helper_count; const VsHelper* helpers;
 } VsOutput;
 typedef struct { uint32_t size; uint64_t steps; float mean_us, most_us; } VsPerf;
 
@@ -142,9 +155,10 @@ VS_SIZE(VsTarget, 40);
 VS_SIZE(VsInput, 48);
 VS_SIZE(VsCommand, 64);
 VS_SIZE(VsProjectile, 40);
-VS_SIZE(VsActorOut, 152);
+VS_SIZE(VsActorOut, 168);
+VS_SIZE(VsHelper, 48);
 VS_SIZE(VsTechnique, 92);
-VS_SIZE(VsOutput, 72);
+VS_SIZE(VsOutput, 88);
 VS_SIZE(VsPerf, 24);
 
 uint32_t vs_api_version(void);

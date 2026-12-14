@@ -1,4 +1,4 @@
-# ViceSoulsRuntime: movesets (API 10)
+# ViceSoulsRuntime: movesets (API 11)
 
 The runtime knows no character. A host gives it movesets as TOML (`vs_load`), then each pass the buttons, the hands, the
 aim and the targets (`vs_step`); it answers with commands: play a clip, a projectile leaves, someone is hit, the body is
@@ -169,6 +169,51 @@ lasts = 150        # frames after which it weighs more and more; again: frames b
 - `trades = true` on an action: its blow, met by another such one of an actor that faces it, hurts nobody and begins the exchange.
 - Pushes: strike, ki, volley and dodge pressed again and again, or a quarter turn of the stick. A pilot pushes by its level.
 - `VS_COMMAND_TRADE` once a step: the share, then won, lost or given up. Nobody else's blow touches either of them meanwhile.
+
+## The STORM family: on foot, in combos, with helpers (API 11, all optional)
+
+Nothing here is a mode: a moveset uses what it needs.
+
+```toml
+[energy]
+name = "CHAKRA"              # the words a host's gauges say (`vs_name` kind 5: 0 this, 1 `stocks_name`, 2 `spares_name`)
+spares_name = "SUBSTITUTION"
+spares_most = 4              # spare stocks, apart from the energy and its stocks; spares_start (all of them), spares_gain (a second)
+[guard]                      # a guard that wears out
+most = 300                   # a guarded blow takes its whole damage from it
+regen = 100                  # a second, once nothing has struck it for `after_s`
+after_s = 1.0
+```
+
+- `spares = 1` on an action: what it takes of them. None left: `VS_WHY_SPARES`. A substitution is a link `press` of the action
+  of being hurt, to one with `spares`, `untouched` and a `blink`.
+- The guard worn to nothing: link `struck` with `hard = true`, `VS_HIT_CRUSHED` on the hit, and it is whole again after that.
+- `under = 0.4` on a link or a technique: only with that share of its life left or less (`VS_WHY_LIFE`). The host's own life says
+  nothing: then it always can.
+- `leap = [up, out]` (m/s; `out` where the stick asks) on an action: it leaves the ground. `air = true`: it goes on as it was in
+  the air. Both fall by `falls` (and `slows`) and take the links `ground` and `wall`; not with `flung`, which is the other's doing.
+- `{ at = 59, do = "form", form = "name" }`: it becomes another form (`VS_COMMAND_FORM`, kind 6), whose moveset the host gives it.
+  Each form's techniques say which others it can reach and at what price: a graph, not a ladder.
+
+### Helpers: doubles, summons
+
+```toml
+[helper.double]
+comes = "appears"            # clip, comes_frames; the same for does / does_frames (asked for) and goes / goes_frames
+comes_frames = 12
+runs = "runs"                # it goes to the target at `pace` m/s, to `arm` metres of it; without `runs` it stays where it came
+does = "one"
+does_frames = 20
+blows = [{ at = 8, blow = "double" }]  # in `does`; `around = 4.0`: all who are this near, not only its target
+rounds = 2                   # how often it does it
+life = 1                     # 0: nothing touches it; else it is a target (`VS_TARGET_HELPER`) and a blow can undo it
+lasts = 6.0                  # seconds at most
+most = 4                     # of this kind for one actor, 48 in all
+```
+
+- `{ at = 12, do = "call", helper = "double", right = 1.2, ahead = 0 }` on an action. `VS_COMMAND_CALL`, then each step
+  `VsOutput.helpers` says where each one is and what it plays; `VS_COMMAND_GONE` (`extra` 1: undone by a blow).
+- Its blows are its caller's: same combo, same hit. Nobody locks on to it. While time is stopped for its caller it stays as it is.
 
 `pilot`: who presses the buttons. 0 the host, then the runtime's own: stands still, guards, strikes only, fights. `level`: 0 to 1.
 A pilot presses buttons and asks techniques by slot, nothing more: same costs, same frames, same refusals. Same inputs, same fight.

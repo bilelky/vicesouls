@@ -557,20 +557,20 @@ fn the_player_s_movesets_play() {
     }
 }
 
-/// Where a Stand stands before its user at `at` for `him`: as near as its fists ask, two metres from its user at most.
-fn stand_before(at: [f32; 3], him: [f32; 3]) -> [f32; 3] {
+/// Where a Stand stands before its user at `at` for `him`: as near as its fists ask, `most` metres from its user.
+fn stand_before(at: [f32; 3], him: [f32; 3], most: f32) -> [f32; 3] {
     let d = [him[0] - at[0], him[1] - at[1]];
     let far = d[0].hypot(d[1]).max(0.01);
-    let go = (far - 1.2).clamp(0.4, 2.0) / far;
+    let go = (far - 1.2).clamp(0.4, most) / far;
     [at[0] + d[0] * go, at[1] + d[1] * go, at[2]]
 }
 
-/// [`play`], his Stand before him: as near the first of `targets` as its fists ask, two metres from him at most.
-fn with_stand(r: &Run, passes: u64, held: impl Fn(u64) -> u32, targets: &[VsTarget]) -> Vec<(u64, VsCommand)> {
+/// [`play`], his Stand before him: as near the first of `targets` as its fists ask, `most` metres from him.
+fn with_stand(r: &Run, passes: u64, held: impl Fn(u64) -> u32, targets: &[VsTarget], most: f32) -> Vec<(u64, VsCommand)> {
     let (mut out, mut before, mut at) = (vec![], 0, [0.0f32; 3]);
     for n in 0..passes {
         let h = held(n);
-        let other = stand_before(at, targets[0].at);
+        let other = stand_before(at, targets[0].at, most);
         let o = r.step(STEP_NS, &[VsActorIn { pressed: h & !before, at, other, other_radius: 0.4, flags: VS_ACTOR_GROUNDED, ..goku(h) }], &[], targets);
         before = h;
         (0..3).for_each(|k| at[k] += o.actors[0].velocity[k] / 60.0);
@@ -584,13 +584,15 @@ fn with_stand(r: &Run, passes: u64, held: impl Fn(u64) -> u32, targets: &[VsTarg
 fn stands(text: &str, who: &str) {
     let hits = |all: &[(u64, VsCommand)]| all.iter().filter(|c| c.1.kind == VS_COMMAND_HIT).count();
     let him = [man(7, [0.0, 3.0, 0.0])];
+    // How far its Stand goes is the host's to know (`stand.toml`): one that has a blow from nine metres goes that far.
+    let most = if text.lines().filter_map(|l| l.strip_prefix("arm = ")?.parse::<f32>().ok()).fold(0.0, f32::max) > 6.0 { 10.0 } else { 2.0 };
     let run = || {
         let r = Run::new();
         assert_eq!(r.load(1, text), VS_OK);
         r
     };
     let r = run();
-    let fight = with_stand(&r, 900, |n| if n % 10 < 3 && n < 600 { STRIKE } else { 0 }, &him);
+    let fight = with_stand(&r, 900, |n| if n % 10 < 3 && n < 600 { STRIKE } else { 0 }, &him, most);
     let seen = clips(&r, &fight);
     for step in 1..=5 {
         assert!(seen.contains(&format!("rush_{step}")), "{who}: step {step}, {seen:?}");
@@ -598,11 +600,11 @@ fn stands(text: &str, who: &str) {
     assert!(hits(&fight) > 8, "{who}");
     for (button, held) in [(STRIKE, 20), (KI, 3), (KI, 20), (VS_BUTTON_VOLLEY, 120)] {
         let r = run();
-        let all = with_stand(&r, 420, |n| if n < held { button } else { 0 }, &him);
+        let all = with_stand(&r, 420, |n| if n < held { button } else { 0 }, &him, most);
         // A blow that lands, or a shot that leaves (GOJO, SUKUNA: what it does where it ends is the host's to tell).
         let fired = all.iter().any(|c| c.1.kind == VS_COMMAND_FIRE);
-        assert!(hits(&all) > 0 || fired, "{who}: {button} for {held}");
-        assert_eq!(has(&r).busy, 0, "{who}: {button} for {held} never ends");
+        assert!(hits(&all) > 0 || fired, "{who}: {button} for {held}: {:?}", clips(&r, &all));
+        assert_eq!(has(&r).busy, 0, "{who}: {button} for {held} never ends: {:?}", clips(&r, &all));
     }
     does_its_techniques(text, who);
 }
@@ -710,7 +712,7 @@ fn does_its_techniques(text: &str, file: &str) {
             let (mut plays, mut hits, mut host, mut cues, mut free) = (Vec::new(), Vec::new(), 0, 0, None);
             for n in 0..1_800u64 {
                 let hurt = if n == 260 { VS_ACTOR_STRUCK } else { 0 };
-                let other = stand_before(at, him);
+                let other = stand_before(at, him, 2.0);
                 let o = r.step(STEP_NS, &[VsActorIn { at, other, other_radius: if stands { 0.4 } else { 0.0 }, flags: flags | hurt, ask: if n == 30 { slot + 1 } else { 0 }, ..goku(if n < 40 { charge } else { 0 }) }], &[], &[man(7, him)]);
                 let a = o.actors[0];
                 (0..3).for_each(|k| at[k] += a.velocity[k] / 60.0);
@@ -970,7 +972,7 @@ fn defends(text: &str, file: &str) {
 fn the_header_has_the_version() {
     let h = include_str!("../include/vicesouls_runtime.h");
     assert!(h.contains(&format!("#define VS_API_VERSION {VS_API_VERSION}u")));
-    for (name, size) in [("VsCreate", size_of::<VsCreate>()), ("VsActorIn", size_of::<VsActorIn>()), ("VsContact", size_of::<VsContact>()), ("VsTarget", size_of::<VsTarget>()), ("VsInput", size_of::<VsInput>()), ("VsCommand", size_of::<VsCommand>()), ("VsProjectile", size_of::<VsProjectile>()), ("VsActorOut", size_of::<VsActorOut>()), ("VsOutput", size_of::<VsOutput>()), ("VsPerf", size_of::<VsPerf>()), ("VsTechnique", size_of::<VsTechnique>())] {
+    for (name, size) in [("VsCreate", size_of::<VsCreate>()), ("VsActorIn", size_of::<VsActorIn>()), ("VsContact", size_of::<VsContact>()), ("VsTarget", size_of::<VsTarget>()), ("VsInput", size_of::<VsInput>()), ("VsCommand", size_of::<VsCommand>()), ("VsProjectile", size_of::<VsProjectile>()), ("VsActorOut", size_of::<VsActorOut>()), ("VsOutput", size_of::<VsOutput>()), ("VsPerf", size_of::<VsPerf>()), ("VsTechnique", size_of::<VsTechnique>()), ("VsHelper", size_of::<VsHelper>())] {
         assert!(h.contains(&format!("VS_SIZE({name}, {size})")), "{name}: {size}");
     }
 }

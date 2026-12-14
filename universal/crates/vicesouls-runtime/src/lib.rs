@@ -122,6 +122,9 @@ pub unsafe extern "C" fn vs_name(instance: *mut c_void, set: u32, kind: u32, ind
             2 => m.action_names.get(index as usize),
             3 => host(),
             4 => m.cues.get(index as usize),
+            5 => m.words.get(index as usize),
+            6 => m.forms.get(index as usize),
+            7 => m.helper_names.get(index as usize),
             _ => None,
         };
         let Some(name) = found else { return VS_BAD_ARGUMENT };
@@ -176,6 +179,8 @@ pub unsafe extern "C" fn vs_step(instance: *mut c_void, dt_ns: u64, input: *cons
             commands: i.sim.commands.as_ptr(),
             projectile_count: i.sim.projectiles_out.len() as u32,
             projectiles: i.sim.projectiles_out.as_ptr(),
+            helper_count: i.sim.helpers_out.len() as u32,
+            helpers: i.sim.helpers_out.as_ptr(),
         };
     }));
     if done.is_err() {
