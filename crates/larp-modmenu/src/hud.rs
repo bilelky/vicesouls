@@ -56,6 +56,8 @@ pub struct Seen {
     pub sense_s: f32,
     /// How he goes when it is not on foot (`FLYING`...); empty: on foot.
     pub state: String,
+    /// What his moveset calls his energy, his stocks, his spare ones (empty: as ever).
+    pub words: [String; 3],
 }
 
 /// The one he fights, as the runtime has it.
@@ -74,6 +76,8 @@ pub struct Rival {
     pub its: (u32, f32),
     /// The fight is over: whether he won.
     pub won: Option<bool>,
+    /// What its moveset calls its energy, its stocks, its spare ones (empty: as ever).
+    pub words: [String; 3],
 }
 
 #[derive(Default)]
@@ -543,11 +547,25 @@ fn gauges(page: &mut Page, g: &Gauges, seen: &Seen, refused: Option<u64>, clock:
         let part = if g.free { 1.0 } else { (t.stocks - i as f32).clamp(0.0, 1.0) };
         page.rect(at, y2 - side / 2.0, side * part, side, 3.0 * s, if part >= 0.999 { STOCK } else { [255, 146, 44, 120] });
     }
+    // After them those of another kind (substitutions), round, with their word; the strength of his guard under the bars.
+    let after = x + most as f32 * (side + 5.0 * s) + if most > 0 { 10.0 * s } else { 0.0 };
+    let spares = (t.spares_most as u32).min(8);
+    for i in 0..spares {
+        let at = after + i as f32 * (side + 5.0 * s);
+        page.rect(at, y2 - side / 2.0, side, side, side / 2.0, KI_NONE);
+        let part = if g.free { 1.0 } else { (t.spares - i as f32).clamp(0.0, 1.0) };
+        page.rect(at, y2 - side / 2.0 + side * (1.0 - part), side, side * part, side / 2.0 * part, if part >= 0.999 { WHITE } else { GREY });
+    }
+    if t.guard_most > 0.0 && t.guard < t.guard_most {
+        let left = share(t.guard / t.guard_most);
+        page.rect(x, y + 28.0 * s, w, 3.0 * s, 1.5 * s, KI_NONE);
+        page.rect(x, y + 28.0 * s, w * left, 3.0 * s, 1.5 * s, if left < 0.3 { RED } else { WHITE });
+    }
     let pw = 150.0 * s;
     let px = x + w - pw;
     page.rect(px, y2 - 2.5 * s, pw, 5.0 * s, 2.5 * s, KI_NONE);
     page.rect(px, y2 - 2.5 * s, pw * share(t.power), 5.0 * s, 2.5 * s, GOLD);
-    let said = if t.powered { format!("MAX POWER {:.0}", t.power_s.ceil()) } else if t.recharging { "KI".into() } else { String::new() };
+    let said = if t.powered { format!("MAX POWER {:.0}", t.power_s.ceil()) } else if t.recharging { gauge_name(&seen.words).to_owned() } else { String::new() };
     page.text(px - 8.0 * s, y2, 14.0, Side::Right, &said, if t.powered { GOLD } else { KI_LIGHT });
     if g.free {
         page.endless(x + w + 18.0 * s, y + 18.5 * s, 14.0, KI_LIGHT);
@@ -575,6 +593,17 @@ fn gauges(page: &mut Page, g: &Gauges, seen: &Seen, refused: Option<u64>, clock:
     if seen.techniques.iter().any(|t| t.kind == "ultimate" && t.why & !why::BUSY == 0) {
         page.text(x + w, y3, 14.0, Side::Right, "ULTIMATE READY", GOLD);
     }
+}
+
+/// What his gauge is called.
+pub fn gauge_name(words: &[String; 3]) -> &str {
+    if words[0].is_empty() { "KI" } else { &words[0] }
+}
+
+/// What a refusal says, in the words of his own moveset.
+pub fn in_words(line: &str, words: &[String; 3]) -> String {
+    let line = if words[0].is_empty() { line.to_owned() } else { line.split(' ').map(|w| if w == "KI" { &words[0] } else { w }).collect::<Vec<_>>().join(" ") };
+    if words[2].is_empty() { line } else { line.replace("NO STOCK LEFT", &format!("NO {} LEFT", words[2])) }
 }
 
 /// How long why something was refused is said, and how long the panel takes to come or go (ms).
@@ -733,7 +762,7 @@ fn drawing(g: &Gauges, seen: &Seen, refused: Option<(u64, &str)>, open: f32, sig
     let size = (width as f32, height as f32);
     let s = scale(width, height);
     let mut page = Page { s, fade: 1.0, out: Vec::new() };
-    gauges(&mut page, g, seen, refused.filter(|r| r.1.contains("KI")).map(|r| r.0), clock, size);
+    gauges(&mut page, g, seen, refused.filter(|r| r.1.contains(gauge_name(&seen.words))).map(|r| r.0), clock, size);
     if let Some((ms, line)) = refused.filter(|r| r.0 < SAID_MS && !r.1.is_empty()) {
         page.fade = ((SAID_MS - ms) as f32 / 400.0).min(1.0);
         let y = size.1 - 178.0 * s;
@@ -816,6 +845,7 @@ pub fn sample_of(width: u32, height: u32, signs: Option<&str>, free: bool, of: O
         sense_s: 580.0,
         state: "FLYING  24 M".into(),
         old: false,
+        words: Default::default(),
     };
     let mut note = (50, "METEOR CRASH : NO TARGET");
     if let Some((name, moves)) = of {
@@ -827,7 +857,14 @@ pub fn sample_of(width: u32, height: u32, signs: Option<&str>, free: bool, of: O
         seen.techniques = table["technique"].as_array().expect("techniques").iter().map(|x| t(of(x, "slot") as u32, &says(x, "name"), &says(x, "kind"), of(x, "energy") / 1000.0, of(x, "stocks"), x.get("powered").is_some(), x.get("target").is_some(), 0)).collect();
         note = (50, "");
     }
-    let tank = Tank { energy: 72.0, energy_most: 100.0, stocks: 2.5, stocks_most: 6.0, power: 0.4, ..Default::default() };
+    let mut tank = Tank { energy: 72.0, energy_most: 100.0, stocks: 2.5, stocks_most: 6.0, power: 0.4, ..Default::default() };
+    if let Some(table) = of.and_then(|o| o.1.parse::<toml::Table>().ok()) {
+        let of = |t: &str, k: &str| table.get(t).and_then(|t| t.get(k));
+        let number = |t: &str, k: &str| of(t, k).and_then(|v| v.as_float().or(v.as_integer().map(|i| i as f64))).unwrap_or(0.0) as f32;
+        seen.words = ["name", "stocks_name", "spares_name"].map(|k| of("energy", k).and_then(|v| v.as_str()).unwrap_or("").to_owned());
+        (tank.spares_most, tank.guard_most) = (number("energy", "spares_most"), number("guard", "most"));
+        (tank.spares, tank.guard) = (tank.spares_most * 0.625, tank.guard_most * 0.6);
+    }
     let signs = match signs {
         Some("xbox") => Signs::Xbox,
         Some("keyboard") => Signs::Keyboard,
@@ -913,7 +950,7 @@ mod tests {
     #[test]
     fn the_other_fighter_s_gauges_say_its_life_by_bars_and_stay_in_the_picture() {
         let tank = Tank { energy: 60_000.0, energy_most: 100_000.0, stocks: 2.5, stocks_most: 5.0, ..Default::default() };
-        let of = |life, won| Rival { name: "GOKU  SUPER SAIYAN 4".into(), life, life_most: 40_000.0, tank, state: "GUARD".into(), metres: 12.0, his: (14, 5_230.0), its: (3, 900.0), won };
+        let of = |life, won| Rival { name: "GOKU  SUPER SAIYAN 4".into(), life, life_most: 40_000.0, tank, state: "GUARD".into(), words: Default::default(), metres: 12.0, his: (14, 5_230.0), its: (3, 900.0), won };
         for (w, h) in [(640u32, 360u32), (1920, 1080), (3440, 1440)] {
             for life in [0.0, 1.0, 10_000.0, 25_000.0, 40_000.0, f32::NAN] {
                 for s in rival(&of(life, (life == 0.0).then_some(true)), 0, w, h) {
@@ -965,11 +1002,19 @@ mod tests {
         assert!(s.seen.techniques[0].name == "d" && !s.seen.old);
     }
 
+    #[test]
+    fn a_moveset_of_its_own_words_is_read_in_them() {
+        let (none, own) = (<[String; 3]>::default(), ["CHAKRA", "SEAL", "SUBSTITUTION"].map(String::from));
+        assert_eq!((gauge_name(&none), gauge_name(&own)), ("KI", "CHAKRA"));
+        assert_eq!((in_words("X : NO KI", &none), in_words("KICK : NO KI", &own)), ("X : NO KI".into(), "KICK : NO CHAKRA".into()));
+        assert_eq!(in_words("X : NO STOCK LEFT", &own), "X : NO SUBSTITUTION LEFT");
+    }
+
     /// The gauges as boxes in a file (`LARP_HUD_OUT`), for a picture of them outside the game.
     #[test]
     fn the_gauges_as_a_file() {
         let Some(out) = std::env::var_os("LARP_HUD_OUT") else { return };
-        let of = |life, energy, stocks, power, powered, recharging| Gauges { life, tank: Tank { energy, energy_most: 100.0, stocks, stocks_most: 6.0, power, powered, recharging, power_s: 0.0 }, free: false };
+        let of = |life, energy, stocks, power, powered, recharging| Gauges { life, tank: Tank { energy, energy_most: 100.0, stocks, stocks_most: 6.0, power, powered, recharging, ..Default::default() }, free: false };
         let states = [("au depart", of(1.0, 40.0, 0.4, 0.0, false, false), None), ("recharge", of(0.8, 72.0, 1.5, 0.0, false, true), None), ("puissance maximale", of(0.6, 100.0, 2.2, 0.7, true, false), None), ("trop peu de ki", of(0.2, 12.0, 3.0, 0.0, false, false), Some(50))];
         let mut text = String::new();
         for (name, g, refused) in states {

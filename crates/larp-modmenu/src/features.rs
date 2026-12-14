@@ -1023,6 +1023,11 @@ pub fn goku_nodes() -> Option<std::sync::Arc<crate::nodes::Nodes>> {
     crate::nodes::of(std::path::Path::new(&bt3_form_path(goku_shown())?))
 }
 
+/// What the player's form is drawn with, for a second body of his ([`crate::scene::Scene::puppets`]).
+pub fn goku_model() -> Option<u32> {
+    look_of(goku_shown()).map(|i| crate::props::LOOKS + i as u32)
+}
+
 /// The look form `i` is drawn with now (an index for [`gojo_look_path`]), if its model is there.
 pub(crate) fn look_of(i: usize) -> Option<usize> {
     let first = GOJO_LOOKS.len() + SUKUNA_LOOKS.len();

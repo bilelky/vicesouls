@@ -32,7 +32,7 @@ pub struct Things {
     files: Vec<String>,
     /// His shots shown as one of them, by their names in the moveset.
     thrown: HashMap<String, u32>,
-    held: HashMap<String, Way>,
+    held: HashMap<String, Vec<Way>>,
 }
 
 fn rows(t: [f32; 4]) -> [[f32; 3]; 3] {
@@ -69,7 +69,9 @@ impl Things {
             let seen = list(p.get("seen")).and_then(|s| s.try_into().ok()).ok_or_else(|| format!("held.{what}.seen"))?;
             let steps: Option<Vec<Step>> = p.get("steps").and_then(|v| v.as_array()).into_iter().flatten().map(|s| list(Some(s))?.try_into().ok()).collect();
             let steps = steps.filter(|s| !s.is_empty() && s.windows(2).all(|w| w[0][0] < w[1][0])).ok_or_else(|| format!("held.{what}.steps"))?;
-            out.held.insert(what.clone(), Way { file: its, scene: p.get("on").and_then(|v| v.as_str()) == Some("scene"), seen, steps });
+            // "knives 2": one more while the same movement runs.
+            let whose = what.split_once(' ').map_or(what.as_str(), |(w, _)| w);
+            out.held.entry(whose.to_owned()).or_default().push(Way { file: its, scene: p.get("on").and_then(|v| v.as_str()) == Some("scene"), seen, steps });
         }
         Ok(out)
     }
@@ -80,8 +82,8 @@ impl Things {
     }
 
     /// What he has while `what` runs.
-    pub fn held(&self, what: &str) -> Option<&Way> {
-        self.held.get(what)
+    pub fn held(&self, what: &str) -> &[Way] {
+        self.held.get(what).map_or(&[], |w| w.as_slice())
     }
 }
 
@@ -177,7 +179,10 @@ steps = [[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], [1.0, 0.0, 3.0, 2.0, 0.0, 0.0
     fn what_he_holds_is_before_him_whichever_way_he_looks() {
         let t = Things::parse(TEXT).unwrap();
         assert_eq!((t.shot("knife"), t.shot("tap")), (Some(0), None));
-        let w = t.held("heavy").unwrap();
+        let [w] = t.held("heavy") else { panic!("one") };
+        assert!(t.held("far").is_empty());
+        let two = TEXT.replace("[held.heavy]", "[held.\"heavy 2\"]") + &TEXT[TEXT.find("[held").unwrap()..];
+        assert_eq!(Things::parse(&two).unwrap().held("heavy").len(), 2, "in both hands");
         // Half way: 2 m before him, a metre up. He looks to +x.
         let (_, m) = w.placed(0, 500.0, [10.0, 20.0, 5.0], [1.0, 0.0, 0.0]).unwrap();
         for (a, b) in [m[0][3], m[1][3], m[2][3]].iter().zip([12.0, 20.0, 6.0]) {

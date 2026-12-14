@@ -419,6 +419,9 @@ pub static HIS: Player = Player::new(crate::features::goku_nodes);
 pub static RIVAL: Player = Player::new(crate::battle::nodes);
 /// Their Stands ([`crate::stands`]): the player's, the other's.
 pub static STANDS: [Player; 2] = [Player::new(crate::stands::his), Player::new(crate::stands::its)];
+/// The bodies they call: four of the player's, four of the other's, each drawn with its caller's own model.
+pub const CALLED_EACH: usize = 4;
+pub static CALLED: [[Player; CALLED_EACH]; 2] = [[const { Player::new(crate::features::goku_nodes) }; CALLED_EACH], [const { Player::new(crate::battle::nodes) }; CALLED_EACH]];
 
 impl Player {
     pub const fn new(nodes: fn() -> Option<Arc<crate::nodes::Nodes>>) -> Player {

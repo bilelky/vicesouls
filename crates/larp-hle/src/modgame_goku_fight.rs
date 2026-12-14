@@ -735,6 +735,7 @@ impl Fight {
         charge_quiet();
         self.scene_over();
         stand::clear(0);
+        called::clear(0);
         things::clear(0);
         stop::ends(now);
         cards::release(cards::SHOT);
@@ -1612,7 +1613,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                 let worth = slot.is_some() || why & !why::BUSY != 0 || button & DODGE != 0;
                 if worth {
                     let what = name.clone().unwrap_or_else(|| if button & DODGE != 0 { "DASH".into() } else { String::new() });
-                    hud::refuse(&if what.is_empty() { why::said(why).to_owned() } else { format!("{what} : {}", why::said(why)) });
+                    hud::refuse(&hud::in_words(&if what.is_empty() { why::said(why).to_owned() } else { format!("{what} : {}", why::said(why)) }, &answer.words));
                     tracing::info!(button, ?name, why, said = why::said(why), needs, has = answer.tank.energy, "mod menu: GOKU, refused");
                 }
             }
@@ -1654,6 +1655,9 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                     tracing::info!(?end, share, "mod menu: GOKU, the exchange of blows is over");
                 }
             }
+            Said::Called { at, .. } | Said::Gone { at, .. } => lines(at, f.front, now),
+            // No fighter's files ask for it yet: the form stays, and it is said.
+            Said::Form(name) => tracing::warn!(name, "mod menu: GOKU, a form asked by its moveset that nothing gives"),
             Said::Weak(on) => {
                 if on {
                     hud::refuse("WEAKENED UNTIL FULL KI");
@@ -1749,7 +1753,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         mark(p, now, orbs);
         follow(c, at, p, camera_now(f.view), dt_ms as f32 / 1000.0);
     }
-    let seen = hud::Seen { form: fighters::form(form).name.to_owned(), boost_s: answer.boost_s, sense_s: answer.sense_s, techniques: answer.techniques, locked: foe.map(|(_, p)| len3(sub3(p, at))), combo: answer.combo, state: flight_said(c, dashes(f)), old: false };
+    let seen = hud::Seen { form: fighters::form(form).name.to_owned(), boost_s: answer.boost_s, sense_s: answer.sense_s, techniques: answer.techniques, locked: foe.map(|(_, p)| len3(sub3(p, at))), combo: answer.combo, state: flight_said(c, dashes(f)), old: false, words: answer.words.clone() };
     f.tank(answer.tank, seen, form, at, c, now);
     if f.busy {
         clips::seek(answer.clip_ms);
@@ -1792,6 +1796,8 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         let what = f.clip.clone();
         let user = stand::User { who: 0, form, at: me, front, what: moves_of(&what).filter(|_| f.busy), ms: answer.clip_ms as f32, foe: foe.map(|x| x.1).or(near), gone: broken || gone() };
         stand_seen(stand::step(user, now), 0, form, now);
+        let style = forms::form(form).map_or(String::new(), |f| f.style.clone());
+        called::step(0, &style, if broken || gone() { &[] } else { &answer.helpers }, now);
         stop::step(c, me, now);
         // Told a little before, so that the colours come back on it.
         if let Some((by, role)) = stop::soon(now) {

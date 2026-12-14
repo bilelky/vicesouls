@@ -78,8 +78,8 @@ const MOST_GUARDS: usize = 8;
 // burst threw some 80 drops and bits (05/12 night; 8 x 104 x 6 400 bytes of constants, 5.3 MB); 320 for GOKU's
 // particles (12/12: the San Andreas effects engine keeps up to 200 of them, larp-modmenu fx.rs).
 const MOST_ORBS: usize = 320;
-/// The draws of one recording at most: the characters, the glows, the rigid models (24) and SUKUNA's puppets (4).
-const MOST_EXTRAS: usize = MOST_PROPS + 4;
+/// The draws of one recording at most: the characters, the glows, the rigid models (24) and the bodies of ours.
+const MOST_EXTRAS: usize = MOST_PROPS + larp_modmenu::scene::PUPPETS;
 /// The rigid models: SUKUNA's, and what the two who fight throw.
 const MOST_PROPS: usize = 24;
 /// The tile a glowing sphere's vertices carry: drawn emissive, in the colour its draw gives (bone row 3).
@@ -1604,7 +1604,7 @@ impl InScene {
                     let before = prev_skeletons.get(k).map_or((s, turned), |b| (b, prev_turned.get(k).and_then(|t| t.as_ref())));
                     actors.push((None, (s, turned), before));
                 }
-                for (k, (id, s)) in scene.puppets.iter().enumerate().take(4) {
+                for (k, (id, s)) in scene.puppets.iter().enumerate().take(larp_modmenu::scene::PUPPETS) {
                     if let Some(Some(own)) = self.props.get(id) {
                         let turned = scene.puppets_turned.get(k).and_then(|t| t.as_ref());
                     let before = self.prev_puppets.get(k).filter(|p| p.0 == *id).map_or((s, turned), |p| (&p.1, self.prev_puppets_turned.get(k).and_then(|t| t.as_ref())));

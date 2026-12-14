@@ -18,7 +18,7 @@ pub(super) fn shot(form: usize, shot: &str) -> Option<u32> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn step<'a>(who: usize, form: usize, what: Option<&str>, ms: f32, at: [f32; 3], front: [f32; 3], scene: Option<([f32; 3], [f32; 3])>, shots: impl Iterator<Item = &'a Ball>, now: u64) {
     let mut all: Vec<Placed> = shots.filter_map(|b| held::flying(form, b.thing?, b.at, b.way)).collect();
-    if let Some(w) = held::of(form).zip(what).and_then(|(t, what)| t.held(what)) {
+    for w in held::of(form).zip(what).map_or(&[][..], |(t, what)| t.held(what)) {
         let told = if w.scene { scene } else { Some((at, front)) };
         all.extend(told.and_then(|(p, way)| {
             let flat = norm3([way[0], way[1], 0.0]);

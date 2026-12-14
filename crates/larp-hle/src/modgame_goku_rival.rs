@@ -349,6 +349,7 @@ pub(super) fn end() {
     battle::rises(None);
     PLAYER.clear();
     stand::clear(1);
+    called::clear(1);
     things::clear(1);
     curse::clear();
     hud::set_rival(None);
@@ -753,7 +754,8 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
                 // Left over the ground, by a throw or a scene: it stays up there.
                 r.flies = r.over_the_ground(c) > fight::HIGH;
             }
-            Said::Carry { .. } | Said::Lock { .. } | Said::Refused { .. } | Said::Technique { .. } | Said::Untouched | Said::Weak(_) | Said::Trade { .. } => {}
+            Said::Carry { .. } | Said::Lock { .. } | Said::Refused { .. } | Said::Technique { .. } | Said::Untouched | Said::Weak(_) | Said::Trade { .. } | Said::Form(_) => {}
+            Said::Called { at, .. } | Said::Gone { at, .. } => fight::lines(at, r.front, now),
         }
     }
     r.busy &= answer.busy;
@@ -904,6 +906,7 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
     // Its Stand, for him.
     let user = stand::User { who: 1, form: r.form, at: r.at, front: r.front, what: fight::moves_of(&r.clip).filter(|_| r.busy), ms: answer.clip_ms as f32, foe: Some(him), gone: r.away.is_some() || r.over.is_some() };
     fight::stand_seen(stand::step(user, now), 1, r.form, now);
+    called::step(1, &r.style, if r.away.is_some() || r.over.is_some() { &[] } else { &answer.helpers }, now);
     things::step(1, r.form, fight::moves_of(&r.clip).filter(|_| r.busy), answer.clip_ms as f32, r.at, r.front, r.origin, r.shots.iter().map(|s| &s.ball), now);
     // The end, then its gauges.
     if r.over.is_none() && (answer.out || his.2) {
@@ -932,6 +935,7 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
         his: (his.0, his.1),
         its: (answer.combo, answer.dealt),
         won: r.over.map(|o| o.1),
+        words: answer.words,
     }));
 }
 

@@ -108,7 +108,14 @@ pub(super) use rival::puppet;
 /// Their Stands, and time stopped.
 #[path = "modgame_goku_stand.rs"]
 mod stand;
-pub(super) use stand::puppets as stands;
+/// The bodies the two who fight are followed by: their Stands, those they have called.
+pub(super) fn stands() -> Vec<(u32, larp_modmenu::clips::Skeleton, Option<larp_modmenu::scene::Turned>)> {
+    let mut all = stand::puppets();
+    all.extend(called::puppets());
+    all
+}
+#[path = "modgame_goku_called.rs"]
+mod called;
 /// What they hold and throw.
 #[path = "modgame_goku_things.rs"]
 mod things;

@@ -103,14 +103,18 @@ pub mod why {
     pub const BUSY: u32 = 32;
     pub const MISSING: u32 = 64;
     pub const BLOCKED: u32 = 128;
+    pub const SPARES: u32 = 256;
+    pub const LIFE: u32 = 512;
 
     /// The one thing to say of `why`: what nothing can change first, what passes by itself last.
     pub fn said(why: u32) -> &'static str {
-        const ALL: [(u32, &str); 8] = [
+        const ALL: [(u32, &str); 10] = [
             (MISSING, "NOT MADE YET"),
             (POWER, "MAXIMUM POWER NEEDED"),
             (STOCKS, "NOT ENOUGH STOCKS"),
             (ENERGY, "NOT ENOUGH KI"),
+            (SPARES, "NO STOCK LEFT"),
+            (LIFE, "TOO MUCH LIFE LEFT"),
             (TARGET, "NO TARGET"),
             (FAR, "TARGET TOO FAR"),
             (BLOCKED, "OBSTACLE"),
@@ -170,6 +174,11 @@ pub enum Said {
     Hit { ball: Option<u32>, target: u64, damage: f32, push: f32, react: React, at: V3, way: V3, taken: Option<Taken>, kept: bool },
     /// Time stands still for all but this one, for so long; 0: it goes on.
     Stop { seconds: f32 },
+    /// A helper came, or is gone (`struck`: by a blow).
+    Called { what: String, at: V3 },
+    Gone { at: V3, struck: bool },
+    /// He becomes another form, by its name in the files.
+    Form(String),
     /// The body is his again.
     Over,
     /// What a button, or the technique of a slot, asks is not done ([`why`]).
@@ -248,6 +257,22 @@ pub struct Tank {
     pub recharging: bool,
     /// Seconds left of the powered-up mode.
     pub power_s: f32,
+    /// Stocks of another kind (a fighter's substitutions), the strength his guard has left; each of how much (0: none).
+    pub spares: f32,
+    pub spares_most: f32,
+    pub guard: f32,
+    pub guard_most: f32,
+}
+
+/// A body one of them has called: which of his moveset's, its clip and how far into it, where.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Helper {
+    pub id: u32,
+    pub what: String,
+    pub clip: String,
+    pub clip_ms: f32,
+    pub at: V3,
+    pub facing: V3,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -294,6 +319,9 @@ pub struct Answer {
     pub pressed: u32,
     pub stopped: Stopped,
     pub stop_s: f32,
+    pub helpers: Vec<Helper>,
+    /// What his moveset calls his energy, his stocks, his spare ones (empty: as ever).
+    pub words: [String; 3],
 }
 
 /// What a technique the adapter does itself asks of him.

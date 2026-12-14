@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 /// How long a scene stays drawable after it was written.
 pub const FRESH: Duration = Duration::from_millis(250);
 
+/// The most bodies of ours in a picture besides the characters' own: the one he fights, two Stands, those the two call (14/12).
+pub const PUPPETS: usize = 12;
+
 /// The floats of one of [`Scene::orbs`].
 pub const ORB_FLOATS: usize = 16;
 /// The looks of an orb, after the anime (the player's pictures and the Hollow Purple clip, 04/12): BLUE a white-hot
@@ -557,7 +560,7 @@ pub struct Scene {
     pub cards: Vec<crate::vfx::Quad>,
     /// SUKUNA's rigid models (11/12): each an index of [`crate::props::PROPS`] and its matrix (world).
     pub props: Vec<crate::props::Placed>,
-    /// Characters of ours with no character of the title under them (Mahoraga): an index of
+    /// Characters of ours with no character of the title under them, [`PUPPETS`] at most (Mahoraga): an index of
     /// [`crate::props::PROPS`] (a skinned model) and its joints (world).
     pub puppets: Vec<(u32, [[f32; 3]; JOINTS.len()])>,
     /// For each of `puppets`, as [`Scene::turned`] (the list short: none).
