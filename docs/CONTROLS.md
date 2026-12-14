@@ -41,6 +41,7 @@ On a PlayStation pad: X is Square, Y Triangle, A Cross, B Circle, LT L2, RT R2, 
 
 The commands are SON GOKU's. The techniques' panel (the key left of 1, or LT) says what each character's 1 to 5 are.
 For JOTARO and DIO, 4 stops time and 5 calls the Stand or sends it back; Shift+C changes the look.
+Guard just as a blow lands: the Stand pushes the attacker off, for 20 000 of energy.
 
 ## GOJO SATORU
 

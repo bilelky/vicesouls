@@ -6,9 +6,11 @@
 - On the same engine: VEGETA, seven forms; JOTARO KUJO and DIO, each with his Stand. Their files are not in the release either.
 - Stands: a second body that strikes, and that can be struck. Time stopped for everyone else, then set right again.
 - CUSTOM BATTLE: an opponent that follows the same rules.
+- The character is picked in the launcher, which remembers it: the game starts with him, and the menu is his alone. CUSTOM BATTLE still offers every other character whose files are there.
 - The menu is reorganised by what one wants to do, and says what each line is for.
 - KEYS, for every character. The key left of X and the walking keys follow the keyboard's layout.
 - Each character is installed apart. Before, all of them needed GOJO's model.
+- The card's pipelines are prepared in the background as the world loads: the first character picked no longer waits for them.
 - The menu's size and place are kept from one game to the next.
 - Made from Vodka v0.5.5.
 - The release no longer holds any character: see [CHARACTERS.md](CHARACTERS.md).

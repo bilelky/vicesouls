@@ -110,10 +110,17 @@ static class Program
             File.WriteAllText(args[1], error == null ? "OK " + r.Tag : "ERROR: " + error, new UTF8Encoding(false));
             return error == null ? 0 : 1;
         }
-        // --play: PLAY without the window (INSTALL's copy when needed, then the start), from the saved settings.
-        if (args.Length == 1 && args[0] == "--play")
+        // --play [character]: PLAY without the window (INSTALL's copy when needed, then the start), from the saved
+        // settings; the character named is the one played from then on ("menu": the whole menu).
+        if ((args.Length == 1 || args.Length == 2) && args[0] == "--play")
         {
             var s = Settings.Load();
+            if (args.Length == 2)
+            {
+                s.WholeMenu = args[1] == "menu";
+                if (!s.WholeMenu) s.Character = args[1].ToLowerInvariant();
+                s.Save();
+            }
             string error;
             var plan = Launch.MakePlan(s, out error);
             if (plan != null) error = Launch.Install(s) ?? Launch.Start(plan);
@@ -131,6 +138,7 @@ static class Program
         // --shot <dir>: draw the window and the options into main.png and options.png (checking the layout).
         if (args.Length == 2 && args[0] == "--shot")
         {
+            Settings.Quiet = true;
             using (var w = new MainWindow())
             {
                 w.Show();
@@ -191,6 +199,12 @@ class Settings
     public string EmulatorDir = "";
     public string GameExe = "";
     public string Look = "bandeau";
+    /// The character played (his folder's name): the game's menu is made for him alone, and he is played by himself.
+    public string Character = "";
+    /// The menu of those who make the mod instead: every character and every tool.
+    public bool WholeMenu;
+    /// The pictures of the window (--shot): nothing written.
+    public static bool Quiet;
     public string Console = "";
     /// "" automatic (the Vodka profile's, else the screen's for Series X), "screen", or "WxH".
     public string Resolution = "";
@@ -227,6 +241,8 @@ class Settings
                 case "emulator": s.EmulatorDir = v; break;
                 case "game": s.GameExe = v; break;
                 case "look": s.Look = v; break;
+                case "character": s.Character = v; break;
+                case "whole_menu": s.WholeMenu = v == "1"; break;
                 case "console": s.Console = v; break;
                 case "resolution": s.Resolution = v; break;
                 case "data": s.DataDir = v; break;
@@ -243,12 +259,15 @@ class Settings
 
     public void Save()
     {
+        if (Quiet) return;
         var lines = new[]
         {
             "build=" + (Build == Build.Darner ? "darner" : "vodka"),
             "emulator=" + EmulatorDir,
             "game=" + GameExe,
             "look=" + Look,
+            "character=" + Character,
+            "whole_menu=" + (WholeMenu ? "1" : "0"),
             "console=" + Console,
             "resolution=" + Resolution,
             "data=" + DataDir,
@@ -405,6 +424,8 @@ static class Files
 class Character
 {
     public string Folder, Name, Pick, Info;
+    /// Still being made: never the one picked by itself.
+    public bool Draft;
     /// His models' names and what to write under their previews.
     public string[][] Shots;
 
@@ -416,40 +437,41 @@ static class Characters
 {
     public static string Root { get { return Path.Combine(Settings.Here, "characters"); } }
 
+    /// The one played: the one picked, else the first that is ready; none when no character is installed.
+    public static Character Chosen(Settings s)
+    {
+        var there = All().Where(c => c.There).ToList();
+        return there.FirstOrDefault(c => c.Folder == s.Character) ?? there.FirstOrDefault(c => !c.Draft) ?? there.FirstOrDefault();
+    }
+
     public static List<Character> All()
     {
-        const string keys = "   (change the keys: F4, SETTINGS)";
+        const string alone = "In the game, F4 opens his menu: powers, keys, CUSTOM BATTLE.\r\n";
         return new List<Character>
         {
             new Character { Folder = "gojo", Name = "GOJO SATORU", Shots = new string[0][],
-                Pick = "Click a look to start with it (GOJO LOOK in the menu switches in game)",
-                Info = "In game: F4, then CHARACTERS > GOJO SATORU.    {LEFT} Blue   X Red   C Hollow Purple\r\n" +
-                    "V Teleport   F2 Infinity   (+ Shift and Ctrl for the stronger ones)" + keys },
+                Pick = "Click a look to start with it (LOOK in his menu switches in game)",
+                Info = alone + "{LEFT} Blue   X Red   C Hollow Purple   V Teleport   F2 Infinity   (Shift and Ctrl: the stronger ones)" },
             new Character { Folder = "sukuna", Name = "RYOMEN SUKUNA",
                 Shots = new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-megumi-white", "Megumi" }, new[] { "sukuna-kimono", "Kimono" } },
-                Pick = "His looks: SUKUNA LOOK in the menu picks one in game",
-                Info = "In game: F4, then CHARACTERS > SUKUNA.   {LEFT} Dismantle   X Cleave   C Flame Arrow\r\n" +
-                    "Shift+C Malevolent Shrine   V Teleport" + keys },
+                Pick = "His looks: LOOK in his menu picks one",
+                Info = alone + "{LEFT} Dismantle   X Cleave   C Flame Arrow   Shift+C Malevolent Shrine   V Teleport" },
             new Character { Folder = "goku", Name = "SON GOKU",
                 Shots = new[] { new[] { "goku", "Base" }, new[] { "goku-ssj", "Super Saiyan" }, new[] { "goku-blue", "Blue" }, new[] { "goku-mui", "Ultra Instinct" } },
-                Pick = "His forms: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
-                Info = "In game: F4, then CHARACTERS > GOKU.   V Combo   {LEFT} Ki Blast   1 to 5 Techniques\r\n" +
-                    "Shift+C Transform   Shift+V Flight   B Recharge" + keys },
+                Pick = "His forms: his menu, or TRANSFORM in game, picks one",
+                Info = alone + "V Combo   {LEFT} Ki Blast   1 to 5 Techniques   Shift+C Transform   Shift+V Flight   B Recharge" },
             new Character { Folder = "vegeta", Name = "VEGETA",
                 Shots = new[] { new[] { "vegeta", "Base" }, new[] { "vegeta-ssj", "Super Saiyan" }, new[] { "vegeta-evo", "Blue Evolution" }, new[] { "vegeta-ego", "Ultra Ego" } },
-                Pick = "His forms: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
-                Info = "In game: F4, then CHARACTERS > VEGETA.   V Combo   {LEFT} Ki Blast   1 to 5 Techniques\r\n" +
-                    "Shift+C Transform   Shift+V Flight   B Recharge" + keys },
-            new Character { Folder = "jotaro", Name = "JOTARO KUJO",
+                Pick = "His forms: his menu, or TRANSFORM in game, picks one",
+                Info = alone + "V Combo   {LEFT} Ki Blast   1 to 5 Techniques   Shift+C Transform   Shift+V Flight   B Recharge" },
+            new Character { Folder = "jotaro", Draft = true, Name = "JOTARO KUJO",
                 Shots = new[] { new[] { "jotaro", "Stardust Crusaders" }, new[] { "jotaro-2", "Sand, with a scarf" }, new[] { "jotaro-3", "Violet" }, new[] { "jotaro-6", "Without his coat" } },
-                Pick = "His looks: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
-                Info = "In game: F4, then CHARACTERS > JOTARO.   V Combo   1 to 4 Techniques   5 Star Platinum\r\n" +
-                    "Shift+C Look   Shift+V Flight   B Recharge" + keys },
-            new Character { Folder = "dio", Name = "DIO",
+                Pick = "His looks: his menu, or the TRANSFORM key in game, picks one",
+                Info = alone + "V Combo   1 to 4 Techniques   5 Star Platinum   Shift+C Look   Shift+V Flight   B Recharge" },
+            new Character { Folder = "dio", Draft = true, Name = "DIO",
                 Shots = new[] { new[] { "dio", "Stardust Crusaders" }, new[] { "dio-4", "With a red cape" }, new[] { "dio-3", "Purple feathers" }, new[] { "dio-7", "Dark blue straps" } },
-                Pick = "His looks: TRANSFORMATIONS in the menu, or TRANSFORM in game, picks one",
-                Info = "In game: F4, then CHARACTERS > DIO.   V Combo   1 to 4 Techniques   5 The World\r\n" +
-                    "Shift+C Look   Shift+V Flight   B Recharge" + keys },
+                Pick = "His looks: his menu, or the TRANSFORM key in game, picks one",
+                Info = alone + "V Combo   1 to 4 Techniques   5 The World   Shift+C Look   Shift+V Flight   B Recharge" },
         };
     }
 }
@@ -506,7 +528,10 @@ static class Launch
         v[prefix + "MOD_CHARACTERS"] = Characters.Root;
         if (Characters.All().Any(c => c.There)) v[prefix + "MOD_MODELS"] = "1";
         else notes.Add("characters\\: no character installed, the menu opens, with nobody to play.");
-        // The characters' keys, chosen in the menu in game (GOJO SATORU > KEYS): kept here, beside vicesouls.ini.
+        // The menu made for the one picked; without it, the whole menu.
+        var chosen = Characters.Chosen(s);
+        if (chosen != null && !s.WholeMenu) v[prefix + "MOD_CHARACTER"] = chosen.Folder;
+        // The characters' keys, chosen in the menu in game (KEYS): kept here, beside vicesouls.ini.
         if (prefix == "LARP_") v[prefix + "MOD_KEYS"] = Path.Combine(Settings.Here, "vicesouls-keys.toml");
         string models = Path.Combine(Files.ModDir, "models");
         string[] keys = { "MOD_MODEL", "MOD_MODEL_EYES", "MOD_MODEL_REAL", "MOD_MODEL_TSHIRT" };
@@ -1482,7 +1507,7 @@ class MainWindow : Form
         var list = new Panel { BackColor = Card };
         list.SetBounds(24, 88, 230, 508);
         Controls.Add(list);
-        var head = new Label { Text = "CHARACTERS", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+        var head = new Label { Text = "CHOOSE YOUR CHARACTER", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
         head.SetBounds(14, 10, 200, 20);
         list.Controls.Add(head);
         // Every character installed (`characters\\<name>\\models`), each apart from the others.
@@ -1500,8 +1525,9 @@ class MainWindow : Form
             buttons.Add(button);
             y += 54;
         }
-        var soon = new Label { Text = shown.Count == 0 ? "None installed" : "More characters coming soon", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Italic) };
-        soon.SetBounds(14, y + 4, 200, 20);
+        var soon = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 9f),
+            Text = shown.Count == 0 ? "None installed" : "You play the one picked here.\r\n\r\nIn the game, CUSTOM BATTLE lets you fight any of the others." };
+        soon.SetBounds(14, y + 8, 200, 100);
         list.Controls.Add(soon);
         list.AutoScroll = true;
 
@@ -1560,7 +1586,7 @@ class MainWindow : Form
                 his.Add(frame);
             }
         }
-        // One character shown at a time (all are in the game: the menu turns each on).
+        // The one shown is the one played, and remembered.
         Action<int> showCharacter = who =>
         {
             for (int i = 0; i < shown.Count; i++)
@@ -1572,13 +1598,15 @@ class MainWindow : Form
             name.Text = shown[who].Name;
             pick.Text = shown[who].Pick;
             info.Text = shown[who].Info.Replace("{LEFT}", LeftOfX());
+            if (s.Character != shown[who].Folder) { s.Character = shown[who].Folder; s.Save(); }
+            Refresh_();
         };
         for (int i = 0; i < shown.Count; i++)
         {
             int who = i;
-            buttons[i].Click += delegate { showCharacter(who); };
+            buttons[i].Click += delegate { if (!busy) showCharacter(who); };
         }
-        if (shown.Count > 0) showCharacter(0);
+        if (shown.Count > 0) showCharacter(Math.Max(0, shown.FindIndex(c => c.Folder == Characters.Chosen(s).Folder)));
         else
         {
             name.Text = "NO CHARACTER";
@@ -1587,7 +1615,7 @@ class MainWindow : Form
         }
         info.ForeColor = Dim;
         info.Font = new Font("Segoe UI", 9f);
-        info.SetBounds(16, 302, 494, 40);
+        info.SetBounds(16, 300, 494, 50);
         right.Controls.Add(info);
 
         step.SetBounds(16, 352, 494, 40);
@@ -1718,7 +1746,8 @@ class MainWindow : Form
     void Refresh_()
     {
         bool installed = Launch.Installed(s);
-        big.Text = installed ? "PLAY" : "INSTALL";
+        var who = s.WholeMenu ? null : Characters.Chosen(s);
+        big.Text = !installed ? "INSTALL" : who == null ? "PLAY" : "PLAY AS " + who.Name;
         if (!busy)
         {
             if (!Files.HasBuild(build)) { step.Text = "This package has no vicesouls build (" + Files.OurExeName(build) + "): extract the whole zip."; step.ForeColor = Red; }
@@ -1846,14 +1875,14 @@ class OptionsDialog : Form
 {
     readonly Settings s;
     readonly ComboBox look = new ComboBox(), console = new ComboBox(), resolution = new ComboBox();
-    readonly CheckBox skip = new CheckBox(), close = new CheckBox(), universal = new CheckBox();
+    readonly CheckBox skip = new CheckBox(), close = new CheckBox(), universal = new CheckBox(), whole = new CheckBox();
     readonly TextBox emu = new TextBox(), game = new TextBox(), data = new TextBox(), cache = new TextBox();
 
     public OptionsDialog(Settings settings)
     {
         s = settings;
         Text = "vicesouls: Options";
-        ClientSize = new Size(640, 504);
+        ClientSize = new Size(640, 532);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = false;
         StartPosition = FormStartPosition.CenterParent;
@@ -1897,6 +1926,11 @@ class OptionsDialog : Form
         close.SetBounds(16, y, 360, 24);
         Controls.Add(close);
         y += 28;
+        whole.Text = "Whole menu in game: every character and every tool (for those who make the mod)";
+        whole.Checked = s.WholeMenu;
+        whole.SetBounds(16, y, 600, 24);
+        Controls.Add(whole);
+        y += 28;
         // Both ways in the package: the universal one (VISE plugin, the player's own Vodka) can be chosen.
         if (vodka && Files.HasUniversal() && File.Exists(Files.Source(Build.Vodka)))
         {
@@ -1906,10 +1940,10 @@ class OptionsDialog : Form
             Controls.Add(universal);
         }
         var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = MainWindow.Accent, ForeColor = MainWindow.Bg };
-        ok.SetBounds(420, 458, 96, 32);
+        ok.SetBounds(420, 486, 96, 32);
         ok.Click += delegate { Save_(); };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat };
-        cancel.SetBounds(526, 458, 96, 32);
+        cancel.SetBounds(526, 486, 96, 32);
         Controls.AddRange(new Control[] { ok, cancel });
         AcceptButton = ok;
         CancelButton = cancel;
@@ -1966,6 +2000,7 @@ class OptionsDialog : Form
         s.EmulatorDir = emu.Text.Trim().Trim('"');
         s.GameExe = game.Text.Trim().Trim('"');
         s.CloseAfterStart = close.Checked;
+        s.WholeMenu = whole.Checked;
         if (universal.Parent != null) s.Universal = universal.Checked;
     }
 }
