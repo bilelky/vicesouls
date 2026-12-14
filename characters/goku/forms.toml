@@ -1,0 +1,106 @@
+# Made by tools/providers/bt3_forms.py from the player's own files. Local: never published.
+# From his modded copy of the game: god, blue, ui, mui.
+schema = 1
+
+[adapt]
+npc_points = 3000
+
+[form.base]
+style = "base"
+moves = "moves/base.toml"
+guard = "gk_base_guard"
+hover = "gk_base_hover"
+dash = 32.8
+fly = 12.2
+kame = { clips = "gk_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 6730, push = 22.2, warp = false }
+blast = 18.0
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 60000 }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 2 }, to_ssj3 = { stocks = 3 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }
+ball = 7.0
+
+[form.ssj]
+style = "ssj"
+moves = "moves/ssj.toml"
+guard = "gk_ssj_guard"
+hover = "gk_ssj_hover"
+dash = 35.3
+fly = 12.5
+kame = { clips = "gk_ssj_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 7090, push = 22.2, warp = false }
+instant = { clips = "gk_ssj_instant", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 14183, push = 22.2, warp = true, wide = 1.6, far = 150.0, blast = 20.0 }
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 60000 }, instant = { ki = 100000, powered = true }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }
+
+[form.ssj2]
+style = "ssj2"
+moves = "moves/ssj2.toml"
+guard = "gk_ssj2_guard"
+hover = "gk_ssj2_hover"
+dash = 37.8
+fly = 12.5
+kame = { clips = "gk_ssj2_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 7460, push = 22.2, warp = false }
+superkame = { clips = "gk_ssj2_superkame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 138.9, damage = 17732, push = 22.2, warp = false, wide = 1.8, far = 160.0, blast = 24.0 }
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 80000, powered = true }, superkame = { ki = 80000, powered = true }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }
+
+[form.ssj3]
+style = "ssj3"
+moves = "moves/ssj3.toml"
+guard = "gk_ssj3_guard"
+hover = "gk_ssj3_hover"
+dash = 40.0
+fly = 12.8
+kame = { clips = "gk_ssj3_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 7820, push = 22.2, warp = false }
+blast = 26.0
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 60000 }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }
+
+[form.ssj4]
+style = "ssj4"
+moves = "moves/ssj4.toml"
+guard = "gk_ssj4_guard"
+hover = "gk_ssj4_hover"
+dash = 37.8
+fly = 13.9
+kame = { clips = "gk_ssj4_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 138.9, damage = 7730, push = 22.2, warp = false }
+blast = 28.0
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 60000 }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }
+
+[form.god]
+style = "god"
+moves = "moves/god.toml"
+guard = "gk_god_guard"
+hover = "gk_god_hover"
+dash = 35.3
+fly = 12.5
+kame = { clips = "gk_god_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 8640, push = 22.2, warp = false }
+blast = 30.0
+costs = { kame = { ki = 40000 }, spirit_bomb = { ki = 80000, powered = true }, superkame = { ki = 40000 }, instant = { ki = 40000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }
+
+[form.blue]
+style = "blue"
+moves = "moves/blue.toml"
+guard = "gk_blue_guard"
+hover = "gk_blue_hover"
+dash = 31.9
+fly = 12.5
+kame = { clips = "gk_blue_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 8640, push = 22.2, warp = false }
+superkame = { clips = "gk_blue_superkame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 138.9, damage = 29448, push = 22.2, warp = false, wide = 2.2, far = 180.0, blast = 34.0 }
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 100000, powered = true }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 2 }, to_mui = { stocks = 3 } }
+
+[form.ui]
+style = "ui"
+moves = "moves/ui.toml"
+guard = "gk_ui_guard"
+hover = "gk_ui_hover"
+dash = 32.8
+fly = 12.2
+kame = { clips = "gk_ui_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 6000, push = 22.2, warp = false }
+blast = 38.0
+costs = { kame = { ki = 40000 }, spirit_bomb = { ki = 80000, powered = true }, superkame = { ki = 40000 }, instant = { ki = 40000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }
+
+[form.mui]
+style = "mui"
+moves = "moves/mui.toml"
+guard = "gk_mui_guard"
+hover = "gk_mui_hover"
+dash = 35.3
+fly = 12.5
+kame = { clips = "gk_mui_kame", held = true, charge_ms = 2000, full_scale = 1.5, beam_ms = 2000, speed = 111.1, damage = 8640, push = 22.2, warp = false }
+blast = 44.0
+costs = { kame = { ki = 40000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 40000 }, instant = { ki = 40000 }, teleport = { ki = 20000 }, to_ssj = { stocks = 1 }, to_ssj2 = { stocks = 1 }, to_ssj3 = { stocks = 1 }, to_ssj4 = { stocks = 1 }, to_god = { stocks = 1 }, to_blue = { stocks = 1 }, to_ui = { stocks = 1 }, to_mui = { stocks = 1 } }

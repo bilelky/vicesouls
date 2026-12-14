@@ -1,0 +1,364 @@
+# Made by bt3_sounds.py from the player's own game. Private: never published.
+schema = 2
+
+[sound.technique_start]
+files = ["combat/043.wav"]
+family = "effects"
+gain = 1.0
+
+[sound.kame_gather]
+files = ["{style}/{lang}/bank/045.wav"]
+family = "beams"
+gain = 1.0
+after = 183
+after_in = { ssj4 = 233, god = 83, blue = 217, ui = 217, mui = 217 }
+
+[sound.kame_cry]
+files = ["{style}/{lang}/lines/087.wav"]
+family = "voices"
+gain = 1.0
+after = 67
+after_in = { ssj4 = 83, god = 50 }
+
+[sound.kame_beam]
+files = ["{style}/{lang}/bank/046.wav"]
+family = "beams"
+gain = 1.0
+after = 200
+after_in = { god = 267 }
+
+[sound.superkame_gather]
+files = ["{style}/{lang}/bank/053.wav"]
+family = "beams"
+gain = 1.0
+styles = ["ssj2", "blue"]
+after = 83
+
+[sound.superkame_cry]
+files = ["{style}/{lang}/lines/092.wav"]
+family = "voices"
+gain = 1.0
+styles = ["ssj2", "blue"]
+after = 50
+
+[sound.superkame_beam]
+files = ["{style}/{lang}/bank/054.wav"]
+family = "beams"
+gain = 1.0
+styles = ["ssj2", "blue"]
+after = 267
+
+[sound.instant_gather]
+files = ["{style}/{lang}/bank/053.wav"]
+family = "beams"
+gain = 1.0
+styles = ["ssj"]
+after = 67
+
+[sound.instant_cry]
+files = ["{style}/{lang}/lines/092.wav"]
+family = "voices"
+gain = 1.0
+styles = ["ssj"]
+after = 333
+
+[sound.instant_beam]
+files = ["{style}/{lang}/bank/054.wav"]
+family = "beams"
+gain = 1.0
+styles = ["ssj"]
+after = 383
+
+[sound.spirit_bomb_line]
+files = ["base/{lang}/lines/091.wav"]
+family = "voices"
+gain = 1.0
+after = 100
+
+[sound.spirit_bomb_throw_line]
+files = ["base/{lang}/lines/092.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.explosion]
+files = ["combat/071.wav"]
+family = "explosions"
+gain = 1.0
+
+[sound.explosion_small]
+files = ["combat/017.wav", "combat/027.wav"]
+family = "explosions"
+gain = 0.6
+
+[sound.explosion_big]
+files = ["combat/074.wav"]
+family = "explosions"
+gain = 1.0
+
+[sound.tech2_start]
+files = ["{style}/{lang}/bank/049.wav"]
+family = "beams"
+gain = 1.0
+
+[sound.tech2_go]
+files = ["{style}/{lang}/bank/050.wav"]
+family = "beams"
+gain = 1.0
+
+[sound.tech_beam]
+files = ["streams/8d3d.wav"]
+family = "beams"
+gain = 1.0
+styles = ["god", "blue", "ui", "mui"]
+
+[sound.rising]
+files = ["combat/044.wav"]
+family = "effects"
+gain = 1.0
+styles = ["god", "blue", "ui", "mui"]
+
+[sound.blown]
+files = ["combat/072.wav"]
+family = "impacts"
+gain = 1.0
+styles = ["god", "blue", "ui", "mui"]
+
+[sound.tech2_cry]
+files = ["{style}/{lang}/lines/089.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.tech2_last_cry]
+files = ["{style}/{lang}/lines/090.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.tech3_start]
+files = ["{style}/{lang}/bank/053.wav"]
+family = "beams"
+gain = 1.0
+
+[sound.tech3_go]
+files = ["{style}/{lang}/bank/054.wav"]
+family = "beams"
+gain = 1.0
+
+[sound.tech3_more]
+files = ["{style}/{lang}/bank/055.wav"]
+family = "beams"
+gain = 1.0
+
+[sound.tech3_last]
+files = ["{style}/{lang}/bank/056.wav"]
+family = "explosions"
+gain = 1.0
+
+[sound.tech3_cry]
+files = ["{style}/{lang}/lines/091.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.tech3_last_cry]
+files = ["{style}/{lang}/lines/092.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.support_cry]
+files = ["{style}/{lang}/lines/085.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.teleport_line]
+files = ["{style}/{lang}/lines/083.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.charge_start]
+files = ["combat/021.wav"]
+family = "charge"
+gain = 0.8
+
+[sound.charge_loop]
+files = ["combat/022.wav"]
+family = "charge"
+gain = 1.0
+
+[sound.charge_cry]
+files = ["{style}/{lang}/bank/035.wav"]
+family = "cries"
+gain = 1.0
+
+[sound.max_power]
+files = ["combat/023.wav"]
+family = "charge"
+gain = 1.0
+
+[sound.max_power_line]
+files = ["{style}/{lang}/lines/047.wav", "{style}/{lang}/lines/048.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.ki_shot]
+files = ["combat/015.wav", "combat/016.wav"]
+family = "effects"
+gain = 0.8
+
+[sound.ki_shot_cry]
+files = ["{style}/{lang}/bank/033.wav", "{style}/{lang}/bank/034.wav"]
+family = "cries"
+gain = 1.0
+
+[sound.charged_shot_start]
+files = ["combat/046.wav"]
+family = "effects"
+gain = 0.8
+
+[sound.charged_shot_line]
+files = ["{style}/{lang}/lines/080.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.swing]
+files = ["combat/000.wav", "combat/001.wav"]
+family = "impacts"
+gain = 0.5
+
+[sound.swing_heavy]
+files = ["combat/006.wav", "combat/007.wav", "combat/008.wav"]
+family = "impacts"
+gain = 0.6
+
+[sound.hit]
+files = ["combat/002.wav", "combat/003.wav"]
+family = "impacts"
+gain = 1.0
+
+[sound.hit_heavy]
+files = ["combat/073.wav"]
+family = "impacts"
+gain = 1.0
+
+[sound.hit_lift]
+files = ["combat/080.wav"]
+family = "impacts"
+gain = 1.0
+
+[sound.hit_slam]
+files = ["combat/078.wav"]
+family = "impacts"
+gain = 1.0
+
+[sound.attack_cry]
+files = ["{style}/{lang}/bank/022.wav", "{style}/{lang}/bank/023.wav", "{style}/{lang}/bank/024.wav", "{style}/{lang}/bank/025.wav"]
+family = "cries"
+gain = 1.0
+
+[sound.guarded]
+files = ["combat/004.wav", "combat/005.wav"]
+family = "impacts"
+gain = 1.0
+
+[sound.guarded_heavy]
+files = ["combat/012.wav", "combat/013.wav"]
+family = "impacts"
+gain = 1.0
+
+[sound.hurt_cry]
+files = ["{style}/{lang}/bank/000.wav", "{style}/{lang}/bank/001.wav", "{style}/{lang}/bank/002.wav", "{style}/{lang}/bank/003.wav", "{style}/{lang}/bank/004.wav", "{style}/{lang}/bank/005.wav"]
+family = "cries"
+gain = 1.0
+
+[sound.hurt_heavy_cry]
+files = ["{style}/{lang}/bank/006.wav", "{style}/{lang}/bank/007.wav", "{style}/{lang}/bank/008.wav", "{style}/{lang}/bank/009.wav"]
+family = "cries"
+gain = 1.0
+
+[sound.vanish]
+files = ["combat/032.wav"]
+family = "effects"
+gain = 1.0
+
+[sound.vanish_line]
+files = ["{style}/{lang}/lines/067.wav", "{style}/{lang}/lines/068.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.step]
+files = ["combat/030.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.dash]
+files = ["combat/028.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.dash_line]
+files = ["{style}/{lang}/lines/078.wav", "{style}/{lang}/lines/079.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.hop]
+files = ["combat/031.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.flight_up]
+files = ["combat/024.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.flight_fast]
+files = ["combat/028.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.flight_down]
+files = ["combat/026.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.landing]
+files = ["combat/048.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.landing_heavy]
+files = ["combat/037.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.landing_light]
+files = ["combat/051.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.recover]
+files = ["combat/033.wav"]
+family = "flight"
+gain = 1.0
+
+[sound.transform_start]
+files = ["combat/084.wav"]
+family = "effects"
+gain = 1.0
+
+[sound.transform_cry]
+files = ["{style}/{lang}/bank/036.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.transform_done]
+files = ["combat/083.wav"]
+family = "effects"
+gain = 1.0
+
+[sound.transform_line]
+files = ["{style}/{lang}/lines/076.wav"]
+family = "voices"
+gain = 1.0
+
+[sound.power_down]
+files = ["combat/076.wav"]
+family = "effects"
+gain = 1.0

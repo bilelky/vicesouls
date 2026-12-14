@@ -1,0 +1,50 @@
+# GOKU's settings, written by the menu (F4). Volumes in hundredths, 0 to 150; general is over all the others.
+[volume]
+general = 50
+voices = 100
+cries = 100
+effects = 100
+impacts = 100
+explosions = 100
+charge = 100
+auras = 100
+flight = 100
+beams = 100
+
+# How bright his aura is, in hundredths of the first game's: 10 to 150.
+[look]
+aura = 60
+
+[goku]
+ki = "free"
+charge = "strict"
+effects = "bt3"
+model = "bt3"
+sounds = "ja"
+controls = "sparking"
+symbols = "playstation"
+panel = "held"
+lock_camera = "follow"
+panel_recharges = "no"
+fast_flight = "l3"
+
+# A letter, a digit, F1 to F12, or 0x and the key's code. Read when the game starts.
+[keys]
+panel = "0xDE"
+special_1 = "1"
+special_2 = "2"
+ultimate = "3"
+support_1 = "4"
+support_2 = "5"
+lock = "T"
+lock_next = "Y"
+dash = "N"
+guard = "0xE2"
+fast_flight = "H"
+recharge = "B"
+
+# The techniques' panel: its left side and its bottom as shares of the picture, its size. Read when the game starts.
+[hud]
+panel_left = 0.02
+panel_bottom = 0.66
+size = 1.0

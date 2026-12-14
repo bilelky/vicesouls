@@ -1,0 +1,94 @@
+# Made by tools/providers/bt3_forms.py from the player's own files. Local: never published.
+# From his modded copy of the game: vbase, vssj, vssj2, vgod, vblue, vevo, vego.
+schema = 1
+
+[adapt]
+npc_points = 3000
+
+[form.vbase]
+style = "vbase"
+moves = "moves/vbase.toml"
+guard = "gk_vbase_guard"
+hover = "gk_vbase_hover"
+dash = 31.9
+fly = 12.5
+kame = { clips = "gk_vbase_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 5780, push = 22.2, warp = false }
+superkame = { clips = "gk_vbase_superkame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 13092, push = 22.2, warp = false, wide = 1.5, far = 150.0, blast = 18.0 }
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 80000, powered = true }, superkame = { ki = 80000, powered = true }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_vssj = { stocks = 1 }, to_vssj2 = { stocks = 2 }, to_vgod = { stocks = 3 }, to_vblue = { stocks = 3 }, to_vevo = { stocks = 1 }, to_vego = { stocks = 1 } }
+commands = { superkame = 2, spirit_bomb = 2, instant = 1, kiai = 1 }
+
+[form.vssj]
+style = "vssj"
+moves = "moves/vssj.toml"
+guard = "gk_vssj_guard"
+hover = "gk_vssj_hover"
+dash = 32.8
+fly = 13.1
+kame = { clips = "gk_vssj_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 7090, push = 22.2, warp = false }
+superkame = { clips = "gk_vssj_superkame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 17732, push = 22.2, warp = false, wide = 1.7, far = 150.0, blast = 22.0 }
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 100000, powered = true }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_vssj = { stocks = 1 }, to_vssj2 = { stocks = 1 }, to_vgod = { stocks = 1 }, to_vblue = { stocks = 1 }, to_vevo = { stocks = 1 }, to_vego = { stocks = 1 } }
+commands = { superkame = 2, spirit_bomb = 2, instant = 1, kiai = 3 }
+
+[form.vssj2]
+style = "vssj2"
+moves = "moves/vssj2.toml"
+guard = "gk_vssj2_guard"
+hover = "gk_vssj2_hover"
+dash = 31.9
+fly = 12.5
+kame = { clips = "gk_vssj2_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 6250, push = 22.2, warp = false }
+superkame = { clips = "gk_vssj2_superkame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 138.9, damage = 19280, push = 22.2, warp = false, wide = 2.0, far = 180.0, blast = 28.0 }
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 100000, powered = true }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_vssj = { stocks = 1 }, to_vssj2 = { stocks = 1 }, to_vgod = { stocks = 1 }, to_vblue = { stocks = 2 }, to_vevo = { stocks = 1 }, to_vego = { stocks = 1 } }
+commands = { superkame = 2, spirit_bomb = 2, instant = 1, kiai = 3 }
+
+[form.vgod]
+style = "vgod"
+moves = "moves/vgod.toml"
+guard = "gk_vgod_guard"
+hover = "gk_vgod_hover"
+dash = 31.9
+fly = 12.5
+kame = { clips = "gk_vgod_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 8640, push = 22.2, warp = false }
+superkame = { clips = "gk_vgod_superkame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 8800, push = 22.2, warp = false, fx = "tech2" }
+blast = 30.0
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 60000 }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_vssj = { stocks = 1 }, to_vssj2 = { stocks = 1 }, to_vgod = { stocks = 1 }, to_vblue = { stocks = 1 }, to_vevo = { stocks = 2 }, to_vego = { stocks = 3 } }
+ball = 3.0
+commands = { superkame = 2, spirit_bomb = 2, instant = 1 }
+
+[form.vblue]
+style = "vblue"
+moves = "moves/vblue.toml"
+guard = "gk_vblue_guard"
+hover = "gk_vblue_hover"
+dash = 37.8
+fly = 14.2
+kame = { clips = "gk_vblue_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 111.1, damage = 8640, push = 22.2, warp = false }
+superkame = { clips = "gk_vblue_superkame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 3000, speed = 138.9, damage = 27360, push = 22.2, warp = false, wide = 1.5, far = 180.0, blast = 36.0 }
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 100000, powered = true }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_vssj = { stocks = 1 }, to_vssj2 = { stocks = 1 }, to_vgod = { stocks = 1 }, to_vblue = { stocks = 1 }, to_vevo = { stocks = 1 }, to_vego = { stocks = 1 } }
+commands = { superkame = 2, spirit_bomb = 2, instant = 1, kiai = 3 }
+
+[form.vevo]
+style = "vevo"
+moves = "moves/vevo.toml"
+guard = "gk_vevo_guard"
+hover = "gk_vevo_hover"
+dash = 32.8
+fly = 13.9
+kame = { clips = "gk_vevo_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 138.9, damage = 8640, push = 22.2, warp = false }
+blast = 46.0
+costs = { kame = { ki = 40000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 40000 }, instant = { ki = 40000 }, teleport = { ki = 20000 }, to_vssj = { stocks = 1 }, to_vssj2 = { stocks = 1 }, to_vgod = { stocks = 1 }, to_vblue = { stocks = 1 }, to_vevo = { stocks = 1 }, to_vego = { stocks = 1 } }
+ball = 9.0
+commands = { superkame = 2, spirit_bomb = 2, instant = 1 }
+
+[form.vego]
+style = "vego"
+moves = "moves/vego.toml"
+guard = "gk_vego_guard"
+hover = "gk_vego_hover"
+dash = 37.8
+fly = 14.2
+kame = { clips = "gk_vego_kame", held = false, charge_ms = 500, full_scale = 1.0, beam_ms = 2000, speed = 138.9, damage = 8640, push = 22.2, warp = false }
+blast = 60.0
+costs = { kame = { ki = 60000 }, spirit_bomb = { ki = 100000, powered = true }, superkame = { ki = 60000 }, instant = { ki = 60000 }, teleport = { ki = 20000 }, to_vssj = { stocks = 1 }, to_vssj2 = { stocks = 1 }, to_vgod = { stocks = 1 }, to_vblue = { stocks = 1 }, to_vevo = { stocks = 1 }, to_vego = { stocks = 1 } }
+ball = 6.0
+commands = { superkame = 2, spirit_bomb = 2, instant = 1 }
