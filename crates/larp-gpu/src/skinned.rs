@@ -456,10 +456,178 @@ pub(crate) struct Atlas {
     pub high: u32,
     pub columns: u32,
     pub rows: u32,
+    /// The texels, row by row; then, once [`Vmdl::add_smaller`] has run, the same atlas at half its size, at a quarter...
     pub texels: Vec<u8>,
+    /// Whether the smaller ones are there.
+    pub smaller: bool,
+}
+
+/// No tile smaller than this (the shader's own rule, `sample_tile`): past it the pieces of a body run into each other.
+const LEAST_TILE: u32 = 16;
+
+/// Which texels of `atlas` the triangles show.
+fn shown_texels(atlas: &Atlas, vertices: &[u8], indices: &[u32]) -> Vec<bool> {
+    let (w, h) = (atlas.tile as i64, atlas.high as i64);
+    let wide = (atlas.tile * atlas.columns) as usize;
+    let mut shown = vec![false; wide * (atlas.high * atlas.rows) as usize];
+    let at = |i: u32| -> Option<(u8, [f32; 2])> {
+        let v = vertices.get(i as usize * VERTEX_BYTES..)?.get(..VERTEX_BYTES)?;
+        Some((v[40], [f32::from_le_bytes(v[32..36].try_into().ok()?) * w as f32, f32::from_le_bytes(v[36..40].try_into().ok()?) * h as f32]))
+    };
+    for t in indices.chunks_exact(3) {
+        let (Some((tile, a)), Some((_, b)), Some((_, c))) = (at(t[0]), at(t[1]), at(t[2])) else { continue };
+        if u32::from(tile) >= atlas.columns * atlas.rows || ![a, b, c].as_flattened().iter().all(|x| x.is_finite() && x.abs() < 1e6) {
+            continue;
+        }
+        let corner = ((u32::from(tile) % atlas.columns * atlas.tile) as usize, (u32::from(tile) / atlas.columns * atlas.high) as usize);
+        let mut put = |x: i64, y: i64| shown[(corner.1 + y.rem_euclid(h) as usize) * wide + corner.0 + x.rem_euclid(w) as usize] = true;
+        let low = |k: usize| (a[k].min(b[k]).min(c[k]) - 1.0).floor() as i64;
+        let most = |k: usize| (a[k].max(b[k]).max(c[k]) + 1.0).ceil() as i64;
+        let (x0, x1, y0, y1) = (low(0), most(0), low(1), most(1));
+        if x1 - x0 >= 2 * w || y1 - y0 >= 2 * h {
+            // A picture repeated over a large face: all of it is seen.
+            (0..h).for_each(|y| (0..w).for_each(|x| put(x, y)));
+            continue;
+        }
+        // Inside, or within a texel of an edge (the bilinear reads those beside).
+        let edges = [[a, b], [b, c], [c, a]].map(|[p, q]| {
+            let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+            (p, dx, dy, (dx * dx + dy * dy).sqrt())
+        });
+        let turn = if (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0.0 { -1.0 } else { 1.0 };
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                if edges.iter().all(|&(p, dx, dy, long)| turn * (dx * (py - p[1]) - dy * (px - p[0])) >= -long) {
+                    put(x, y);
+                }
+            }
+        }
+    }
+    shown
+}
+
+/// The atlas at half its size, what each texel weighs (0: shown by nothing) with it. The colours are averaged as light and by
+/// what is shown of them, the cut-outs' empty places left out: nothing of the ground between a body's pieces comes in.
+fn halved(texels: &[u8], weight: &[f32], wide: usize) -> (Vec<u8>, Vec<f32>) {
+    let high = weight.len() / wide;
+    let (w, h) = (wide / 2, high / 2);
+    let mut out = vec![0u8; w * h * 4];
+    let mut weights = vec![0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (mut light, mut seen, mut alpha, mut sum) = ([0f32; 3], 0f32, 0f32, 0f32);
+            let mut plain = [0f32; 3];
+            for at in [(2 * y) * wide + 2 * x, (2 * y) * wide + 2 * x + 1, (2 * y + 1) * wide + 2 * x, (2 * y + 1) * wide + 2 * x + 1] {
+                let t = &texels[at * 4..at * 4 + 4];
+                let s = weight[at];
+                let solid = s * f32::from(t[3]) / 255.0;
+                for k in 0..3 {
+                    let v = (f32::from(t[k]) / 255.0).powi(2);
+                    light[k] += v * solid;
+                    plain[k] += v / 4.0;
+                }
+                seen += solid;
+                alpha += f32::from(t[3]) * s;
+                sum += s;
+            }
+            let i = y * w + x;
+            let rgb = if seen > 1e-4 { light.map(|v| v / seen) } else { plain };
+            for k in 0..3 {
+                out[i * 4 + k] = (rgb[k].sqrt() * 255.0).round() as u8;
+            }
+            out[i * 4 + 3] = if sum > 0.0 { (alpha / sum).round() as u8 } else { 255 };
+            weights[i] = sum / 4.0;
+        }
+    }
+    // What nothing shows takes the colour of what is shown beside it: the bilinear reads it at the edges.
+    let before = out.clone();
+    for y in 0..h {
+        for x in 0..w {
+            if weights[y * w + x] > 0.0 {
+                continue;
+            }
+            let (mut sum, mut n) = ([0f32; 4], 0f32);
+            for (yy, xx) in (y.saturating_sub(1)..(y + 2).min(h)).flat_map(|yy| (x.saturating_sub(1)..(x + 2).min(w)).map(move |xx| (yy, xx))) {
+                if weights[yy * w + xx] > 0.0 {
+                    (0..4).for_each(|k| sum[k] += f32::from(before[(yy * w + xx) * 4 + k]));
+                    n += 1.0;
+                }
+            }
+            if n > 0.0 {
+                (0..4).for_each(|k| out[(y * w + x) * 4 + k] = (sum[k] / n).round() as u8);
+            }
+        }
+    }
+    (out, weights)
+}
+
+/// The share of a tile's shown texels that are not cut out, their alpha `times` as large.
+fn kept(texels: &[u8], weight: &[f32], wide: usize, corner: [usize; 2], size: [usize; 2], times: f32) -> f32 {
+    let (mut on, mut all) = (0f32, 0f32);
+    for y in corner[1]..corner[1] + size[1] {
+        for i in (y * wide + corner[0])..(y * wide + corner[0] + size[0]) {
+            all += weight[i];
+            on += if f32::from(texels[i * 4 + 3]) * times >= 127.5 { weight[i] } else { 0.0 };
+        }
+    }
+    on / all.max(1e-6)
+}
+
+impl Vmdl {
+    /// LOCAL (14/12, the player: SUKUNA and GOJO still twinkle, GOKU no longer): the atlas at smaller sizes after its own, for
+    /// the shader to read the one whose texels are as large as the picture's pixels. A character 3 m away has ten texels and
+    /// more under each pixel; read at the atlas's own size, another one came out at every picture. A body that is cel
+    /// shaded has flat colours and keeps its own way.
+    pub(crate) fn add_smaller(&mut self) {
+        // `LARP_MOD_MODELS_SMALLER=0`: without, as before.
+        if self.own.is_some() || std::env::var("LARP_MOD_MODELS_SMALLER").is_ok_and(|v| v.trim() == "0") {
+            return;
+        }
+        let Some(atlas) = self.atlas.as_mut().filter(|a| !a.smaller) else { return };
+        let shown = shown_texels(atlas, &self.vertices, &self.indices);
+        let mut weight: Vec<f32> = shown.into_iter().map(|s| s as u8 as f32).collect();
+        let (mut tile, mut high) = (atlas.tile, atlas.high);
+        let mut now = atlas.texels.clone();
+        let (columns, rows) = (atlas.columns, atlas.rows);
+        let tiles = |tile: u32, high: u32| (0..columns * rows).map(move |t| [(t % columns * tile) as usize, (t / columns * high) as usize]);
+        let first: Vec<f32> = tiles(tile, high).map(|c| kept(&now, &weight, (tile * columns) as usize, c, [tile as usize, high as usize], 1.0)).collect();
+        let mut all = Vec::new();
+        while tile % 2 == 0 && high % 2 == 0 && tile.min(high) >= 2 * LEAST_TILE {
+            (now, weight) = halved(&now, &weight, (tile * columns) as usize);
+            (tile, high) = (tile / 2, high / 2);
+            let wide = (tile * columns) as usize;
+            // Cut-outs (hair, lashes) keep the share they had: averaged, thin ones would go.
+            let mut written = now.clone();
+            for (corner, want) in tiles(tile, high).zip(&first) {
+                let size = [tile as usize, high as usize];
+                if *want > 0.999 || *want < 0.001 {
+                    continue;
+                }
+                let (mut low, mut most) = (0.25f32, 4.0f32);
+                for _ in 0..12 {
+                    let half = (low + most) / 2.0;
+                    if kept(&now, &weight, wide, corner, size, half) < *want { low = half } else { most = half }
+                }
+                for y in corner[1]..corner[1] + size[1] {
+                    for i in (y * wide + corner[0])..(y * wide + corner[0] + size[0]) {
+                        written[i * 4 + 3] = (f32::from(now[i * 4 + 3]) * most).round().min(255.0) as u8;
+                    }
+                }
+            }
+            all.extend_from_slice(&written);
+        }
+        atlas.smaller = !all.is_empty();
+        atlas.texels.extend_from_slice(&all);
+    }
 }
 
 impl Atlas {
+    /// Its columns as the shader takes them: with 4 096 times its rows where its smaller sizes follow.
+    pub(crate) fn across(&self) -> f32 {
+        (self.columns + if self.smaller { self.rows * 4096 } else { 0 }) as f32
+    }
+
     /// Its tiles' size as the shader takes it: the width, and 4 096 times the height of those that are not square.
     pub(crate) fn size(&self) -> f32 {
         (self.tile + if self.high == self.tile { 0 } else { self.high * 4096 }) as f32
@@ -537,7 +705,7 @@ impl Vmdl {
                 return Err("a vertex on a missing atlas tile".into());
             }
             at += 12 + bytes;
-            Some(Atlas { tile, high, columns, rows, texels })
+            Some(Atlas { tile, high, columns, rows, texels, smaller: false })
         } else {
             None
         };
@@ -1122,6 +1290,38 @@ mod tests {
         all[..body.len()].copy_from_slice(&body);
         larp_modmenu::scene::complete(&mut all).expect("a whole skeleton");
         all.to_vec()
+    }
+
+    /// An atlas of one tile, left half red and shown, right half bright green and shown by nothing, a cut-out in two columns of
+    /// every four: its smaller sizes hold no green, keep the cut-out's share, and stop at the least tile.
+    #[test]
+    fn the_smaller_atlases_hold_what_is_shown_only() {
+        let n = 64usize;
+        let texels: Vec<u8> = (0..n * n).flat_map(|i| if i % n < n / 2 { [255, 0, 0, if i % 4 < 2 { 255 } else { 0 }] } else { [0, 255, 0, 255] }).collect();
+        let vertex = |x: f32, y: f32| {
+            let mut v = vec![0u8; VERTEX_BYTES];
+            v[32..36].copy_from_slice(&x.to_le_bytes());
+            v[36..40].copy_from_slice(&y.to_le_bytes());
+            v
+        };
+        let edge = 0.5 - 2.0 / n as f32;
+        let vertices: Vec<u8> = [(0.0, 0.0), (edge, 0.0), (0.0, 1.0), (edge, 1.0)].iter().flat_map(|&(x, y)| vertex(x, y)).collect();
+        let atlas = Atlas { tile: n as u32, high: n as u32, columns: 1, rows: 1, texels, smaller: false };
+        let mut m = Vmdl { joints: vec![], segments: vec![], vertices, indices: vec![0, 1, 2, 2, 1, 3], atlas: Some(atlas), skel: None, turning: None, own: None };
+        m.add_smaller();
+        let a = m.atlas.as_ref().unwrap();
+        assert_eq!(a.texels.len(), 4 * (64 * 64 + 32 * 32 + 16 * 16));
+        assert_eq!(a.across(), 4097.0);
+        let level = &a.texels[4 * (64 * 64 + 32 * 32)..];
+        for y in 0..16 {
+            for x in 0..8 {
+                let t = &level[(y * 16 + x) * 4..][..4];
+                assert!(t[0] > 250 && t[1] == 0, "{x},{y}: {t:?}");
+            }
+        }
+        let before = a.texels.len();
+        m.add_smaller();
+        assert_eq!(m.atlas.unwrap().texels.len(), before, "once only");
     }
 
     #[test]

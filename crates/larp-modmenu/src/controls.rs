@@ -334,6 +334,21 @@ pub fn ready_in(ready: bool) {
     READY.store(if ready { clock() + 500 } else { 0 }, Ordering::Relaxed);
 }
 
+/// GOJO or SUKUNA worn, and the adapter's next step for him due: every 15 ms, as a fighter's (14/12, the player's session with
+/// SUKUNA: doing nothing, he was stepped every two seconds only. His panel, whose word holds half a second, never stood, its
+/// few words came and went, and what follows him, the walk on water first, did as they did).
+pub fn skin_due() -> bool {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    skin().is_some() && due(&NEXT, clock())
+}
+
+fn due(next: &AtomicU64, now: u64) -> bool {
+    now >= next.load(Ordering::Relaxed) && {
+        next.store(now + 15, Ordering::Relaxed);
+        true
+    }
+}
+
 /// On foot or flying, no weapon in his hands, as the adapter last said.
 pub fn unarmed() -> bool {
     READY.load(Ordering::Relaxed) > clock()
@@ -346,6 +361,15 @@ pub(crate) fn ready() -> Option<bool> {
         return Some(false);
     }
     (until > clock()).then_some(true)
+}
+
+/// [`ready`], kept for `ms` after the adapter's last yes: what is drawn does not go and come back with the title's pauses.
+pub(crate) fn ready_lately(ms: u64) -> bool {
+    ready().unwrap_or_else(|| kept(READY.load(Ordering::Relaxed), ms, clock()))
+}
+
+fn kept(until: u64, ms: u64, now: u64) -> bool {
+    until != 0 && now < until + ms
 }
 
 /// What was asked since the adapter last looked: a slot and one, the fight's presses ([`remote::DODGE`]...).
@@ -893,6 +917,16 @@ pub fn skin_parts(signs: Signs, skin: Skin) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GOJO and SUKUNA doing nothing are stepped as often as their panel's word needs (500 ms), and a pause of the title's does
+    /// not take it away; what says no does at once.
+    #[test]
+    fn a_costume_s_panel_stands_while_he_does_nothing() {
+        let next = AtomicU64::new(0);
+        let steps = (0..1_000u64).filter(|ms| due(&next, 5_000 + ms)).count();
+        assert!((60..=70).contains(&steps), "{steps} steps in a second");
+        assert!(kept(1_500, 700, 2_100) && !kept(1_500, 700, 2_200) && !kept(0, 700, 100));
+    }
 
     const BITS: PadBits = PadBits { up: 1, down: 2, left: 4, right: 8, l3: 0x40, r3: 0x80, lb: 0x100, rb: 0x200, a: 0x1000, b: 0x2000, x: 0x4000, y: 0x8000 };
 

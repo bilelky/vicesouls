@@ -100,7 +100,7 @@ cbuffer Draw : register(b0) {
     row_major float4x4 clip;       // relative to this camera -> clip (title's depth range)
     row_major float4x4 prev_clip;  // relative to the previous camera -> clip, the previous upscaling
     float4 jitter;                 // xy: the title's jitter as a clip offset; zw: render size
-    float4 look;                   // x: light scale, y: tile size, z: atlas columns, w: has an atlas (2: cel shaded)
+    float4 look;                   // x: light scale, y: tile size, z: atlas columns (+ 4096 x its rows: smaller sizes follow it), w: has an atlas (2: cel shaded)
     float4 copied;                 // x: row pitch of the colour's copy, yz: its size, w: has a copy
     // Eight a segment: its three rows now, its three rows at the picture before, its bind axis (unit) with its origin's
     // position along it, and its fitting (x: how much the part between its two joints is stretched, y: its bind length,
@@ -208,7 +208,7 @@ V vs(I i) {
     return v;
 }
 float4 texel(uint2 at) {
-    uint width = ((uint)look.y & 4095) * (uint)look.z;
+    uint width = ((uint)look.y & 4095) * ((uint)look.z & 4095);
     uint w = atlas.Load((at.y * width + at.x) * 4);
     return float4(w & 255, (w >> 8) & 255, (w >> 16) & 255, w >> 24) / 255.0;
 }
@@ -219,7 +219,7 @@ uint2 tile_size() {
 }
 float4 sample_tile(float2 uv, uint tile) {
     uint2 size = tile_size();
-    uint columns = (uint)look.z;
+    uint columns = ((uint)look.z & 4095);
     uint2 origin = uint2(tile % columns, tile / columns) * size;
     float2 f = frac(uv) * size - 0.5;
     float2 lo = floor(f);
@@ -229,6 +229,51 @@ float4 sample_tile(float2 uv, uint tile) {
     float4 top = lerp(texel(origin + uint2(a.x, a.y)), texel(origin + uint2(b.x, a.y)), t.x);
     float4 bottom = lerp(texel(origin + uint2(a.x, b.y)), texel(origin + uint2(b.x, b.y)), t.x);
     return lerp(top, bottom, t.y);
+}
+// One of the atlas's sizes (0: its own), bilinear.
+float4 sample_level(float2 uv, uint tile, uint level) {
+    uint2 size = tile_size();
+    uint columns = (uint)look.z & 4095, rows = (uint)look.z >> 12;
+    uint start = 0;
+    [loop] for (uint k = 0; k < level; k++) { start += size.x * columns * size.y * rows; size /= 2; }
+    uint width = size.x * columns;
+    uint2 origin = uint2(tile % columns, tile / columns) * size;
+    float2 f = frac(uv) * size - 0.5;
+    float2 lo = floor(f);
+    float2 t = f - lo;
+    uint2 a = (uint2)(((int2)lo + (int2)size) % (int2)size);
+    uint2 b = (a + 1) % size;
+    uint4 at = start + uint4((origin.y + a.y) * width + origin.x + a.x, (origin.y + a.y) * width + origin.x + b.x,
+                             (origin.y + b.y) * width + origin.x + a.x, (origin.y + b.y) * width + origin.x + b.x);
+    float4 c[4];
+    [unroll] for (uint i = 0; i < 4; i++) {
+        uint w = atlas.Load(at[i] * 4);
+        c[i] = float4(w & 255, (w >> 8) & 255, (w >> 16) & 255, w >> 24) / 255.0;
+    }
+    return lerp(lerp(c[0], c[1], t.x), lerp(c[2], c[3], t.x), t.y);
+}
+// The picture as a pixel sees it (14/12: GOJO and SUKUNA twinkled, read at the atlas's own size whatever the distance): `dx`
+// and `dy`, how far the coordinates go from a pixel to the next. Up to four reads along the longer way (a face seen from its
+// side), each between the two sizes nearest to a pixel.
+float4 sample_seen(float2 uv, uint tile, float2 dx, float2 dy) {
+    if (((uint)look.z >> 12) == 0) return sample_tile(uv, tile);
+    uint2 size = tile_size();
+    float2 px = dx * size, py = dy * size;
+    float lx = length(px), ly = length(py);
+    float longer = max(lx, ly), shorter = max(min(lx, ly), 1e-3);
+    float taps = clamp(ceil(longer / shorter - 0.2), 1, 4);
+    uint last = 0;
+    [loop] while (last < 11 && (size.x & 1) == 0 && (size.y & 1) == 0 && min(size.x, size.y) >= 32) { size /= 2; last++; }
+    // A quarter of a size sharper than the pixel: the upscaler puts several pictures together.
+    float level = clamp(log2(max(longer / taps, shorter)) - 0.25, 0, (float)last);
+    uint low = (uint)level;
+    float2 way = lx >= ly ? dx : dy;
+    float4 sum = 0;
+    [loop] for (float i = 0; i < taps; i++) {
+        float2 at = uv + way * ((i + 0.5) / taps - 0.5);
+        sum += lerp(sample_level(at, tile, low), sample_level(at, tile, min(low + 1, last)), level - low);
+    }
+    return sum / taps;
 }
 struct O { float4 colour : SV_Target0; float4 motion : SV_Target1; };
 // How lit a cel shaded model is, all over: what the others are where the sun falls on them from the front.
@@ -693,11 +738,12 @@ O glow(V v) {
 }
 [RootSignature(RS)]
 O ps(V v) {
+    float2 uv_dx = ddx(v.uv), uv_dy = ddy(v.uv);
     if (v.tile.x == 254) return glow(v);
     // A real branch (11/12, SUKUNA's kimono): `?:` reads both sides, and tile 255 (a material without a texture, on a
     // model that has an atlas) then read far past the atlas buffer: the device was removed.
     float4 base = float4(v.c.rgb, 1);
-    if (look.w != 0 && v.tile.x != 255) base = sample_tile(v.uv, v.tile.x);
+    if (look.w != 0 && v.tile.x != 255) base = sample_seen(v.uv, v.tile.x, uv_dx, uv_dy);
     if (base.a < 0.5) discard;
     if (look.w > 1.5 && v.tile.y != 0) {
         // Cel shaded as the source does: its ramp for this picture, read by how the point faces a light that stands by
@@ -709,7 +755,7 @@ O ps(V v) {
             // The Storm games and those made as them: one picture in the light, another out of it, a hard edge between.
             base.rgb = lerp(sample_tile(v.uv, v.tile.z).rgb, base.rgb, smoothstep(0.47, 0.50, turned_));
         } else {
-            uint columns = (uint)look.z;
+            uint columns = (uint)look.z & 4095;
             uint2 at = uint2(v.tile.z % columns, v.tile.z / columns) * tile_size() + uint2((uint)(turned_ * 255), v.tile.y - 1);
             base.rgb = saturate(base.rgb - texel(at).rgb);
         }
@@ -833,7 +879,8 @@ type Parsed = (Vmdl, Vec<([[f32; 3]; 3], [f32; 3])>);
 
 fn parse(path: &std::ffi::OsStr) -> Result<Parsed, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.to_string_lossy()))?;
-    let model = Vmdl::parse(&bytes)?;
+    let mut model = Vmdl::parse(&bytes)?;
+    model.add_smaller();
     let bind = frames(&model.joints, &model.segments).ok_or("the model's bind joints make no frames")?;
     Ok((model, bind))
 }
@@ -1481,7 +1528,7 @@ impl InScene {
         let look = [
             light_scale(),
             atlas.map_or(1.0, |a| a.size()),
-            atlas.map_or(1.0, |a| a.columns as f32),
+            atlas.map_or(1.0, |a| a.across()),
             shaded(&self.model),
         ];
         let copied = copy.as_ref().map_or([0.0; 4], |(_, pitch)| [*pitch as f32, width as f32, height as f32, 1.0]);
@@ -1575,7 +1622,7 @@ impl InScene {
                             l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                             l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
                             let a = o.model.atlas.as_ref();
-                            [look[0], a.map_or(1.0, |a| a.size()), a.map_or(1.0, |a| a.columns as f32), shaded(&o.model)]
+                            [look[0], a.map_or(1.0, |a| a.size()), a.map_or(1.0, |a| a.across()), shaded(&o.model)]
                         }
                         None => look,
                     };
@@ -1607,7 +1654,7 @@ impl InScene {
                 for (id, m) in scene.props.iter().take(MOST_PROPS) {
                     let Some(Some(prop)) = self.props.get(id) else { continue };
                     let atlas = prop.model.atlas.as_ref();
-                    let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.columns as f32), if atlas.is_some() { 1.0 } else { 0.0 }];
+                    let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.across()), if atlas.is_some() { 1.0 } else { 0.0 }];
                     l.IASetVertexBuffers(
                         0,
                         Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: prop.vertices.GetGPUVirtualAddress(), SizeInBytes: prop.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),

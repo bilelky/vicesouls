@@ -163,7 +163,7 @@ pub fn wanted() -> bool {
 
 /// GOJO or SUKUNA with his own techniques, on foot and unarmed: his panel and its few words, no gauge (nothing runs out).
 fn skin_seen() -> Option<Skin> {
-    (hud_wished() && controls::ready() == Some(true)).then(controls::skin).flatten()
+    (hud_wished() && controls::ready_lately(KEEPS_MS)).then(controls::skin).flatten()
 }
 
 fn hud_wished() -> bool {
@@ -602,7 +602,13 @@ pub fn shapes(width: u32, height: u32) -> Vec<Shape> {
     let now = controls::clock();
     shown(|st| {
         if let Some(skin) = skin_seen() {
-            st.panel = (faded(st.panel.0, controls::panel_shown(), now.saturating_sub(st.panel.1)), now);
+            let (was, asked) = (st.panel.0, controls::panel_shown());
+            st.panel = (faded(was, asked, now.saturating_sub(st.panel.1)), now);
+            (st.pictures, st.told) = (st.pictures + 1, now);
+            if st.panel.0 != was && (st.panel.0 < was) != st.going {
+                st.going = st.panel.0 < was;
+                told(st, asked, true, now);
+            }
             return skin_drawing(skin, st.panel.0, controls::signs(), hinted(), width, height);
         }
         if !on(st, now) {
@@ -701,7 +707,7 @@ fn rival(r: &Rival, clock: u64, width: u32, height: u32) -> Vec<Shape> {
 
 /// Whether the few words are to be seen: the panel comes when held, and can be asked for now.
 fn hinted() -> bool {
-    controls::HINT.get() == 0 && controls::PANEL.get() == 0 && controls::ready() == Some(true)
+    controls::HINT.get() == 0 && controls::PANEL.get() == 0 && controls::ready_lately(KEEPS_MS)
 }
 
 /// The picture's scale: by its height, and no wider than a narrow one has room for.
