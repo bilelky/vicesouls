@@ -572,6 +572,7 @@ static NOCLIP_STICKS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 /// The pads' left stick and triggers for NO-CLIP; true when they are NO-CLIP's (it is on and the menu closed):
 /// the title then does not see them (the character is held still; the right stick still turns the camera).
 pub fn noclip_sticks_in(left_x: f32, left_y: f32, up: f32) -> bool {
+    crate::controls::sticks_in(left_x, left_y);
     // Raw too, for SUPER COURSE and PUISSANCE (the menu closed).
     let free = crate::enabled() && !crate::is_open();
     for (a, x) in PAD_RAW.iter().zip(if free { [left_x, left_y, up] } else { [0.0; 3] }) {
@@ -920,6 +921,52 @@ pub(crate) fn one_skin(f: Feature, on: bool) {
     }
 }
 
+/// GOJO's or SUKUNA's skin while a CUSTOM BATTLE has him played by the combat runtime, as the others are (the player, 14/12:
+/// "il aura toujours la possibilité de mettre en custom battle tous les persos qu'on a"): what is worn then is SKIN GOKU, in
+/// his form; and the form SKIN GOKU had before.
+static LENT: std::sync::Mutex<Option<(Feature, usize)>> = std::sync::Mutex::new(None);
+
+/// The skin a battle has taken the place of.
+pub(crate) fn lent() -> Option<Feature> {
+    LENT.lock().unwrap_or_else(|e| e.into_inner()).map(|l| l.0).filter(|s| goku_skin() && fighters::of(goku_form()).skin == Some(*s))
+}
+
+/// Called once something worn or the battle has changed: a battle begun, GOJO and SUKUNA fight with the runtime's moves
+/// (guard, rush, gauges, what the other does to them); over, they have their own techniques again, untouched.
+pub(crate) fn settle() {
+    let mut lent = LENT.lock().unwrap_or_else(|e| e.into_inner());
+    let on = crate::battle::on();
+    if let Some((skin, before)) = *lent {
+        let his = goku_skin() && fighters::of(goku_form()).skin == Some(skin);
+        if his && on {
+            return;
+        }
+        if his {
+            set(Feature::GokuSkin, false);
+            set(skin, true);
+        }
+        *lent = None;
+        // (Another fighter taken meanwhile: his form is the one that counts.)
+        if fighters::of(goku_form()).skin == Some(skin) {
+            set_goku_form(before);
+        }
+        tracing::info!(skin = ?skin, "mod menu: BATTLE over, he has his own techniques again");
+    }
+    let worn = fighters::FIGHTERS.iter().find_map(|f| f.skin.filter(|s| is_set(*s)).map(|s| (f, s)));
+    let Some((f, skin)) = worn.filter(|_| on) else { return };
+    let look = if skin == Feature::GojoSkin { gojos_own_look() } else { SUKUNA_LOOK.load(Ordering::Relaxed) as usize };
+    let form = f.first + look.min(f.forms - 1);
+    if !form_there(form) || crate::forms::form(form).is_none() {
+        tracing::warn!(who = f.name, "mod menu: BATTLE, his moves for it are not installed");
+        return;
+    }
+    *lent = Some((skin, goku_form()));
+    set_goku_form(form);
+    set(Feature::GokuSkin, true);
+    set(skin, false);
+    tracing::info!(who = f.name, form, "mod menu: BATTLE, he fights with the runtime's moves");
+}
+
 fn sukuna_look_path(i: usize) -> Option<std::ffi::OsString> {
     let (_, var, file) = SUKUNA_LOOKS.get(i)?;
     if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
@@ -979,6 +1026,15 @@ pub fn goku_nodes() -> Option<std::sync::Arc<crate::nodes::Nodes>> {
 /// The look form `i` is drawn with now (an index for [`gojo_look_path`]), if its model is there.
 pub(crate) fn look_of(i: usize) -> Option<usize> {
     let first = GOJO_LOOKS.len() + SUKUNA_LOOKS.len();
+    // GOJO and SUKUNA: the very models their skins have, already read, when they are his folder's.
+    let who = fighters::of(i);
+    if let Some(skin) = who.skin {
+        let look = i - who.first + if skin == Feature::GojoSkin { 0 } else { GOJO_LOOKS.len() };
+        let path = |p: Option<std::ffi::OsString>| p.map(std::path::PathBuf::from);
+        if path(own_form_path(i)).is_some_and(|own| path(gojo_look_path(look)) == Some(own)) {
+            return Some(look);
+        }
+    }
     if bt3_drawn(i) {
         return Some(first + FORMS.len() + i);
     }
@@ -1409,7 +1465,11 @@ static MOVE_KEYS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 pub fn move_keys_in(down: impl Fn(u8) -> bool) {
     let free = crate::enabled() && !crate::is_open();
     let goku = free && is_set(Feature::GokuSkin);
+    crate::controls::walks_in(&down);
     let technique = crate::controls::keys_in(goku, &down);
+    if !goku {
+        crate::controls::panel_key_in(free && skin_on(), &down);
+    }
     let held = |f| crate::keys::of(crate::keys::GOKU_AT, crate::keys::Power::Fun(f)).is_some_and(|k| down(k as u8));
     let beam = goku && [FunAction::GokuKamehameha, FunAction::GokuSuperKamehameha, FunAction::GokuInstantKamehameha].into_iter().any(held);
     CHARGE_KEY.store(beam || technique, Ordering::Relaxed);
@@ -1814,7 +1874,7 @@ pub fn take_world() -> u32 {
     WORLD.swap(0, Ordering::Relaxed)
 }
 
-pub(crate) fn ask_fun(a: FunAction) {
+pub fn ask_fun(a: FunAction) {
     FUN.fetch_or(1u64 << a as u32, Ordering::Relaxed);
 }
 

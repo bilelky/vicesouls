@@ -46,6 +46,8 @@ struct Held {
     aim: [f32; 3],
     scale: f32,
     seen: u64,
+    /// The colour it takes, when it is another form's lent to this one.
+    tint: Option<[f32; 3]>,
 }
 
 #[derive(Default)]
@@ -114,7 +116,7 @@ pub(super) fn hold(key: u64, name: &str, hold: Hold, at: [f32; 3], head: Option<
         }
         let Some(effect) = vfx::library().and_then(|l| l.effect(name)) else { return false };
         let seed = s.dice();
-        s.held.push(Held { key, play: Play::new(&effect, seed), hold, at, head, aim, scale, seen: now });
+        s.held.push(Held { key, play: Play::new(&effect, seed), hold, at, head, aim, scale, seen: now, tint: None });
         true
     })
 }
@@ -130,7 +132,7 @@ pub(super) fn hold_from(key: u64, name: &str, event: Event, at: [f32; 3], aim: [
         }
         let Some(effect) = vfx::library().and_then(|l| l.effect(name)).filter(|e| e.has(event)) else { return };
         let seed = s.dice();
-        s.held.push(Held { key, play: Play::moment(&effect, event, seed, f32::MAX), hold: Hold::Point, at, head: None, aim, scale, seen: now });
+        s.held.push(Held { key, play: Play::moment(&effect, event, seed, f32::MAX), hold: Hold::Point, at, head: None, aim, scale, seen: now, tint: None });
     });
 }
 
@@ -190,6 +192,11 @@ impl Worn {
 /// What was held under `from` goes on under `to` (the ball in his hand leaves it).
 pub(super) fn rename(from: u64, to: u64) {
     stage(|s| s.held.iter_mut().filter(|h| h.key == from && !h.play.finishing()).for_each(|h| h.key = to));
+}
+
+/// What is held under `key` takes `colour` in place of its own.
+pub(super) fn tint(key: u64, colour: [f32; 3]) {
+    stage(|s| s.held.iter_mut().filter(|h| h.key == key).for_each(|h| h.tint = Some(colour)));
 }
 
 /// It ends, as the file has it end.
@@ -333,6 +340,9 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
         h.play.step(dt, &places);
         let before = quads.len();
         h.play.draw(view, &mut quads);
+        if let Some(c) = h.tint {
+            vfx::recolour(&mut quads[before..], c);
+        }
         if h.key & !RIVAL == RECHARGE {
             vfx::dim(&mut quads[before..], larp_modmenu::prefs::aura().powf(vfx::GATHERED));
         }

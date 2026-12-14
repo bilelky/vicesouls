@@ -281,7 +281,7 @@ pub(crate) struct Item {
     pub(crate) kind: Kind,
 }
 
-const fn page(label: &'static str, id: PageId) -> Item {
+pub(crate) const fn page(label: &'static str, id: PageId) -> Item {
     Item { label, kind: Kind::Page(id) }
 }
 
@@ -652,6 +652,7 @@ const SUKUNA_ITEMS: &[Item] = &[
 const GOKU_CONTROLS: &[Item] = &[
     Item { label: "PAD LAYOUT", kind: Kind::Setting(SettingId::Controls(0)) },
     Item { label: "TECHNIQUES PANEL", kind: Kind::Setting(SettingId::Controls(2)) },
+    Item { label: "HOLD L2 MESSAGE", kind: Kind::Setting(SettingId::Controls(6)) },
     Item { label: "BUTTON SIGNS", kind: Kind::Setting(SettingId::Controls(1)) },
 ];
 
@@ -681,7 +682,8 @@ const COMMAND_ITEMS: &[Item] = &[
 /// CUSTOM BATTLE (12/12, docs/custom/BOSS_BATTLES.md): GOKU against another fighter, or the training with it.
 const BATTLE_ITEMS: &[Item] = &[
     Item { label: "BATTLE", kind: Kind::Toggle(ToggleId::Battle) },
-    Item { label: "OPPONENT", kind: Kind::Setting(SettingId::Battle(0)) },
+    Item { label: "OPPONENT", kind: Kind::Setting(SettingId::Battle(7)) },
+    Item { label: "ITS FORM", kind: Kind::Setting(SettingId::Battle(8)) },
     Item { label: "ITS FIGHTING", kind: Kind::Setting(SettingId::Battle(1)) },
     Item { label: "DIFFICULTY", kind: Kind::Setting(SettingId::Battle(2)) },
     Item { label: "IT TRANSFORMS", kind: Kind::Setting(SettingId::Battle(6)) },
@@ -783,7 +785,7 @@ pub(crate) fn items(page: PageId) -> &'static [Item] {
 
 pub(crate) fn title(page: PageId) -> &'static str {
     match page {
-        PageId::Main => "MENU",
+        PageId::Main => crate::chosen::who().map_or("MENU", |f| f.name),
         PageId::Player => "PLAYER",
         PageId::Vehicles => "VEHICLES",
         PageId::Spawner => "VEHICLE SPAWNER",
@@ -810,6 +812,7 @@ pub(crate) fn title(page: PageId) -> &'static str {
         PageId::Fun => "FUN",
         PageId::Gojo => "GOJO SATORU",
         PageId::Sukuna => "SUKUNA",
+        PageId::Keys(_) if crate::chosen::who().is_some() => "KEYS",
         PageId::Keys(who) => ["KEYS OF GOJO", "KEYS OF SUKUNA", "KEYS OF THE FIGHTERS"].get(who as usize).copied().unwrap_or("KEYS"),
         PageId::Characters => "CHARACTERS",
         PageId::Transformations => "TRANSFORMATIONS",
@@ -863,8 +866,10 @@ fn with_key(page: PageId, item: &Item) -> String {
 /// The lines of a page: its own, and on the spawner page the catalogue's categories (or that it is being read), on
 /// a category page its vehicles by name.
 pub(crate) fn rows(page: PageId) -> Vec<Row> {
-    let own = items(page).iter().map(|i| Row { label: with_key(page, i), kind: i.kind });
+    let his = crate::chosen::who();
+    let own = items(page).iter().filter(|i| his.is_none_or(|f| crate::chosen::concerns(f, page, i.kind))).map(|i| Row { label: with_key(page, i), kind: i.kind });
     match page {
+        PageId::Main if let Some(f) = his => crate::chosen::main(f),
         PageId::Keys(who) => {
             let mut rows = vec![Row { label: String::new(), kind: Kind::Info(InfoId::KeyHelp) }, Row { label: String::new(), kind: Kind::Info(InfoId::KeyColumns) }];
             rows.extend(crate::keys::lines(who).iter().enumerate().map(|(i, l)| Row { label: format!("{}\t{}", l.label, crate::keys::said(who, i)), kind: Kind::Action(ActionId::Key(who, i as u8)) }));
@@ -875,13 +880,26 @@ pub(crate) fn rows(page: PageId) -> Vec<Row> {
         PageId::Advanced => own.chain(TRAINER.iter().filter(|_| full_menu()).map(|i| Row { label: i.label.to_owned(), kind: i.kind })).collect(),
         PageId::Transformations => {
             // His forms by name, the one he has marked: taken at once. Then the two commands, with their scenes.
-            let his = crate::fighters::of(crate::features::goku_form());
+            let his = his.filter(|f| f.skin.is_none()).unwrap_or_else(|| crate::fighters::of(crate::features::goku_form()));
+            if his.costumes() {
+                // He turns into nothing: his looks are clothes (the player, 13/12).
+                return vec![Row { label: format!("{} DOES NOT TRANSFORM", his.name), kind: Kind::Unavailable("HIS OUTFITS ARE UNDER APPEARANCE") }, Row { label: "HIS OUTFITS".into(), kind: Kind::Page(PageId::Appearance) }];
+            }
             let forms = his.range().map(|i| Row {
                 label: crate::fighters::form(i).name.to_owned(),
                 kind: if cfg!(test) || crate::features::form_there(i) { Kind::Toggle(ToggleId::Form(i as u8)) } else { Kind::Unavailable("MODEL NOT FOUND") },
             });
             let asked = [("TRANSFORM (WITH ITS SCENE)", FunAction::GokuTransform), ("POWER DOWN", FunAction::GokuPowerDown)];
             forms.chain(asked.map(|(label, f)| Row { label: label.to_owned(), kind: Kind::Action(ActionId::Fun(f)) })).collect()
+        }
+        // The clothes of who has several, first; then what everyone has.
+        PageId::Appearance => {
+            let his = his.filter(|f| f.skin.is_none()).unwrap_or_else(|| crate::fighters::of(crate::features::goku_form()));
+            let worn = his.range().filter(|_| his.costumes()).map(|i| Row {
+                label: if crate::chosen::who().is_some() { crate::fighters::form(i).name.to_owned() } else { format!("{} : {}", his.name, crate::fighters::form(i).name) },
+                kind: if cfg!(test) || crate::features::form_there(i) { Kind::Toggle(ToggleId::Form(i as u8)) } else { Kind::Unavailable("MODEL NOT FOUND") },
+            });
+            worn.chain(own).collect()
         }
         // What another fighter has not of GOKU's own techniques is not offered.
         PageId::Commands | PageId::Extras => own.filter(|r| !matches!(r.kind, Kind::Action(ActionId::Fun(f)) if !crate::features::his(f))).collect(),
@@ -1086,7 +1104,7 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             PageId::About => "VERSION, HOW TO USE THE MENU",
             PageId::Advanced => "TOOLS NEVER NEEDED TO PLAY",
             PageId::Commands => "EVERY COMMAND, A LINE PICKED DOES IT",
-            PageId::Keys(crate::keys::GOKU_AT) => "THE SAME KEYS FOR GOKU, VEGETA, JOTARO AND DIO",
+            PageId::Keys(crate::keys::GOKU_AT) if crate::chosen::who().is_none() => "THE SAME KEYS FOR GOKU, VEGETA, JOTARO AND DIO",
             PageId::Keys(_) => "CHOOSE THE KEYS OF THE KEYBOARD",
             PageId::GokuControls => "THE L2 PANEL AND ITS SIGNS",
             PageId::GokuVolumes => "LANGUAGE AND HOW LOUD EACH SOUND IS",
@@ -1095,6 +1113,7 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             _ => "",
         },
         Kind::Toggle(t) => match t {
+            t if crate::chosen::who().is_some_and(|f| f.there() && crate::chosen::toggle(f) == t) => "OFF : THE GAME'S OWN CHARACTER AGAIN",
             ToggleId::Fighter(i) if !crate::fighters::FIGHTERS[i as usize].there() => "HIS FILES ARE NOT INSTALLED",
             ToggleId::Feature(F::GojoSkin) if !crate::characters::there("gojo") => "HIS FILES ARE NOT INSTALLED",
             ToggleId::Feature(F::SukunaSkin) if !crate::characters::there("sukuna") => "HIS FILES ARE NOT INSTALLED",
@@ -1103,11 +1122,15 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             ToggleId::GodMode => "THE GAME CANNOT HURT YOU",
             ToggleId::FreeKi => "NOTHING COSTS KI",
             ToggleId::Form(_) => "TAKEN AT ONCE, WITHOUT ITS SCENE",
-            ToggleId::Battle => "PLAY GOKU, VEGETA, JOTARO OR DIO FIRST",
+            ToggleId::Battle if !crate::battle::there() => "ITS FILES ARE NOT INSTALLED",
+            ToggleId::Battle if !crate::features::skin_on() => "PLAY A CHARACTER FIRST",
+            ToggleId::Battle => "IT COMES BEFORE YOU, READY TO FIGHT",
             ToggleId::Advanced => "ADDS THE ADVANCED PAGE TO THE MENU",
             _ => "",
         },
         Kind::Setting(s) => match s {
+            SettingId::Battle(7) => "WHO YOU FIGHT",
+            SettingId::Battle(8) => "ITS FORM, OR ITS OUTFIT",
             SettingId::GokuStrict => "BT3 : GOES BY ITSELF, HELD : WHEN LET GO",
             SettingId::GokuModel => "BT3 NEEDS YOUR OWN PREPARED FILES",
             SettingId::GokuAura => "HOW BRIGHT THE AURA IS",
@@ -1119,6 +1142,7 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             SettingId::Controls(3) => "WHETHER THE VIEW FOLLOWS THE TARGET",
             SettingId::Controls(4) => "RECHARGES WITHOUT R1",
             SettingId::Controls(5) => "WHAT STARTS IT WHILE FLYING",
+            SettingId::Controls(6) => "THE WORDS WHILE L2 IS NOT HELD",
             SettingId::GokuKame => "CLASSIC : THE ONE OF BEFORE HIS BT3 FILES",
             SettingId::GokuEffects => "OURS : THE ONES OF BEFORE HIS BT3 FILES",
             _ => "",

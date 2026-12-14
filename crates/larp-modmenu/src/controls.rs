@@ -34,7 +34,9 @@ pub static CAMERA: Pick = pick("LARP_GOKU_LOCK_CAMERA", "lock_camera", &["follow
 pub static GATHER: Pick = pick("LARP_GOKU_PANEL_CHARGES", "panel_recharges", &["no", "yes"]);
 /// What asks for his fast flight in the air: the left stick's click, once on and once off, or only the dash's buttons held.
 pub static FAST: Pick = pick("LARP_GOKU_FAST_FLIGHT", "fast_flight", &["l3", "held"]);
-pub static ALL: [&Pick; 6] = [&LAYOUT, &SYMBOLS, &PANEL, &CAMERA, &GATHER, &FAST];
+/// The few words where the panel will stand, while it is not held.
+pub static HINT: Pick = pick("LARP_GOKU_PANEL_HINT", "panel_hint", &["on", "off"]);
+pub static ALL: [&Pick; 7] = [&LAYOUT, &SYMBOLS, &PANEL, &CAMERA, &GATHER, &FAST, &HINT];
 
 impl Pick {
     pub fn get(&self) -> usize {
@@ -60,6 +62,9 @@ pub const SPECIAL_2: u32 = 1;
 pub const ULTIMATE: u32 = 2;
 pub const SUPPORT_1: u32 = 3;
 pub const SUPPORT_2: u32 = 4;
+/// Two more, of who has no form to turn into: where the others transform and power down.
+pub const SECRET_1: u32 = 5;
+pub const SECRET_2: u32 = 6;
 
 /// What the layer asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +72,8 @@ pub enum Ask {
     Slot(u32),
     Fight(u32),
     Fun(FunAction),
+    /// GOJO's and SUKUNA's switches.
+    Switch(crate::features::Feature),
 }
 
 /// A trigger counts as held past the first, as let go under the second.
@@ -166,9 +173,50 @@ pub struct Done {
     pub gathers: bool,
 }
 
+/// The two whose techniques are their own: no ki, no gauges, no slots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skin {
+    Gojo,
+    Sukuna,
+}
+
+/// Which of the two is worn with his own techniques now (in a battle they fight by the runtime, as the others).
+pub fn skin() -> Option<Skin> {
+    use crate::features::{Feature, is_set};
+    if crate::features::goku_skin() {
+        None
+    } else if is_set(Feature::SukunaSkin) {
+        Some(Skin::Sukuna)
+    } else {
+        is_set(Feature::GojoSkin).then_some(Skin::Gojo)
+    }
+}
+
+/// What the layer's buttons ask for when one of the two is worn: the same buttons as under RB, the right trigger for the
+/// stronger ones (there LB), and their switches on the shoulders.
+pub fn skin_layer(bits: &PadBits, skin: Skin, strong: bool) -> Vec<(u32, Ask)> {
+    use crate::features::Feature;
+    let table = match skin {
+        Skin::Gojo => crate::gojo_techniques(bits, strong),
+        Skin::Sukuna => crate::sukuna_pad_layout(bits, strong),
+    };
+    let mut all: Vec<_> = table.into_iter().map(|(b, f)| (b, Ask::Fun(f))).collect();
+    if skin == Skin::Gojo {
+        all.push((bits.lb, Ask::Switch(Feature::GojoInfinity)));
+    }
+    all.push((bits.rb, Ask::Switch(Feature::GojoWaterWalk)));
+    all
+}
+
 /// One poll: `buttons` as held, `triggers` left and right (0 to 1), `free` whether he can be commanded so now (else the pad
 /// is the title's, but what was taken stays taken until let go); `None`: the adapter has not said lately, which closes nothing.
 pub fn layer_step(l: &mut Layer, buttons: u32, pressed: u32, triggers: [f32; 2], bits: &PadBits, free: Option<bool>, gather: bool, now: u64) -> Done {
+    layer_step_of(l, buttons, pressed, triggers, bits, free, gather, None, now)
+}
+
+/// [`layer_step`] for GOJO or SUKUNA (`skin`), or a fighter (none).
+#[allow(clippy::too_many_arguments)]
+pub fn layer_step_of(l: &mut Layer, buttons: u32, pressed: u32, triggers: [f32; 2], bits: &PadBits, free: Option<bool>, gather: bool, skin: Option<Skin>, now: u64) -> Done {
     let mut down: [bool; 2] = std::array::from_fn(|i| triggers[i] >= if l.was[i] { TRIGGER.1 } else { TRIGGER.0 });
     if down[0] {
         l.down = now;
@@ -190,7 +238,12 @@ pub fn layer_step(l: &mut Layer, buttons: u32, pressed: u32, triggers: [f32; 2],
     }
     l.right = down[1] && (l.right || l.on);
     let mut out = Done::default();
-    if l.on {
+    if let Some(skin) = skin.filter(|_| l.on) {
+        for (bit, ask) in skin_layer(bits, skin, down[1]).into_iter().filter(|(b, _)| *b != 0 && pressed & b != 0) {
+            l.kept |= bit;
+            out.asks.push(ask);
+        }
+    } else if l.on {
         let guards = buttons & bits.lb != 0;
         for (bit, plain, with_right) in [
             (bits.lb, Ask::Fight(remote::GUARD), Ask::Fight(remote::GUARD)),
@@ -233,7 +286,7 @@ pub fn layer_step(l: &mut Layer, buttons: u32, pressed: u32, triggers: [f32; 2],
         l.since = 0;
     }
     (out.holds, out.dash, out.guard) = (l.asked != 0, l.dash != 0, l.guard.map(|b| b != 0));
-    out.gathers = gather && l.on && l.kept == 0 && !down[1] && now.saturating_sub(l.since) >= 250;
+    out.gathers = gather && skin.is_none() && l.on && l.kept == 0 && !down[1] && now.saturating_sub(l.since) >= 250;
     out
 }
 
@@ -289,7 +342,7 @@ pub fn unarmed() -> bool {
 /// `None`: nothing was said for half a second (the title stopped for a moment), which is not a no.
 pub(crate) fn ready() -> Option<bool> {
     let until = READY.load(Ordering::Relaxed);
-    if !(crate::enabled() && !crate::is_open() && crate::features::goku_skin() && LAYOUT.get() == 0 && until != 0) {
+    if !(crate::enabled() && !crate::is_open() && crate::features::skin_on() && LAYOUT.get() == 0 && until != 0) {
         return Some(false);
     }
     (until > clock()).then_some(true)
@@ -360,6 +413,7 @@ pub(crate) fn done(asks: &[Ask]) {
             Ask::Fight(remote::DODGE | remote::GUARD) => {}
             Ask::Fight(b) => press(b),
             Ask::Fun(f) => crate::features::ask_fun(f),
+            Ask::Switch(f) => crate::flip_gojo(f),
         }
     }
 }
@@ -367,9 +421,10 @@ pub(crate) fn done(asks: &[Ask]) {
 /// The keyboard's keys (Windows virtual keys), in the order of [`KEY_NAMES`]: `[keys]` of his settings' file.
 const KEYS: usize = 12;
 const KEY_NAMES: [&str; KEYS] = ["panel", "special_1", "special_2", "ultimate", "support_1", "support_2", "lock", "lock_next", "dash", "guard", "fast_flight", "recharge"];
-/// The key left of 1 (a small 2 on a French keyboard), the digits, T and Y, N, the key between Shift and the letters: none is the title's nor ours elsewhere.
+/// U, the digits, T and Y, N, the key between Shift and the letters: none is the title's nor ours elsewhere. (The panel's was
+/// the key left of 1 until 14/12: a small 2 on a French keyboard alone, the apostrophe or nothing on the others.)
 /// H, the fast flight's, is the title's again on the ground.
-const KEYS_FIRST: [u8; KEYS] = [0xDE, 0x31, 0x32, 0x33, 0x34, 0x35, 0x54, 0x59, crate::features::DASH_KEY, 0xE2, 0x48, crate::features::RECHARGE_KEY];
+const KEYS_FIRST: [u8; KEYS] = [0x55, 0x31, 0x32, 0x33, 0x34, 0x35, 0x54, 0x59, crate::features::DASH_KEY, 0xE2, 0x48, crate::features::RECHARGE_KEY];
 const PANEL_KEY: usize = 0;
 const LOCK_KEY: usize = 6;
 const NEXT_KEY: usize = 7;
@@ -410,7 +465,16 @@ pub(crate) fn first_key(i: usize) -> u8 {
 
 fn first_keys() -> &'static [u8; KEYS] {
     static READ: std::sync::OnceLock<[u8; KEYS]> = std::sync::OnceLock::new();
-    READ.get_or_init(|| std::array::from_fn(|i| crate::prefs::key(KEY_NAMES[i]).as_deref().and_then(key_named).unwrap_or(KEYS_FIRST[i])))
+    READ.get_or_init(|| {
+        std::array::from_fn(|i| match crate::prefs::key(KEY_NAMES[i]).as_deref().and_then(key_named) {
+            // Written by the menu before 14/12: the old first key, chosen by nobody.
+            Some(0xDE) if i == PANEL_KEY => KEYS_FIRST[i],
+            Some(k) => k,
+            // An American keyboard has no key there: M, beside the dash's.
+            None if i == GUARD && crate::keys::american() => b'M',
+            None => KEYS_FIRST[i],
+        })
+    })
 }
 
 /// For `crate::prefs`: each key by its name.
@@ -429,6 +493,10 @@ pub(crate) fn fast_key() -> String {
 
 pub(crate) fn dash_key() -> u8 {
     keys()[DASH]
+}
+
+pub(crate) fn lock_key() -> u8 {
+    keys()[LOCK_KEY]
 }
 
 pub(crate) fn guard_key() -> u8 {
@@ -472,6 +540,30 @@ pub(crate) fn keys_in(free: bool, down: &impl Fn(u8) -> bool) -> bool {
     (1..=SLOTS).any(|i| now[i])
 }
 
+/// The panel's key alone, of who has no fighter's keys (GOJO, SUKUNA).
+pub(crate) fn panel_key_in(free: bool, down: &impl Fn(u8) -> bool) {
+    let k = keys()[PANEL_KEY];
+    if free && k != 0 && down(k) {
+        if HELD.fetch_or(BY_KEY, Ordering::Relaxed) & BY_KEY == 0 {
+            used(false);
+        }
+    } else {
+        HELD.fetch_and(!BY_KEY, Ordering::Relaxed);
+    }
+}
+
+/// Whether `vk` is the panel's key.
+pub(crate) fn is_panel_key(vk: u8) -> bool {
+    vk != 0 && keys()[PANEL_KEY] == vk
+}
+
+/// The keys he moves with (and the space bar): held, he plays with the keyboard.
+pub(crate) fn walks_in(down: &impl Fn(u8) -> bool) {
+    if crate::keys::walking().into_iter().chain([0x26, 0x28, 0x25, 0x27, 0x20]).any(down) {
+        used(false);
+    }
+}
+
 /// The last thing he used was the pad (else the keyboard), for the signs shown.
 static BY_THE_PAD: AtomicBool = AtomicBool::new(true);
 
@@ -484,10 +576,18 @@ pub fn by_pad() -> bool {
     BY_THE_PAD.load(Ordering::Relaxed)
 }
 
+/// A stick pushed is the pad used, as a button is; one at rest, however worn, is not.
+pub(crate) fn sticks_in(x: f32, y: f32) {
+    if x.hypot(y) > 0.4 {
+        used(true);
+    }
+}
+
 /// When he last turned his view with the right stick (ms of [`clock`]).
 static LOOKED: AtomicU64 = AtomicU64::new(0);
 
 pub fn view_stick_in(x: f32, y: f32) {
+    sticks_in(x, y);
     if x.abs().max(y.abs()) > 0.2 {
         LOOKED.store(clock(), Ordering::Relaxed);
     }
@@ -510,6 +610,8 @@ pub enum Sign {
     Letter(char),
     /// A shoulder, a trigger, a key: its name in a frame.
     Key(String),
+    /// Between two presses or after them (THEN, HOLD): letters alone, no plus about them.
+    Word(&'static str),
 }
 
 impl Sign {
@@ -521,6 +623,7 @@ impl Sign {
             Sign::Square => "SQUARE".into(),
             Sign::Triangle => "TRIANGLE".into(),
             Sign::Letter(c) => c.to_string(),
+            Sign::Word(w) => (*w).into(),
             Sign::Key(k) => k.replace('\u{b2}', "2 (LEFT OF 1)"),
         }
     }
@@ -569,15 +672,21 @@ pub fn layer_sign(signs: Signs) -> Sign {
 fn shown_key(k: u8) -> String {
     match k {
         0 => "-".into(),
-        0xDE => "\u{b2}".into(),
-        0xE2 => "<".into(),
-        _ => key_name(k),
+        // Its sign on this keyboard.
+        _ => crate::keys::said_key(k).replace("SMALL 2", "\u{b2}"),
     }
 }
 
 /// What asks for the technique of `slot`, the layer held (a key alone on the keyboard).
 pub fn slot_signs(slot: u32, signs: Signs) -> Vec<Sign> {
     if signs == Signs::Keyboard {
+        if let Some(fun) = match slot {
+            SECRET_1 => Some(FunAction::GokuTransform),
+            SECRET_2 => Some(FunAction::GokuPowerDown),
+            _ => None,
+        } {
+            return crate::keys::said_of(crate::keys::GOKU_AT, crate::keys::Power::Fun(fun)).unwrap_or_default().split('+').map(|k| Sign::Key(k.into())).collect();
+        }
         return keys().get(1 + slot as usize).filter(|_| (slot as usize) < SLOTS).map(|k| Sign::Key(shown_key(*k))).into_iter().collect();
     }
     let playstation = signs == Signs::PlayStation;
@@ -589,18 +698,196 @@ pub fn slot_signs(slot: u32, signs: Signs) -> Vec<Sign> {
         ULTIMATE => vec![with, y],
         SUPPORT_1 => vec![b],
         SUPPORT_2 => vec![with, x],
+        SECRET_1 => vec![Sign::Key("UP".into())],
+        SECRET_2 => vec![Sign::Key("DOWN".into())],
         _ => Vec::new(),
     }
 }
 
-/// The other commands of the layer, for the panel's foot: what asks, what for.
-pub fn other_signs(signs: Signs) -> [(Vec<Sign>, &'static str); 4] {
-    let key = |s: &str| Sign::Key(s.into());
-    match signs {
-        Signs::Keyboard => [(vec![Sign::Key(shown_key(dash_key()))], "DASH"), (vec![Sign::Key(shown_key(keys()[LOCK_KEY]))], "LOCK"), (vec![Sign::Key(shown_key(keys()[GUARD]))], "GUARD"), (crate::keys::said_of(crate::keys::GOKU_AT, crate::keys::Power::Fun(crate::features::FunAction::GokuTransform)).unwrap_or_default().split('+').map(key).collect(), "TRANSFORM")],
-        Signs::PlayStation => [(vec![Sign::Cross], "DASH"), (vec![key("R1")], "LOCK"), (vec![key("L1")], "GUARD"), (vec![key("UP")], "TRANSFORM")],
-        Signs::Xbox => [(vec![Sign::Letter('A')], "DASH"), (vec![key("RB")], "LOCK"), (vec![key("LB")], "GUARD"), (vec![key("UP")], "TRANSFORM")],
+/// A command of the panel: what asks for it, what it is, whether it is on (a switch).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub signs: Vec<Sign>,
+    pub name: String,
+    pub on: Option<bool>,
+}
+
+fn command(signs: Vec<Sign>, name: &str) -> Command {
+    Command { signs, name: name.into(), on: None }
+}
+
+/// A part of the panel: its title, its commands.
+pub type Part = (String, Vec<Command>);
+
+/// A pad's buttons as `signs` draws them.
+struct Buttons {
+    playstation: bool,
+}
+
+impl Buttons {
+    fn named(&self, playstation: &str, xbox: &str) -> Sign {
+        Sign::Key(if self.playstation { playstation } else { xbox }.into())
     }
+    /// The button of `bit` among [`PLACES`].
+    fn of(&self, bit: u32) -> Sign {
+        let face = |shape: Sign, letter: char| if self.playstation { shape } else { Sign::Letter(letter) };
+        match bit {
+            b if b == PLACES.a => face(Sign::Cross, 'A'),
+            b if b == PLACES.b => face(Sign::Circle, 'B'),
+            b if b == PLACES.x => face(Sign::Square, 'X'),
+            b if b == PLACES.y => face(Sign::Triangle, 'Y'),
+            b if b == PLACES.lb => self.named("L1", "LB"),
+            b if b == PLACES.rb => self.named("R1", "RB"),
+            b if b == PLACES.up => way("UP"),
+            b if b == PLACES.down => way("DOWN"),
+            b if b == PLACES.left => way("LEFT"),
+            _ => way("RIGHT"),
+        }
+    }
+    fn all<const N: usize>(&self, bits: [u32; N]) -> Vec<Sign> {
+        bits.map(|b| self.of(b)).into()
+    }
+}
+
+fn way(name: &str) -> Sign {
+    Sign::Key(name.into())
+}
+
+/// Bits of our own for the pad's tables, to draw them.
+const PLACES: PadBits = PadBits { up: 1, down: 2, left: 4, right: 8, a: 0x10, b: 0x20, lb: 0x40, rb: 0x80, x: 0x100, y: 0x200, l3: 0x400, r3: 0x800 };
+
+/// The keys of `power` of `who`, each in its frame; none when it has no key.
+fn keys_of(who: u8, power: crate::keys::Power) -> Option<Vec<Sign>> {
+    crate::keys::of(who, power)?;
+    let said = crate::keys::said_of(who, power)?.replace("SMALL 2", "\u{b2}");
+    let mut rest = said.as_str();
+    let mut signs = Vec::new();
+    for with in ["CTRL+", "SHIFT+"] {
+        if let Some(r) = rest.strip_prefix(with) {
+            signs.push(way(with.trim_end_matches('+')));
+            rest = r;
+        }
+    }
+    signs.push(way(rest));
+    Some(signs)
+}
+
+/// The techniques outside the slots, by their names here; some have only a few of them.
+const OWN: [(FunAction, &str); 8] = [
+    (FunAction::GokuKamehameha, "KAMEHAMEHA"),
+    (FunAction::GokuSpiritBomb, "SPIRIT BOMB"),
+    (FunAction::GokuTeleport, "TRANSMISSION"),
+    (FunAction::GokuKiBarrage, "KI BARRAGE"),
+    (FunAction::GokuKiai, "KIAI"),
+    (FunAction::GokuFlight, "FLIGHT"),
+    (FunAction::GokuInstantKamehameha, "INSTANT KAMEHA"),
+    (FunAction::GokuSuperKamehameha, "SUPER KAMEHA"),
+];
+
+const THEN: Sign = Sign::Word("THEN");
+
+/// What a fighter can do besides his slots' techniques: while the layer is held, without it, his chains of blows.
+/// `transforms`: he has forms to turn into; `ten`: his rush is the ten blows of the first game (BT3) with its vanish, else
+/// five and a chase; `has`: whether an action is one of his.
+pub fn fighter_parts(signs: Signs, transforms: bool, ten: bool, flying: bool, has: impl Fn(FunAction) -> bool) -> Vec<Part> {
+    use crate::keys::{GOKU_AT, Power};
+    use FunAction as F;
+    // The others strike from afar with something else than ki.
+    let shot = if ten { "KI BLAST" } else { "RANGED HIT" };
+    if signs == Signs::Keyboard {
+        let key = |k: u8| Sign::Key(shown_key(k));
+        let fun = |f| keys_of(GOKU_AT, Power::Fun(f));
+        // Once he fights, the blow's key alone (and the left click) strikes too.
+        let alone = |f| crate::keys::of(GOKU_AT, Power::Fun(f)).map(|k| key(k as u8));
+        let k = keys();
+        let mut moves: Vec<Command> = [(DASH, "DASH / DODGE"), (GUARD, "GUARD"), (LOCK_KEY, "LOCK ON"), (NEXT_KEY, "OTHER TARGET"), (RECHARGE, "RECHARGE KI")].iter().filter(|c| k[c.0] != 0).map(|c| command(vec![key(k[c.0])], c.1)).collect();
+        if let (true, Some(blow)) = (k[GUARD] != 0, alone(F::GokuCombo)) {
+            moves.push(command(vec![key(k[GUARD]), blow], "GRAB"));
+        }
+        let mut more: Vec<(F, &str)> = vec![(F::GokuKiBlast, shot)];
+        more.extend(OWN.iter().filter(|o| has(o.0)));
+        if transforms {
+            more.extend([(F::GokuTransform, "TRANSFORM"), (F::GokuPowerDown, "POWER DOWN")]);
+        }
+        moves.extend(more.into_iter().filter_map(|(f, name)| Some(command(fun(f)?, name))));
+        if flying && k[FAST_KEY] != 0 {
+            moves.push(command(vec![key(k[FAST_KEY])], "FAST FLIGHT"));
+        }
+        let [ahead, back, ..] = crate::keys::walking();
+        let chains = match (fun(F::GokuCombo), alone(F::GokuCombo), alone(F::GokuKiBlast)) {
+            (Some(first), Some(blow), Some(ki)) => chains(&first, &[blow], &[ki], &[key(k[DASH])], [key(ahead), key(back)], ten),
+            _ => Vec::new(),
+        };
+        return vec![("COMMANDS".into(), moves), ("COMBOS".into(), chains)].into_iter().filter(|p: &Part| !p.1.is_empty()).collect();
+    }
+    let p = Buttons { playstation: signs == Signs::PlayStation };
+    let b = &PLACES;
+    let layer = layer_sign(signs);
+    let mut held = vec![command(p.all([b.a]), "DASH / DODGE"), command(p.all([b.lb]), "GUARD"), command(p.all([b.lb, b.x]), "GRAB"), command(p.all([b.rb]), "LOCK ON"), command(vec![way("LEFT / RIGHT")], "TARGET")];
+    if transforms {
+        held.extend([command(vec![way("UP")], "TRANSFORM"), command(vec![way("DOWN")], "POWER DOWN")]);
+    }
+    let mut free = vec![command(p.all([b.rb, b.x]), shot), command([p.all([b.lb, b.rb]), vec![Sign::Word("HOLD")]].concat(), "RECHARGE KI")];
+    for (strong, with) in [(false, p.all([b.rb])), (true, p.all([b.lb, b.rb]))] {
+        for (bit, f) in crate::goku_pad_layout(b, strong) {
+            if let Some(o) = OWN.iter().find(|o| o.0 == f && has(f)) {
+                free.push(command([with.clone(), p.all([bit])].concat(), o.1));
+            }
+        }
+    }
+    if flying && FAST.get() == 0 {
+        free.push(command(vec![way("L3")], "FAST FLIGHT"));
+    }
+    // All of them under the same shoulder: the title says it once.
+    let blow = p.all([b.a]);
+    let chains = chains(&blow, &blow, &p.all([b.x]), &[layer.clone(), p.of(b.a)], [way("STICK UP"), way("STICK DOWN")], ten);
+    vec![(format!("{} HELD, WITH", layer.written()), held), (format!("WITHOUT {}", layer.written()), free), (format!("COMBOS, {} HELD", p.of(b.rb).written()), chains)]
+}
+
+/// The chains every moveset has: the blows in a row (`first`, then `blow`), what the ki's button (`ki`) ends them by, the
+/// dash after a blow that landed.
+fn chains(first: &[Sign], blow: &[Sign], ki: &[Sign], dash: &[Sign], [up, down]: [Sign; 2], ten: bool) -> Vec<Command> {
+    let of = |parts: &[&[Sign]], name| command(parts.concat(), name);
+    vec![
+        of(&[first, &[Sign::Word("REPEAT")]], if ten { "10-HIT COMBO" } else { "5-HIT COMBO" }),
+        of(&[first, &[Sign::Word("HOLD")]], "CHARGED HIT"),
+        of(&[blow, &[THEN], dash], if ten { "VANISH" } else { "CHASE" }),
+        of(&[blow, &[THEN], ki], "FINISHER"),
+        of(&[blow, &[THEN, up], ki], "LAUNCHER"),
+        of(&[blow, &[THEN, down], ki], "SLAM"),
+    ]
+}
+
+/// GOJO's and SUKUNA's: the layer's buttons, or their keys.
+pub fn skin_parts(signs: Signs, skin: Skin) -> Vec<Part> {
+    use crate::features::Feature;
+    use crate::keys::{GOJO_AT, Power, SUKUNA_AT};
+    let who = if skin == Skin::Gojo { GOJO_AT } else { SUKUNA_AT };
+    let of = |signs: Vec<Sign>, power: Power| Command {
+        signs,
+        name: crate::keys::lines(who).iter().find(|l| l.power == power).map_or("", |l| l.label).into(),
+        on: if let Power::Switch(f) = power { Some(crate::features::is_set(f)) } else { None },
+    };
+    if signs == Signs::Keyboard {
+        // INFINITY is GOJO's, though its key works for both.
+        let his = crate::keys::lines(who).iter().filter(|l| skin == Skin::Gojo || l.power != Power::Switch(Feature::GojoInfinity));
+        return vec![("TECHNIQUES".into(), his.filter_map(|l| Some(of(keys_of(who, l.power)?, l.power))).collect())];
+    }
+    let p = Buttons { playstation: signs == Signs::PlayStation };
+    let part = |strong: bool| -> Vec<Command> {
+        let mut all = Vec::new();
+        for (bit, ask) in skin_layer(&PLACES, skin, strong) {
+            match ask {
+                Ask::Fun(f) => all.push(of(p.all([bit]), Power::Fun(f))),
+                // The same with the right trigger or without: said once.
+                Ask::Switch(f) if !strong => all.push(of(p.all([bit]), Power::Switch(f))),
+                _ => {}
+            }
+        }
+        all
+    };
+    let (l2, r2) = if p.playstation { ("L2", "R2") } else { ("LT", "RT") };
+    vec![(format!("{l2} HELD, WITH"), part(false)), (format!("{l2} + {r2} HELD, WITH"), part(true))]
 }
 
 #[cfg(test)]
@@ -608,6 +895,44 @@ mod tests {
     use super::*;
 
     const BITS: PadBits = PadBits { up: 1, down: 2, left: 4, right: 8, l3: 0x40, r3: 0x80, lb: 0x100, rb: 0x200, a: 0x1000, b: 0x2000, x: 0x4000, y: 0x8000 };
+
+    /// GOJO and SUKUNA under the layer's trigger (14/12): the buttons of RB, the right trigger for the stronger ones, the
+    /// switches on the shoulders; each button kept from the title, none of the fighters' commands asked.
+    #[test]
+    fn the_layer_asks_gojo_s_and_sukuna_s_own_techniques() {
+        use crate::features::{Feature, FunAction as F};
+        let ask = |skin, bit: u32, right: f32| {
+            let mut l = Layer::default();
+            let step = |l: &mut Layer, b, p, t, now| layer_step_of(l, b, p, t, &BITS, Some(true), true, Some(skin), now);
+            step(&mut l, 0, 0, [0.0, 0.0], 10);
+            step(&mut l, 0, 0, [1.0, right], 20);
+            let done = step(&mut l, bit, bit, [1.0, right], 30);
+            assert!(done.strip & bit != 0 && done.triggers && !done.gathers && !done.dash && done.guard == [false; 2]);
+            done.asks
+        };
+        assert_eq!(ask(Skin::Gojo, BITS.x, 0.0), [Ask::Fun(F::GojoBlue)]);
+        assert_eq!(ask(Skin::Gojo, BITS.x, 1.0), [Ask::Fun(F::GojoBlueMax)]);
+        assert_eq!(ask(Skin::Gojo, BITS.y, 1.0), [Ask::Fun(F::GojoDomain)]);
+        assert_eq!(ask(Skin::Gojo, BITS.lb, 0.0), [Ask::Switch(Feature::GojoInfinity)]);
+        assert_eq!(ask(Skin::Sukuna, BITS.x, 0.0), [Ask::Fun(F::SukunaDismantle)]);
+        assert_eq!(ask(Skin::Sukuna, BITS.y, 1.0), [Ask::Fun(F::SukunaDomain)]);
+        assert_eq!(ask(Skin::Sukuna, BITS.rb, 0.0), [Ask::Switch(Feature::GojoWaterWalk)]);
+    }
+
+    /// What he plays with is seen by itself (14/12): walking with the keys shows the keys, a stick pushed the pad's buttons.
+    #[test]
+    fn the_signs_follow_what_he_plays_with() {
+        let _alone = crate::tests::ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        sticks_in(0.0, 0.9);
+        assert!(by_pad());
+        walks_in(&|k| k == crate::keys::walking()[0]);
+        assert!(!by_pad());
+        sticks_in(0.15, 0.1);
+        assert!(!by_pad(), "a worn stick at rest");
+        walks_in(&|_| false);
+        view_stick_in(-0.8, 0.0);
+        assert!(by_pad());
+    }
 
     struct Hand {
         l: Layer,

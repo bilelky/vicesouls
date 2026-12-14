@@ -32,6 +32,11 @@ pub struct Beam {
     pub warp: bool,
     /// Which of the form's techniques its layered effect is, when it is not the one its place says (`tech2`).
     pub fx: Option<String>,
+    /// How much wider it is than the plugin's own, and how far it goes (metres): an ultimate's, as the player asked.
+    pub wide: f32,
+    pub far: f32,
+    /// How far round where it ends it destroys (metres; 0: what it meets alone).
+    pub blast: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +57,9 @@ pub struct Form {
     pub costs: Vec<(String, Cost)>,
     /// His ultimate is a ball he throws, or what he lets out round him: its radius, in metres.
     pub ball: Option<f32>,
-    /// Which place of his panel (0 to 4) answers the commands GOKU has outside it (`spirit_bomb`, `instant`...), for another
+    /// How far round where it ends his ultimate destroys, in metres; none: it ends as the source has it.
+    pub blast: Option<f32>,
+    /// Which place of his panel (0 to 6) answers the commands GOKU has outside it (`spirit_bomb`, `instant`...), for another
     /// fighter: he has not the ones that are not there.
     pub commands: Vec<(String, u32)>,
 }
@@ -91,6 +98,9 @@ fn beam(t: &toml::Table, key: &str) -> Result<Option<Beam>, String> {
         damage: number("damage", 0.0, 1.0e6)?,
         warp: b.get("warp").and_then(|v| v.as_bool()).unwrap_or(false),
         fx: b.get("fx").and_then(|v| v.as_str()).map(str::to_owned),
+        wide: if b.contains_key("wide") { number("wide", 0.5, 5.0)? } else { 1.0 },
+        far: if b.contains_key("far") { number("far", 10.0, 300.0)? } else { 90.0 },
+        blast: if b.contains_key("blast") { number("blast", 5.0, 80.0)? } else { 0.0 },
     }))
 }
 
@@ -124,8 +134,9 @@ pub fn parse(text: &str, folder: &Path, who: &Fighter) -> Result<Forms, String> 
             costs.push((name.clone(), Cost { energy: of("ki", 1.0e7)?, stocks: of("stocks", 12.0)?, powered: c.get("powered").and_then(|v| v.as_bool()).unwrap_or(false) }));
         }
         let ball = t.get("ball").and_then(|v| v.as_float()).filter(|v| (0.1..=50.0).contains(v)).map(|v| v as f32);
-        let commands = t.get("commands").and_then(|v| v.as_table()).into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_integer().filter(|v| (0..5).contains(v))? as u32))).collect();
-        *slot = Some(Arc::new(Form { costs, ball, commands, fly: speed("fly"), dash: speed("dash"), style: text("style")?, guard: text("guard")?, hover: text("hover")?, kame: of("kame")?, superkame: of("superkame")?, instant: of("instant")?, moves: folder.join(moves) }));
+        let blast = t.get("blast").and_then(|v| v.as_float()).filter(|v| (5.0..=80.0).contains(v)).map(|v| v as f32);
+        let commands = t.get("commands").and_then(|v| v.as_table()).into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_integer().filter(|v| (0..7).contains(v))? as u32))).collect();
+        *slot = Some(Arc::new(Form { costs, ball, blast, commands, fly: speed("fly"), dash: speed("dash"), style: text("style")?, guard: text("guard")?, hover: text("hover")?, kame: of("kame")?, superkame: of("superkame")?, instant: of("instant")?, moves: folder.join(moves) }));
     }
     Ok(Forms { forms, npc_points: npc_points.clamp(1.0, 1.0e6) })
 }

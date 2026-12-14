@@ -127,6 +127,8 @@ struct LetGo {
     /// Taken out of the title's physics until then, to be put back in them: what the flight did, and what alone woke him
     /// in the player's session of 12/12, 20:10 (fourteen wakes without it did nothing).
     out: Option<u64>,
+    /// When he was last looked at: not while no fighter of ours is played.
+    watched: u64,
 }
 
 /// Awake, he has come down those two centimetres well before this (ms); asked to walk, he has moved before that.
@@ -140,11 +142,15 @@ const LOOKED_AFTER_MS: u64 = 20_000;
 
 impl LetGo {
     fn new(why: &'static str, falls: bool, now: u64) -> LetGo {
-        LetGo { why, since: now, seen: None, falls, awake: false, tries: 2, wakes: 0, next: now + ASLEEP_MS, asks: None, out: None }
+        LetGo { why, since: now, seen: None, falls, awake: false, tries: 2, wakes: 0, next: now + ASLEEP_MS, asks: None, out: None, watched: now }
     }
 
     /// He is at `p` now, and the player asks him to move (`wants`): whether he is stuck, so to be woken.
     fn stuck(&mut self, p: [f32; 3], wants: bool, now: u64) -> bool {
+        // Not looked at for a while (the game's own character was played): where he was then says nothing any more.
+        if now.saturating_sub(std::mem::replace(&mut self.watched, now)) > 1_000 {
+            (self.seen, self.falls, self.asks) = (None, false, None);
+        }
         let seen = *self.seen.get_or_insert(p);
         if len3(sub3(p, seen)) > 0.004 {
             (self.falls, self.awake) = (false, true);
@@ -382,6 +388,9 @@ mod tests {
         let mut l = LetGo::new("test", true, 0);
         let z = |i: u64| 3.02 - 0.007 * i.min(3) as f32;
         assert!((0..200u64).any(|i| l.stuck([1.0, 2.0, z(i)], i > 60, i * 16)));
+        // Let go as another character is picked 2.5 s later, where he walked meanwhile: nothing to wake (13/12, 21:44).
+        let mut l = LetGo::new("test", true, 0);
+        assert!((0..100u64).all(|i| !l.stuck([5.0, 2.0, 3.0], false, 2_500 + i * 16)));
         // In the air or over water, no ground to come down on: only if he does not answer.
         let mut l = LetGo::new("test", false, 0);
         assert!((0..500u64).all(|i| !l.stuck([1.0, 2.0, 9.0], false, i * 16)));

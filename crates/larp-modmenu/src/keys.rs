@@ -289,6 +289,29 @@ fn sign(key: u16) -> u32 {
     }
 }
 
+/// A key alone as the page says it.
+pub(crate) fn said_key(key: u8) -> String {
+    shown(Some(key.into()))
+}
+
+/// Whether the game's window has an American keyboard (no key between Shift and the letters).
+#[cfg(all(windows, not(test)))]
+pub(crate) fn american() -> bool {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetWindowThreadProcessId(window: isize, process: *mut u32) -> u32;
+        fn GetKeyboardLayout(thread: u32) -> isize;
+    }
+    // SAFETY: plain queries; a null window gives the calling thread's layout.
+    unsafe { (GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut())) >> 16) & 0xFFFF == 0x0409 }
+}
+
+#[cfg(any(not(windows), test))]
+pub(crate) fn american() -> bool {
+    false
+}
+
 /// The key `text` names: `Some(None)` for none at all, `None` when it names nothing.
 fn named(text: &str) -> Option<Option<u16>> {
     let text = text.trim().to_ascii_uppercase();

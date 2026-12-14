@@ -366,6 +366,60 @@ pub fn posed_bent(skeleton: &Skeleton, world: &[Quat], bent: &[Bent], root: V3) 
     out
 }
 
+/// A chain on the chest (nodes `chain01`, `chain02`..., each carried by the one before), in `turns` that say nothing of it: laid
+/// straight out by its maker, it would stand there (the player, 13/12: "comme si elle est horizontale"). It hangs, kept before
+/// the chest. The same rule as tools/providers/cc2_models.py `hung`, without its swing.
+pub fn hang(skeleton: &Skeleton, turns: &mut [Quat]) {
+    /// How far before the chest each point after the first is at least, how far to his left, how long the last one is (metres).
+    const BEFORE: [f32; 5] = [0.06, 0.13, 0.17, 0.17, 0.17];
+    const SIDE: f32 = 0.09;
+    const PAST: f32 = 0.1;
+    let Some(first) = skeleton.bones.iter().position(|b| b.name == "chain01") else { return };
+    let Some(on) = skeleton.bones.iter().position(|b| b.role == "chest") else { return };
+    let mut links = vec![first];
+    while let Some(next) = skeleton.bones.iter().position(|b| b.parent == links.last().copied() && b.name.starts_with("chain")) {
+        links.push(next);
+    }
+    if links.len() < 2 || links.len() > BEFORE.len() || turns.len() != skeleton.len() || on >= first {
+        return;
+    }
+    let add = |a: V3, b: V3| -> V3 { std::array::from_fn(|i| a[i] + b[i]) };
+    let sub = |a: V3, b: V3| -> V3 { std::array::from_fn(|i| a[i] - b[i]) };
+    let long = |v: V3| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    // What each link is at rest, the last one as the one before it.
+    let mut rest: Vec<V3> = links[1..].iter().map(|i| skeleton.bones[*i].rest_translation).collect();
+    let last = rest[rest.len() - 1];
+    rest.push(last.map(|v| v * PAST / long(last).max(1.0e-6)));
+    let at = posed(skeleton, turns, [0.0; 3]);
+    let (chest, from) = (at[on], at[first].1);
+    let mut points = vec![from];
+    for r in &rest {
+        points.push(add(points[points.len() - 1], [0.0, 0.0, -long(*r)]));
+    }
+    for _ in 0..24 {
+        for k in 0..rest.len() {
+            let mut own = rotate(conj(chest.0), sub(points[k + 1], chest.1));
+            own[1] = own[1].max(BEFORE[k]);
+            own[0] = own[0].min(-SIDE);
+            let to = add(rotate(chest.0, own), chest.1);
+            let d = sub(add(to, [0.0, 0.0, -0.01]), points[k]);
+            let l = long(rest[k]) / long(d).max(1.0e-6);
+            points[k + 1] = add(points[k], d.map(|v| v * l));
+        }
+    }
+    let mut turn = skeleton.bones[first].parent.map_or(IDENTITY, |p| turns[p]);
+    for (k, i) in links.iter().enumerate() {
+        let l = long(rest[k]).max(1.0e-6);
+        let was = rotate(turn, rest[k].map(|v| v / l));
+        let to = sub(points[k + 1], points[k]).map(|v| v / l);
+        let half = [was[1] * to[2] - was[2] * to[1], was[2] * to[0] - was[0] * to[2], was[0] * to[1] - was[1] * to[0], 1.0 + (0..3).map(|i| was[i] * to[i]).sum::<f32>()];
+        if half[3] > 1.0e-3 {
+            turn = normalize(mul(normalize(half), turn));
+        }
+        turns[*i] = turn;
+    }
+}
+
 /// The turns between `a` and `b` (the body's, not each node's against the one that carries it), `k` of the way: each
 /// joint goes from how the first bends it to how the second does, so that none is ever bent further than both.
 pub fn between(skeleton: &Skeleton, a: &[Quat], b: &[Quat], k: f32) -> Vec<Quat> {
@@ -459,6 +513,27 @@ mod tests {
         assert!((joints[1][1] - 1.7).abs() < 1e-3 && (joints[1][2] - 3.2).abs() < 1e-3);
         assert!((joints[2][2] - joints[1][2] - 0.3).abs() < 1e-3, "the neck went with the chest");
         assert_eq!(joints[0], [1.0, 2.0, 3.0]);
+    }
+
+    /// Straight to his left at rest, it hangs before his chest whichever way he leans, and no link of it is longer.
+    #[test]
+    fn a_chain_hangs_in_a_pose_that_says_nothing_of_it() {
+        let t = "nodes = [\"a\", \"chest\", \"l collar01\", \"chain01\", \"chain02\", \"chain03\"]\nparents = [-1, 0, 1, 2, 3, 4]\nroles = [\"hips\", \"chest\", \"\", \"\", \"\", \"\"]\nplaces = [[0, 0, 0], [0, 0, 0.5], [-0.1, 0.1, 0.7], [-0.13, 0.1, 0.7], [-0.2, 0.1, 0.7], [-0.27, 0.1, 0.7]]\n";
+        let s = skeleton_of(&t.parse().unwrap()).unwrap();
+        for lean in [0.0f32, 0.4, -0.4] {
+            let lean = [(lean / 2.0).sin(), 0.0, 0.0, (lean / 2.0).cos()];
+            let mut turns = vec![lean; s.len()];
+            hang(&s, &mut turns);
+            let at = posed(&s, &turns, [0.0; 3]);
+            let d: V3 = std::array::from_fn(|i| at[5].1[i] - at[3].1[i]);
+            assert!(d[2] < -0.1, "{d:?}");
+            assert!((1..4).all(|i| turns[i.min(2)] == lean));
+            let tip = rotate(conj(at[1].0), std::array::from_fn(|i| at[5].1[i] - at[1].1[i]));
+            assert!(tip[1] > 0.11 && tip[0] < -0.08, "{tip:?}");
+        }
+        let mut other = vec![IDENTITY; 3];
+        hang(&Nodes::parse(&small()).unwrap().skeleton, &mut other);
+        assert_eq!(other, [IDENTITY; 3]);
     }
 
     /// A node pushed out and made larger in a clip: there at its moment, half of it half way, none of it in another clip.

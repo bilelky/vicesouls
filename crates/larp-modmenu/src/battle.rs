@@ -15,7 +15,11 @@ pub const ENDLESS: usize = 4;
 pub const KI: usize = 5;
 /// How far it transforms as its life goes down.
 pub const UP_TO: usize = 6;
-pub const LINES: usize = 7;
+/// What is kept; the two lines after it say and change [`FORM`]: whose it is, and which of his.
+const KEPT: usize = 7;
+pub const WHO: usize = 7;
+pub const LOOK: usize = 8;
+pub const LINES: usize = 9;
 
 /// Every form has a moveset of its own (13/12: the modern ones too), every fighter's may be the opponent's.
 pub const FORMS: usize = fighters::FORMS.len();
@@ -27,7 +31,7 @@ const LIVES: [f32; 6] = [10_000.0, 20_000.0, 40_000.0, 60_000.0, 80_000.0, 120_0
 
 static ON: AtomicBool = AtomicBool::new(false);
 static RESET: AtomicBool = AtomicBool::new(false);
-static CHOSEN: [AtomicU32; LINES] = [AtomicU32::new(0), AtomicU32::new(3), AtomicU32::new(1), AtomicU32::new(2), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
+static CHOSEN: [AtomicU32; KEPT] = [AtomicU32::new(0), AtomicU32::new(3), AtomicU32::new(1), AtomicU32::new(2), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 
 fn counts(line: usize) -> usize {
     // As far as the forms of the one chosen go.
@@ -42,11 +46,50 @@ fn counts(line: usize) -> usize {
     }
 }
 
+/// Who may be fought: everyone, but for those not ready yet in the menu of one character (the player, 14/12: "il aura
+/// toujours la possibilité de mettre en custom battle tous les persos qu'on a").
+fn offered(f: &fighters::Fighter) -> bool {
+    !f.draft || crate::chosen::who().is_none_or(|his| his.draft)
+}
+
+/// The next one that may be fought, from `form`'s, in his first form.
+fn other(form: usize, by: i32) -> usize {
+    let n = fighters::FIGHTERS.len() as i32;
+    let mut i = fighters::of(form).at() as i32;
+    loop {
+        i = (i + by.signum()).rem_euclid(n);
+        if offered(&fighters::FIGHTERS[i as usize]) {
+            return fighters::FIGHTERS[i as usize].first;
+        }
+    }
+}
+
+/// The opponent's files are there: its model and its moveset.
+pub fn there() -> bool {
+    let i = at(FORM);
+    crate::features::form_there(i) && crate::forms::form(i).is_some()
+}
+
 fn at(line: usize) -> usize {
     (CHOSEN[line].load(Ordering::Relaxed) as usize).min(counts(line) - 1)
 }
 
 pub fn step(line: usize, by: i32) {
+    let form = at(FORM);
+    let to = match line {
+        _ if by == 0 => return,
+        WHO => other(form, by),
+        LOOK => {
+            let his = fighters::of(form).range();
+            his.start + (form as i32 - his.start as i32 + by).rem_euclid(his.len() as i32) as usize
+        }
+        _ => form,
+    };
+    if line == WHO || line == LOOK {
+        CHOSEN[FORM].store(to as u32, Ordering::Relaxed);
+        rises(None);
+        return;
+    }
     let n = counts(line) as i32;
     CHOSEN[line].store((at(line) as i32 + by).rem_euclid(n) as u32, Ordering::Relaxed);
     if line == FORM {
@@ -61,9 +104,11 @@ fn highest() -> usize {
 
 /// A line's value as the menu shows it.
 pub fn label(line: usize) -> String {
-    let i = at(line);
+    let i = if line >= KEPT { at(FORM) } else { at(line) };
     match line {
         FORM => format!("{} : {}", fighters::of(i).name, fighters::form(i).name),
+        WHO => fighters::of(i).name.to_owned(),
+        LOOK => fighters::form(i).name.to_owned(),
         PILOT => PILOTS[i].0.to_owned(),
         LEVEL => LEVELS[i].0.to_owned(),
         UP_TO if i == 0 => "NEVER".to_owned(),
@@ -185,7 +230,7 @@ mod tests {
 
     #[test]
     fn every_line_goes_round_and_says_itself() {
-        for line in 0..LINES {
+        for line in 0..KEPT {
             let first = label(line);
             let mut seen = vec![first.clone()];
             for _ in 1..counts(line) {

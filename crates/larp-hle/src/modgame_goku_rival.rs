@@ -350,6 +350,7 @@ pub(super) fn end() {
     PLAYER.clear();
     stand::clear(1);
     things::clear(1);
+    curse::clear();
     hud::set_rival(None);
     tracing::info!("mod menu: BATTLE off");
 }
@@ -432,19 +433,27 @@ impl Rival {
         let mut words = name.split(' ');
         match (words.next(), words.next(), words.next()) {
             (Some("sound" | "moment"), Some(role), None) => {
-                if role == "vanish" {
+                if role == "vanish" && !curse::gone(self.form, at, now) {
                     fight::lines(at, way, now);
                 }
                 its_moment(role, self.form);
             }
+            (Some("sound"), Some(role), Some(whose)) => {
+                its_moment(role, forms::named(whose).unwrap_or(self.form));
+            }
             (Some("gone"), None, None) => {
-                fight::lines(at, way, now);
+                if !curse::gone(self.form, at, now) {
+                    fight::lines(at, way, now);
+                }
                 its_sound_or("vanish", self.form, || goku_sfx("dz_teleport2"));
             }
             (Some("fx"), Some(effect), Some(event)) if cards::own(self.form).is_some() => {
                 let key = cards::RIVAL | cards::TECHNIQUE;
                 let beam = words.next() == Some("beam");
                 self.effect = cards::Worn::told(self.effect.take(), key, (effect, event, beam), &self.clip, at, way, Some(him), now);
+                if let Some(colour) = fight::lent(effect, self.form) {
+                    cards::tint(key, colour);
+                }
             }
             (Some("blast"), Some(size), None) => fight::blast(him, size.parse().unwrap_or(1.0), || its_moment("explosion_big", self.form), now),
             (Some("impact"), Some(how), None) => {
@@ -486,7 +495,7 @@ impl Rival {
         let thrown = forms::form(self.form).and_then(|f| f.ball).filter(|_| shot == "tech3");
         let bomb = thrown.is_some();
         let looks = form_fx(self.form);
-        let ball = Ball { at, way, speed: 0.0, radius: thrown.unwrap_or(radius), colour: ki_colour(self.form), born: now, life: 10_000, kind: if bomb { fight::BOMB } else { 0 }, fx: looks.ball, fx_scale: scale, key: 0, burst: looks.burst, thing: things::shot(self.form, shot) };
+        let ball = Ball { at, way, speed: 0.0, radius: thrown.unwrap_or(radius), colour: ki_colour(self.form), born: now, life: 10_000, kind: if bomb { fight::BOMB } else { curse::kind(self.form, shot) }, fx: looks.ball, fx_scale: scale, key: 0, burst: looks.burst, thing: things::shot(self.form, shot) };
         let charged = shot.starts_with("charged");
         if charged {
             cards::rename(cards::RIVAL | cards::SHOT, card(number));
@@ -495,6 +504,10 @@ impl Rival {
         self.shots.push(Shot { number, ball, charged });
         if thing {
             its_moment("thrown", self.form);
+            return;
+        }
+        // Theirs are heard by the marks of their gestures.
+        if curse::kind(self.form, shot) != 0 {
             return;
         }
         self.shows_shot(self.shots.len() - 1, now);
@@ -660,8 +673,11 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
                     stop::begins(1, r.at, seconds, now);
                     its_moment("time_stops", r.form);
                 } else {
+                    let said = stop::said();
                     stop::ends(now);
-                    its_moment("time_goes_on", r.form);
+                    if !said {
+                        its_moment("time_goes_on", r.form);
+                    }
                 }
             }
             Said::Hit { ball, target, push, react, at, way, kept, .. } => {
@@ -679,10 +695,10 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
                         }
                     }
                     None => {
-                        if react != React::Bind && cards::own(r.form).is_some() {
+                        if !curse::struck(r.form, &r.clip, react, [at[0], at[1], at[2] + 0.35], way, now) && react != React::Bind && cards::own(r.form).is_some() {
                             cards::struck(react, r.charge, r.clip.ends_with("_rush_5") || r.clip.ends_with("_rush_10"), [at[0], at[1], at[2] + 0.35], way);
                         }
-                        its_sound_or(fight::hit_role(react), r.form, || goku_sfx(if react == React::Stagger { "punch_1" } else { "hPunch_1" }));
+                        its_sound_or(fight::hit_role(react, r.form, &r.clip), r.form, || goku_sfx(if react == React::Stagger { "punch_1" } else { "hPunch_1" }));
                     }
                 }
                 // A passer-by or a car in its way: pushed, let fall, no more.
@@ -822,7 +838,9 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
         }
         (r.shots[i].ball.at, r.shots[i].ball.way) = (there.at, there.way);
         r.shows_shot(i, now);
-        if cards::own(r.form).is_none() && r.shots[i].ball.thing.is_none() {
+        if curse::theirs(r.shots[i].ball.kind) {
+            curse::flies(&r.shots[i].ball, now, orbs);
+        } else if cards::own(r.form).is_none() && r.shots[i].ball.thing.is_none() {
             orbs.push(glow(there.at, r.shots[i].ball.radius * 0.8, r.shots[i].ball.colour, 1.4, 0.0));
         }
     }
@@ -881,6 +899,8 @@ pub(super) fn shows(answer: Answer, his: (u32, f32, bool), c: Handle, him: [f32;
         let (lit, level) = cards::aura_of(r.form, ki, bright);
         cards::aura(1, r.form, lit, level, r.recharging || r.tank.powered, dashes, now);
     }
+    let doing = curse::Doing { who: 1, form: r.form, what: fight::moves_of(&r.clip).filter(|_| r.busy), ms: answer.clip_ms as f32, at: r.at, front: r.front, hands: [palm(r.at, r.front, true, now), palm(r.at, r.front, false, now)], foe: Some(him) };
+    curse::step(&doing, now, orbs);
     // Its Stand, for him.
     let user = stand::User { who: 1, form: r.form, at: r.at, front: r.front, what: fight::moves_of(&r.clip).filter(|_| r.busy), ms: answer.clip_ms as f32, foe: Some(him), gone: r.away.is_some() || r.over.is_some() };
     fight::stand_seen(stand::step(user, now), 1, r.form, now);

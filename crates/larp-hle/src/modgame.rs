@@ -3697,6 +3697,8 @@ impl Game {
             || NATIVE_WORLD.load(Ordering::Relaxed) != 0
             || METEORS_LEFT.load(Ordering::Relaxed) != 0
             || gojo_active()
+            // Whether their panel can be asked for is looked at all the time (14/12).
+            || larp_modmenu::controls::skin().is_some()
             // SUKUNA's techniques, Mahoraga and the wheel want every pass too (11/12: without this they were stepped
             // only when something else asked for a pass: effects and damage came two seconds late, in bursts).
             || sukuna_active()
@@ -15279,6 +15281,20 @@ fn run_natives() {
         // 2026-11-30_20-31-34_auto).
         || NATIVE_BODYGUARD.load(Ordering::Relaxed) != 0 || SWAP_BACK.load(Ordering::Relaxed) || GUARD_MADE[1].load(Ordering::Relaxed) != 0 || GUARD_EQUIP[3].load(Ordering::Relaxed) != 0 || NATIVE_GUARDS_AWAY.load(Ordering::Relaxed) || NATIVE_GUARD_ORDER.load(Ordering::Relaxed) != 0 || NATIVE_RECRUIT.load(Ordering::Relaxed) || GUARD_COUNT.load(Ordering::Relaxed) != 0 || NATIVE_VGUN_THROW.load(Ordering::Relaxed) || VGUN_WAIT_SINCE.load(Ordering::Relaxed) != 0
         || STATUS_ASKED.load(Ordering::Relaxed) || FOES_ON.load(Ordering::Relaxed);
+    // LOCAL (14/12): the character chosen in the launcher takes the game's place once it stands there.
+    if larp_modmenu::chosen::waits() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let now = waypoint_clock();
+        if now >= NEXT.load(Ordering::Relaxed) {
+            NEXT.store(now + 200, Ordering::Relaxed);
+            if let Some([c0, c1, ..]) = native(N_PLAYER_PED, &[0]).filter(|r| r[0] | r[1] != 0)
+                && position_of(c0, c1).is_some_and(|p| p.iter().all(|v| v.is_finite()) && p != [0.0; 3])
+                && native(N_DEAD, &[c0, c1]).is_some_and(|r| r[0] & 0xFF == 0)
+            {
+                larp_modmenu::chosen::arrives(now);
+            }
+        }
+    }
     if !character_jobs {
         return;
     }
@@ -15713,6 +15729,9 @@ fn run_natives() {
     }
     if fun != 0 || meteor {
         fun_step(fun, c0, c1);
+    }
+    if larp_modmenu::controls::skin().is_some() {
+        goku::layer_ready(c0, c1, waypoint_clock());
     }
     if gojo_asked(fun) || gojo_active() || gojo_kill_pending() || gojo_unguard_pending() || gojo_doomed_pending() {
         gojo_step(fun, c0, c1, larp_modmenu::god_mode(), NO_RAGDOLL_ON.load(Ordering::Relaxed));

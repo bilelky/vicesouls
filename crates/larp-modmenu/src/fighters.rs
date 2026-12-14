@@ -6,6 +6,7 @@
 //! fighter at a time (`features::goku_skin`: one of them is worn; `features::goku_form`: which, and in which form); the one
 //! he fights has its own (`battle::form`).
 
+use crate::features::Feature;
 use std::path::PathBuf;
 
 /// What his ki looks like where his own effects are not there, and what it lights round him.
@@ -48,7 +49,7 @@ pub struct Form {
 const FORM: Form = Form { key: "", name: "", file: "", colour: [0.0; 3], light: Light::Base, beam: [0.35, 0.75, 1.0], aura: 0, sparks: false, always: false, long: false, modded: false };
 
 #[rustfmt::skip]
-pub const FORMS: [Form; 32] = [
+pub const FORMS: [Form; 41] = [
     // GOKU. The auras are what the game's own table says of the first five, of BLUE and of UI SIGN (the modded copy's: blue).
     // GOD's is gold there and MUI's blue: ours are the red and gold flame and the silver one, as in DRAGON BALL SUPER.
     Form { key: "base", name: "BASE", file: "goku.vmdl", aura: 5, ..FORM },
@@ -87,6 +88,16 @@ pub const FORMS: [Form; 32] = [
     Form { key: "dio", name: "DARK BLUE STRAPS", file: "dio-7.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
     Form { key: "dio", name: "ORANGE CLOTH, IN SHADOW", file: "dio-8.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
     Form { key: "dio", name: "SLEEVELESS, HAIR DOWN", file: "dio-9.vmdl", beam: [1.0, 0.85, 0.35], aura: 1, modded: true, ..FORM },
+    // GOJO and SUKUNA, to be fought (14/12): their looks of `features::{GOJO_LOOKS, SUKUNA_LOOKS}`, the same files.
+    Form { key: "gojo", name: "BLINDFOLD", file: "gojo.vmdl", beam: [0.75, 0.3, 1.0], aura: 1, ..FORM },
+    Form { key: "gojo", name: "SIX EYES", file: "gojo-yeux.vmdl", beam: [0.75, 0.3, 1.0], aura: 1, ..FORM },
+    Form { key: "gojo", name: "REALISTIC", file: "gojo-realiste.vmdl", beam: [0.75, 0.3, 1.0], aura: 1, ..FORM },
+    Form { key: "gojo", name: "T-SHIRT", file: "gojo-tshirt.vmdl", beam: [0.75, 0.3, 1.0], aura: 1, ..FORM },
+    Form { key: "sukuna", name: "UNIFORM", file: "sukuna.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
+    Form { key: "sukuna", name: "SHIRT TORN", file: "sukuna-bare.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
+    Form { key: "sukuna", name: "MEGUMI, BLACK", file: "sukuna-megumi-black.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
+    Form { key: "sukuna", name: "MEGUMI, WHITE", file: "sukuna-megumi-white.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
+    Form { key: "sukuna", name: "KIMONO", file: "sukuna-kimono.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -104,19 +115,31 @@ pub struct Fighter {
     pub ours: bool,
     /// What names the clips of his Stand, when he has one.
     pub stand: Option<&'static str>,
+    /// He is played by his own skin and techniques, which are none of this engine's (GOJO, SUKUNA): he is here to be fought
+    /// (the player, 14/12), and for what the other does to him while he is played in a CUSTOM BATTLE.
+    pub skin: Option<Feature>,
+    /// Not ready to be given to all: offered as an opponent in the whole menu alone.
+    pub draft: bool,
 }
 
-pub const FIGHTERS: [Fighter; 4] = [
-    Fighter { name: "GOKU", folder: "goku", anims: "LARP_GOKU_ANIMS", fx: "LARP_MOD_VFX", first: 0, forms: 9, ours: true, stand: None },
-    Fighter { name: "VEGETA", folder: "vegeta", anims: "LARP_VEGETA_ANIMS", fx: "LARP_VEGETA_VFX", first: 9, forms: 7, ours: false, stand: None },
-    Fighter { name: "JOTARO", folder: "jotaro", anims: "LARP_JOTARO_ANIMS", fx: "LARP_JOTARO_VFX", first: 16, forms: 7, ours: false, stand: Some("starplatinum") },
-    Fighter { name: "DIO", folder: "dio", anims: "LARP_DIO_ANIMS", fx: "LARP_DIO_VFX", first: 23, forms: 9, ours: false, stand: Some("theworld") },
+pub const FIGHTERS: [Fighter; 6] = [
+    Fighter { name: "GOKU", folder: "goku", anims: "LARP_GOKU_ANIMS", fx: "LARP_MOD_VFX", first: 0, forms: 9, ours: true, stand: None, skin: None, draft: false },
+    Fighter { name: "VEGETA", folder: "vegeta", anims: "LARP_VEGETA_ANIMS", fx: "LARP_VEGETA_VFX", first: 9, forms: 7, ours: false, stand: None, skin: None, draft: false },
+    Fighter { name: "JOTARO", folder: "jotaro", anims: "LARP_JOTARO_ANIMS", fx: "LARP_JOTARO_VFX", first: 16, forms: 7, ours: false, stand: Some("starplatinum"), skin: None, draft: true },
+    Fighter { name: "DIO", folder: "dio", anims: "LARP_DIO_ANIMS", fx: "LARP_DIO_VFX", first: 23, forms: 9, ours: false, stand: Some("theworld"), skin: None, draft: true },
+    Fighter { name: "GOJO", folder: "gojo", anims: "LARP_GOJO_ANIMS", fx: "LARP_GOJO_VFX", first: 32, forms: 4, ours: true, stand: None, skin: Some(Feature::GojoSkin), draft: false },
+    Fighter { name: "SUKUNA", folder: "sukuna", anims: "LARP_MOD_ANIMS", fx: "LARP_SUKUNA_VFX", first: 36, forms: 5, ours: true, stand: None, skin: Some(Feature::SukunaSkin), draft: false },
 ];
 
 impl Fighter {
     /// His forms are costumes: nothing but his looks changes from one to another, and nobody turns into the next as he loses.
     pub fn costumes(&self) -> bool {
-        self.stand.is_some()
+        self.stand.is_some() || self.skin.is_some()
+    }
+
+    /// His place in [`FIGHTERS`].
+    pub fn at(&self) -> usize {
+        FIGHTERS.iter().position(|f| f == self).unwrap_or(0)
     }
 
     pub fn range(&self) -> std::ops::Range<usize> {

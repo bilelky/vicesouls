@@ -111,7 +111,8 @@ fn speaks(role: &str) -> bool {
 /// The sound for `role` in `style`: its own, else (another KAMEHAMEHA) the form's first one's.
 fn pick<'a>(pack: &'a Pack, role: &str, style: &str) -> Option<(String, &'a Sound)> {
     let has = |role: &str| pack.0.get_key_value(role).filter(|(_, s)| s.styles.is_empty() || s.styles.iter().any(|x| x == style)).map(|(k, s)| (k.clone(), s));
-    has(role).or_else(|| {
+    // A barrage's blows are its blows, when nothing of their own is said.
+    has(if role == "hit_barrage" && !pack.0.contains_key(role) { "hit" } else { role }).or_else(|| {
         let (beam, part) = role.split_once('_').filter(|r| matches!(r.0, "superkame" | "instant"))?;
         // Said already, in its stance.
         if part == "cry" && has(&format!("{beam}_call")).is_some() {
@@ -210,6 +211,7 @@ family = "impacts"
             let (p, wrong) = parse(&format!("schema = 2\n[sound.hit]\nfamily = \"impacts\"\nfiles = [\"{bad}\"]\n")).unwrap();
             assert!(p.0.is_empty() && wrong.len() == 1, "{bad}");
         }
+        assert_eq!(pick(&p, "hit_barrage", "ssj").map(|x| x.0).as_deref(), Some("hit"));
         assert!(parse("schema = 1\n[sound]\n").is_err());
         assert_eq!(parse("schema = 2\n[sound.kame_cry]\nfamily = \"voices\"\nfiles = [\"a.wav\"]\n").unwrap().1.len(), 1, "a voice says its language");
     }

@@ -74,10 +74,13 @@ extern "C" fn player_ped(c: *mut NativeCall) {
 /// The way the player looks, whoever is there.
 pub(crate) static LOOKS: std::sync::Mutex<Option<[f32; 3]>> = std::sync::Mutex::new(None);
 
+/// Where the other was as the pass began: what asks for the view may hold him already.
+static OTHER_WAS: std::sync::Mutex<Option<[f32; 3]>> = std::sync::Mutex::new(None);
+
 /// The view: behind him, at the one he fights.
 fn view() -> ([f32; 3], [f32; 3]) {
     let at = TITLE.lock().unwrap().0;
-    let way = LOOKS.lock().unwrap().unwrap_or_else(|| norm3(sub3(rival::there().unwrap_or(add3(at, [0.0, 1.0, 0.0], 5.0)), at)));
+    let way = LOOKS.lock().unwrap().unwrap_or_else(|| norm3(sub3(OTHER_WAS.lock().unwrap().unwrap_or(add3(at, [0.0, 1.0, 0.0], 5.0)), at)));
     (add3(at, way, -4.0), [way[2].asin(), 0.0, (-way[0]).atan2(way[1])])
 }
 extern "C" fn view_at(c: *mut NativeCall) {
@@ -178,6 +181,8 @@ pub(crate) fn pass(now: u64) {
 /// The same, with one of the menu's functions asked.
 pub(crate) fn pass_asking(now: u64, what: Option<F>) {
     CLOCK.store(now, Ordering::Relaxed);
+    let there = rival::there();
+    *OTHER_WAS.lock().unwrap() = there;
     falls(now);
     goku_step(what.map_or(0, |k| 1u64 << k as u32), ME.0, ME.1);
 }

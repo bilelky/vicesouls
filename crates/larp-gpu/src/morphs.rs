@@ -241,6 +241,12 @@ impl Morphs {
         }))
     }
 
+    /// Its pipeline made now, off the render thread (the plugin's; the card's driver may take seconds at it, once).
+    #[allow(dead_code)]
+    pub(crate) fn ahead(&mut self, host: &Host, formats: [DXGI_FORMAT; 3]) -> Result<(), String> {
+        self.pipeline(host, formats).map(drop)
+    }
+
     fn pipeline(&mut self, host: &Host, formats: [DXGI_FORMAT; 3]) -> Result<ID3D12PipelineState, String> {
         if let Some((_, p)) = self.pipelines.iter().find(|(f, _)| *f == formats) {
             return Ok(p.clone());

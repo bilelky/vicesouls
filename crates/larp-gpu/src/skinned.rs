@@ -373,7 +373,9 @@ fn own_rows(own: &Own, model: &Vmdl, bind: &[([V3; 3], V3)], at: Posed) -> Optio
     let by_places = |joints: &[V3; JOINTS.len()]| -> Option<On> {
         // About the pelvis: a finger's bone is too short for the world's numbers.
         let near: [V3; JOINTS.len()] = std::array::from_fn(|j| sub(joints[j], joints[0]));
-        own.follows(&bone_rows(bind, &frames(&model_fingers(&model.joints, &near), &model.segments)?), joints)
+        let mut on = own.follows(&bone_rows(bind, &frames(&model_fingers(&model.joints, &near), &model.segments)?), joints)?;
+        larp_modmenu::nodes::hang(&own.nodes, &mut on.0);
+        Some(on)
     };
     let by_turns = |t: &larp_modmenu::scene::Turned| -> Option<On> {
         let nodes = t.nodes.as_ref().filter(|n| n.0.len() == own.rest.len() && n.1 > 0.0 && n.0.iter().flatten().all(|v| v.is_finite()));
@@ -385,7 +387,8 @@ fn own_rows(own: &Own, model: &Vmdl, bind: &[([V3; 3], V3)], at: Posed) -> Optio
         let turning = model.turning.as_ref()?;
         let world = turning.world(t);
         let joints = std::array::from_fn(|j| world[j].1);
-        let (turns, root) = own.follows(&rows_from_rotations(&turning.rest, &world, &turning.bones, t.root), &joints)?;
+        let (mut turns, root) = own.follows(&rows_from_rotations(&turning.rest, &world, &turning.bones, t.root), &joints)?;
+        larp_modmenu::nodes::hang(&own.nodes, &mut turns);
         Some(match nodes {
             Some((its, k)) => (between(&own.nodes, &turns, its, *k), std::array::from_fn(|i| root[i] + (t.root[i] - root[i]) * k)),
             None => (turns, root),

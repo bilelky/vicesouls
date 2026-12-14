@@ -32,6 +32,7 @@ pub mod fx;
 pub mod moves;
 pub mod battle;
 pub mod characters;
+pub mod chosen;
 pub mod garments;
 pub mod keys;
 pub mod hud;
@@ -559,22 +560,35 @@ impl Menu {
                 self.say(if on { "GOD MODE : YES (GAME INVINCIBILITY)" } else { "GOD MODE : NO" });
             }
             ToggleId::Feature(f) => {
-                let on = features::flip(f);
+                // GOJO or SUKUNA in a battle is worn through SKIN GOKU: taken off, the game's own character is back.
+                let on = if features::lent() == Some(f) {
+                    features::set(Feature::GokuSkin, false);
+                    false
+                } else {
+                    features::flip(f)
+                };
                 features::one_skin(f, on);
+                features::settle();
                 tracing::info!(feature = ?f, on, "mod menu: native function");
                 self.say(format!("{} : {}", f.label(), if on { "YES" } else { "NO" }));
             }
             ToggleId::Battle => {
+                if !battle::on() && !battle::there() {
+                    self.say(format!("{} : HIS FILES ARE NOT INSTALLED", battle::label(battle::WHO)));
+                    return;
+                }
                 battle::set_on(!battle::on());
+                features::settle();
                 self.say(if battle::on() { "CUSTOM BATTLE : ON" } else { "CUSTOM BATTLE : OFF" });
             }
             ToggleId::Form(i) => {
                 features::set_goku_form(i as usize);
                 let who = fighters::of(i as usize).name;
-                self.say(if features::goku_skin() { "FORM TAKEN".to_owned() } else { format!("FORM KEPT FOR WHEN YOU PLAY {who}") });
+                self.say(if features::goku_skin() { if fighters::of(i as usize).costumes() { "OUTFIT WORN" } else { "FORM TAKEN" }.to_owned() } else { format!("FORM KEPT FOR WHEN YOU PLAY {who}") });
             }
             ToggleId::Fighter(i) => {
                 let on = features::play_fighter(i as usize);
+                features::settle();
                 let who = fighters::FIGHTERS[i as usize].name;
                 tracing::info!(who, on, "mod menu: the fighter played");
                 self.say(format!("{who} : {}", if on { "YES" } else { "NO" }));
@@ -603,9 +617,9 @@ impl Menu {
             InfoId::KeyHelp => "ENTER ON A LINE, THEN ITS NEW KEY".to_owned(),
             InfoId::GojoColumns => columns("TECHNIQUE", "KEYBOARD", "PAD"),
             InfoId::GokuRecharge => columns("RECHARGE KI", &format!("{} (HOLD)", controls::written_key(controls::recharge_key())), "LB+RB"),
-            InfoId::Guard => columns("GUARD / PARRY", &controls::other_signs(controls::Signs::Keyboard)[2].0[0].written(), "L2+L1"),
+            InfoId::Guard => columns("GUARD / PARRY", &controls::written_key(controls::guard_key()), "L2+L1"),
             InfoId::Grab => columns("GRAB", &format!("GUARD+{}", controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Fun(features::FunAction::GokuCombo)).unwrap_or(0) as u8)), "L2+L1+X"),
-            InfoId::Lock => columns("LOCK ON / LET GO", &controls::other_signs(controls::Signs::Keyboard)[1].0[0].written(), "L2+R1"),
+            InfoId::Lock => columns("LOCK ON / LET GO", &controls::written_key(controls::lock_key()), "L2+R1"),
             InfoId::FastFlight => columns("FAST FLIGHT (FLYING)", &controls::fast_key(), if controls::FAST.get() == 0 { "L3" } else { "L2+CROSS (HOLD)" }),
             InfoId::LockNext => columns("OTHER TARGET", &controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Held(7)).unwrap_or(0) as u8), "L2+LEFT/RIGHT"),
             // The commands as they are now: from the layout and the keys themselves.
@@ -708,7 +722,7 @@ impl Menu {
         match id {
             ToggleId::InfiniteHealth => INFINITE_HEALTH.load(Ordering::Relaxed),
             ToggleId::GodMode => GOD_MODE.load(Ordering::Relaxed),
-            ToggleId::Feature(f) => features::is_set(f),
+            ToggleId::Feature(f) => features::is_set(f) && features::lent().is_none_or(|_| f != Feature::GokuSkin) || features::lent() == Some(f),
             ToggleId::FreeKi => features::ki_free(),
             ToggleId::Form(i) => features::goku_form() == i as usize,
             ToggleId::Fighter(i) => features::plays_fighter(i as usize),
@@ -806,7 +820,7 @@ fn title_keys(held: Vec<u8>, stuck: &[u8], gojo: bool) -> Vec<u8> {
 
 /// The keys of the character worn ([`keys`]) and Shift and Ctrl (Windows virtual keys), kept from the title while SKIN GOJO is on.
 fn gojo_holds(vk: u8) -> bool {
-    keys::taken(vk) || MODIFIERS.contains(&vk) || features::goku_skin() && controls::takes_key(vk)
+    keys::taken(vk) || MODIFIERS.contains(&vk) || features::goku_skin() && controls::takes_key(vk) || features::skin_on() && controls::is_panel_key(vk)
 }
 
 /// Whether the title must not see `vk` (a Windows virtual key, as the layout gives it) held. For readers of the
@@ -960,13 +974,18 @@ pub enum PadUse {
 /// B RED, Y HOLLOW PURPLE, A kept for the TAKE-DOWN) or the D-pad for the others; LB held too gives the stronger
 /// layer, as Shift and Ctrl do on the keyboard. INFINITY and WALK ON WATER are not on the pad (the menu and F2).
 pub fn gojo_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunAction)> {
-    use features::FunAction as T;
     if features::is_set(features::Feature::SukunaSkin) {
         return sukuna_pad_layout(bits, strong);
     }
     if features::is_set(features::Feature::GokuSkin) {
         return goku_pad_layout(bits, strong);
     }
+    gojo_techniques(bits, strong)
+}
+
+/// GOJO's own, whoever is worn.
+pub fn gojo_techniques(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunAction)> {
+    use features::FunAction as T;
     if strong {
         vec![
             (bits.x, T::GojoBlueMax),
@@ -1069,7 +1088,7 @@ pub fn menu_buttons(bits: &PadBits) -> u32 {
 }
 
 /// SKIN GOJO's switches (INFINITY, WALK ON WATER), from a key or the pad: flipped, said in the menu's notice.
-fn flip_gojo(f: features::Feature) {
+pub(crate) fn flip_gojo(f: features::Feature) {
     let now = features::flip(f);
     let mut m = menu();
     m.say(format!("{} {}", f.label(), if now { "ON" } else { "OFF" }));
@@ -1104,7 +1123,7 @@ pub fn pad_with(buttons: u32, triggers: [f32; 2], bits: &PadBits) -> (PadUse, bo
     let gathers = controls::GATHER.get() == 1;
     let (mut layer, on) = {
         let mut l = LAYER.lock().unwrap_or_else(|e| e.into_inner());
-        (controls::layer_step(&mut l, buttons, pressed, triggers, bits, controls::ready(), gathers, controls::clock()), l.on)
+        (controls::layer_step_of(&mut l, buttons, pressed, triggers, bits, controls::ready(), gathers, controls::skin(), controls::clock()), l.on)
     };
     controls::layer_in(on, triggers[0]);
     controls::done(&layer.asks);
@@ -1505,7 +1524,7 @@ mod tests {
     }
 
     /// Held by the tests that make a menu, put a skin on or ask what one takes: those settings are the whole program's.
-    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn opens_navigates_and_closes() {
@@ -1539,6 +1558,52 @@ mod tests {
         }
     }
 
+    /// `LARP_MOD_CHARACTERS` set to the player's folder: GOJO and SUKUNA are played by the runtime while a battle lasts, in
+    /// the look they had, and have their own skin again after it.
+    #[test]
+    fn a_battle_borrows_the_two_of_jujutsu_kaisen() {
+        use super::features::{self, Feature as F};
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        if !features::form_there(32) || forms::form(32).is_none() {
+            return;
+        }
+        let mut menu = Menu::new(config::Config::default());
+        let worn = || (features::is_set(F::GojoSkin), features::is_set(F::SukunaSkin), features::goku_skin());
+        features::set_goku_form(5);
+        for (skin, first) in [(F::GojoSkin, 32), (F::SukunaSkin, 36)] {
+            menu.toggle(ToggleId::Feature(skin));
+            assert_eq!(features::lent(), None);
+            menu.toggle(ToggleId::Battle);
+            assert_eq!((features::lent(), worn(), features::goku_form()), (Some(skin), (false, false, true), first));
+            // The menu says he is played, and not GOKU.
+            assert!(menu.toggled(ToggleId::Feature(skin)) && !menu.toggled(ToggleId::Feature(F::GokuSkin)));
+            assert!(features::look_of(first).is_some());
+            menu.toggle(ToggleId::Battle);
+            assert_eq!((features::lent(), features::is_set(skin), features::goku_skin(), features::goku_form()), (None, true, false, 5));
+            // Taken off in the middle of one: nobody is worn, and nothing comes back by itself.
+            menu.toggle(ToggleId::Battle);
+            menu.toggle(ToggleId::Feature(skin));
+            assert_eq!((features::lent(), worn()), (None, (false, false, false)));
+            menu.toggle(ToggleId::Battle);
+            assert_eq!((worn(), features::goku_form()), ((false, false, false), 5));
+            // GOKU taken in the middle of his: GOKU it is.
+            menu.toggle(ToggleId::Feature(skin));
+            menu.toggle(ToggleId::Battle);
+            menu.toggle(ToggleId::Fighter(0));
+            assert_eq!((features::lent(), worn(), features::goku_form()), (None, (false, false, true), 0));
+            menu.toggle(ToggleId::Battle);
+            menu.toggle(ToggleId::Fighter(0));
+            features::set_goku_form(5);
+        }
+        features::set_goku_form(0);
+    }
+
+    #[test]
+    fn the_one_chosen_in_the_launcher_has_a_menu_of_his_own() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        chosen::tests::each_has_a_menu_of_his_own();
+    }
+
     #[test]
     fn a_form_is_picked_by_its_name_and_marked() {
         let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1558,6 +1623,10 @@ mod tests {
         assert_eq!((rows.len(), rows[6].label.as_str(), features::goku_form()), (9, "ULTRA EGO", 9));
         assert!(m.toggled(ToggleId::Fighter(1)) && !m.toggled(ToggleId::Fighter(0)) && features::played() == "VEGETA, BASE");
         assert!(!features::his(features::FunAction::GokuTeleport) && features::his(features::FunAction::GokuTransform));
+        // JOTARO turns into nothing: his seven looks are clothes, under APPEARANCE.
+        m.toggle(ToggleId::Fighter(2));
+        assert!(pages::rows(PageId::Transformations).iter().all(|r| !matches!(r.kind, Kind::Toggle(_) | Kind::Action(_))));
+        assert_eq!(pages::rows(PageId::Appearance).iter().filter(|r| matches!(r.kind, Kind::Toggle(ToggleId::Form(_)))).count(), 7);
         m.toggle(ToggleId::Fighter(0));
         assert!(m.toggled(ToggleId::Fighter(0)) && features::goku_form() == 0 && features::his(features::FunAction::GokuTeleport));
         m.toggle(ToggleId::Fighter(0));

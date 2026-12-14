@@ -81,6 +81,9 @@ struct Ball {
     thing: Option<u32>,
 }
 
+/// GOJO's and SUKUNA's looks in a fight of the runtime's.
+#[path = "modgame_goku_curse.rs"]
+mod curse;
 /// The layered effects of his forms.
 #[path = "modgame_goku_cards.rs"]
 mod cards;
@@ -112,6 +115,11 @@ mod things;
 pub(super) use things::placed as things_now;
 #[path = "modgame_goku_stop.rs"]
 mod stop;
+#[path = "modgame_goku_still.rs"]
+mod still;
+/// How an ultimate ends in the title's world.
+#[path = "modgame_goku_great.rs"]
+mod great;
 /// A fight of the plugin's off the game, for the tests.
 #[cfg(test)]
 #[path = "modgame_goku_arena.rs"]
@@ -300,17 +308,21 @@ fn kame_begin(kind: F, form: usize, now: u64) -> Option<(Kame, KameLook)> {
 fn beam_card(kind: F, form: usize) -> Option<(String, f32)> {
     let form = beam_form(kind, form);
     let own = cards::own(form)?;
-    let its = forms::form(form);
-    let beam = its.as_ref().and_then(|f| match kind {
-        F::GokuSuperKamehameha => f.superkame.as_ref(),
-        F::GokuInstantKamehameha => f.instant.as_ref(),
-        _ => None,
-    });
     let first = format!("{own}_tech1");
-    Some(match beam {
+    Some(match its_beam(kind, form) {
         Some(b) => (Some(format!("{own}_{}", b.fx.as_deref().unwrap_or("tech3"))).filter(|n| cards::there(n)).unwrap_or(first), 1.0),
         None => (first, if kind == F::GokuSuperKamehameha && form == 0 { 1.4 } else { 1.0 }),
     })
+}
+
+/// The beam of the form's own that one is, when it is not its first.
+fn its_beam(kind: F, form: usize) -> Option<forms::Beam> {
+    let its = forms::form(beam_form(kind, form))?;
+    match kind {
+        F::GokuSuperKamehameha => its.superkame.clone(),
+        F::GokuInstantKamehameha => its.instant.clone(),
+        _ => None,
+    }
 }
 
 fn kame_play(look: &KameLook, phase: Phase, began: u64, fade: u64, now: u64) {
@@ -376,7 +388,9 @@ fn kame_step(t: &mut Goku, mut kame: Kame, form: usize, c0: u64, c1: u64, now: u
     }
     let card = beam_card(t.kind, form);
     let mut over = false;
-    let radius = |power: f32| if strong { 2.2 } else { 1.3 } * (0.65 + 0.5 * power);
+    // The ultimate's is as wide as its form makes it (the player, 13/12/2026: forms.toml).
+    let (wide, great) = its_beam(t.kind, form).map_or((1.0, 0.0), |b| (b.wide, b.blast));
+    let radius = |power: f32| if strong { 2.2 } else { 1.3 } * (0.65 + 0.5 * power) * wide;
     for act in kame.step(now, input) {
         match act {
             Act::Play { phase, began, fade } => {
@@ -416,7 +430,10 @@ fn kame_step(t: &mut Goku, mut kame: Kame, form: usize, c0: u64, c1: u64, now: u
             Act::BeamEnds { .. } => {
                 if let Some(b) = t.beam.take() {
                     let end = add3(b.from, b.way, b.reach);
-                    if b.blocked {
+                    if great::goes_off(end, great, form, (c0, c1), now) {
+                        // His ultimate: wherever it ends, the sky too.
+                        rival::blast(end, great, 0.5 * beam_worth(t.kind, kame.power(now)), React::Launch, t.look.push);
+                    } else if b.blocked {
                         gojo_boom_shaking(end, true, 0.6);
                         gojo_scorch(end, b.radius * 3.0);
                     }
@@ -503,7 +520,7 @@ fn kame_step(t: &mut Goku, mut kame: Kame, form: usize, c0: u64, c1: u64, now: u
         }
         if let Some(b) = t.beam {
             if let Some((name, scale)) = &card {
-                cards::hold(cards::BEAM, name, cards::Hold::Hands, b.from, Some(add3(b.from, b.way, b.reach)), b.way, scale * (0.8 + 0.35 * power), now);
+                cards::hold(cards::BEAM, name, cards::Hold::Hands, b.from, Some(add3(b.from, b.way, b.reach)), b.way, scale * wide * (0.8 + 0.35 * power), now);
                 if b.blocked {
                     cards::signal(cards::BEAM, Event::Touch);
                 }
@@ -829,6 +846,16 @@ pub(super) fn goku_melee(c0: u64, c1: u64) -> u64 {
     }
     LAST.store(now, Ordering::Relaxed);
     1u64 << F::GokuCombo as u32
+}
+
+/// Whether the techniques' layer of the pad may have the triggers: on foot or flying, no weapon in his hands.
+pub(super) fn layer_ready(c0: u64, c1: u64, now: u64) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if now >= NEXT.load(Ordering::Relaxed) || now + 1_000 < NEXT.load(Ordering::Relaxed) {
+        NEXT.store(now + 100, Ordering::Relaxed);
+        let armed = native(N_ARMED, &[c0, c1, 7]).is_some_and(|r| r[0] & 0xFF != 0);
+        larp_modmenu::controls::ready_in(!armed && gojo_mover(c0, c1) == (c0, c1));
+    }
 }
 
 /// FLIGHT asked: off the ground, or down to it; asked again on the way down, he stays up there.
@@ -1241,7 +1268,8 @@ fn aura_step(bits: &mut Vec<SukunaBit>, at: [f32; 3], form: usize, now: u64, str
         return;
     }
     let light = fighters::form(form).light;
-    if light == Light::Base && strong <= 0.0 {
+    // (GOJO and SUKUNA have their own: `curse`.)
+    if light == Light::Base && strong <= 0.0 || curse::is(form) {
         fx::release(FX_AURA);
         fx::release(FX_FLAMES);
         return;
@@ -1476,7 +1504,7 @@ fn held_beam(form: usize, way: [f32; 3]) -> Option<String> {
 
 fn beam_step(t: &mut Goku, c0: u64, c1: u64, now: u64, dt: f32, colour: [f32; 3]) {
     let Some(mut b) = t.beam else { return };
-    let most = 90.0;
+    let most = its_beam(t.kind, larp_modmenu::features::goku_form()).map_or(90.0, |b| b.far);
     let want = (b.reach + t.look.speed * dt).min(most);
     let stop = gojo_probe(c0, c1, b.from, add3(b.from, b.way, want)).map(|h| len3(sub3(h.0, b.from)));
     b.blocked = stop.is_some();
@@ -1615,15 +1643,7 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
         return;
     }
     WAS_ON.store(true, Ordering::Relaxed);
-    // Whether the techniques' layer of the pad may have the triggers: on foot or flying, no weapon in his hands.
-    {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        if now >= NEXT.load(Ordering::Relaxed) || now + 1_000 < NEXT.load(Ordering::Relaxed) {
-            NEXT.store(now + 100, Ordering::Relaxed);
-            let armed = native(N_ARMED, &[c0, c1, 7]).is_some_and(|r| r[0] & 0xFF != 0);
-            larp_modmenu::controls::ready_in(!armed && gojo_mover(c0, c1) == (c0, c1));
-        }
-    }
+    layer_ready(c0, c1, now);
     let form = larp_modmenu::features::goku_form();
     let mut slot = GOKU.lock().unwrap_or_else(|e| e.into_inner());
     // FLIGHT asked during a technique is kept for its end (it was dropped: he thought he was stuck in the air).
@@ -1674,6 +1694,7 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
         start(&mut slot, kind, form, flying, c0, c1, now);
     }
     flight_step(c0, c1, now, slot.is_some() || fight::busy());
+    great::step((c0, c1), now);
     let body = position_of(c0, c1);
     {
         let mut a = AMBIENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1725,7 +1746,10 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
     }
     let ours = slot.is_some() || fight::busy() || FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).on;
     let title = !ours && (gojo_mover(c0, c1) != (c0, c1) || [N_DEAD, N_IS_RAGDOLL].iter().any(|n| native(*n, &[c0, c1]).is_some_and(|r| r[0] & 0xFF != 0)));
-    ground::watch(c0, c1, ours, title, larp_modmenu::features::leaves_guard(), now);
+    // Walking only: the techniques' trigger held with the stick at rest is no wish to move (the player's session of 13/12,
+    // 21:44: woken three times for it, standing in front of the panel).
+    let [x, y] = larp_modmenu::features::fight_stick();
+    ground::watch(c0, c1, ours, title, x.hypot(y) > 0.2, now);
     // The effects' particles first, in their slots (their places in the list kept from one pass to the next, for the
     // drawing's motion vectors), then the rest.
     let mut all = Vec::with_capacity(orbs.len() + fx::SLOTS);
@@ -1736,6 +1760,7 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
     all.append(&mut orbs);
     if let Some((eye, _)) = shown_view() {
         stop::shapes([eye.0, eye.1, eye.2], now, &mut all);
+        great::shapes([eye.0, eye.1, eye.2], now, &mut all);
     }
     *GOKU_ORBS.lock().unwrap_or_else(|e| e.into_inner()) = all;
 }
@@ -1747,6 +1772,20 @@ fn commanded(fun: u64, form: usize) -> u64 {
         return fun;
     }
     let Some(its) = forms::form(form) else { return fun };
+    let mut fun = fun;
+    if fighters::of(form).costumes() {
+        // Nobody to turn into: a technique of his there, or nothing (the player, 13/12).
+        for (f, name) in [(F::GokuTransform, "transform"), (F::GokuPowerDown, "power_down")] {
+            if fun & 1u64 << f as u32 == 0 {
+                continue;
+            }
+            fun &= !(1u64 << f as u32);
+            match its.commands.iter().find(|c| c.0 == name) {
+                Some((_, slot)) => larp_modmenu::controls::ask_slot(*slot),
+                None => larp_modmenu::hud::refuse("HE DOES NOT TRANSFORM"),
+            }
+        }
+    }
     const GOKUS: [F; 7] = [F::GokuKamehameha, F::GokuSuperKamehameha, F::GokuInstantKamehameha, F::GokuSpiritBomb, F::GokuKiai, F::GokuTeleport, F::GokuKick];
     let mut left = fun;
     for f in GOKUS.into_iter().filter(|f| fun & 1u64 << *f as u32 != 0) {

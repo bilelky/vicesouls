@@ -7,7 +7,7 @@
 //! `hud.rs`). A drawer without blending has [`boxes`]: the gauges alone in plain colours (`larp-gpu`'s `host/modmenu.rs`).
 //! Nothing is drawn once the adapter says nothing any more (a loading, the skin off). The drawing is ours.
 
-use crate::controls::{self, Sign, Signs};
+use crate::controls::{self, Part, Sign, Signs, Skin};
 use crate::remote::{Tank, Technique, why};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -148,8 +148,7 @@ pub fn drawn_by_shapes() {
 
 /// Seen at `now`, unless `LARP_GOKU_HUD=0`.
 fn on(s: &Shown, now: u64) -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_GOKU_HUD").map_or(true, |v| v.trim() != "0"))
+    hud_wished()
         && crate::enabled()
         && !crate::is_open()
         && crate::features::goku_skin()
@@ -159,7 +158,17 @@ fn on(s: &Shown, now: u64) -> bool {
 }
 
 pub fn wanted() -> bool {
-    shown(|s| on(s, controls::clock()))
+    shown(|s| on(s, controls::clock())) || skin_seen().is_some()
+}
+
+/// GOJO or SUKUNA with his own techniques, on foot and unarmed: his panel and its few words, no gauge (nothing runs out).
+fn skin_seen() -> Option<Skin> {
+    (hud_wished() && controls::ready() == Some(true)).then(controls::skin).flatten()
+}
+
+fn hud_wished() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_GOKU_HUD").map_or(true, |v| v.trim() != "0"))
 }
 
 /// The gauges' boxes for a picture of `width` by `height`, back to front; none when [`shapes`] are drawn.
@@ -254,6 +263,11 @@ impl Page {
         let tint = |c: [u8; 3]| [c[0], c[1], c[2], if dim { 110 } else { 255 }];
         let inner = [x + 6.5 * s, top + 6.5 * s, d - 13.0 * s, d - 13.0 * s];
         match sign {
+            Sign::Word(w) => {
+                let wide = 10.5 * w.chars().count() as f32 * s;
+                self.text(x + wide / 2.0, y, 14.0, Side::Centre, w, GREY);
+                return x + wide;
+            }
             Sign::Key(k) => {
                 let w = (14.0 + 9.0 * k.chars().count() as f32).max(24.0) * s;
                 self.rect(x, top + 1.0 * s, w, d - 2.0 * s, 5.0 * s, tint([222, 228, 238]));
@@ -302,7 +316,10 @@ impl Page {
     fn signs(&mut self, x: f32, y: f32, signs: &[Sign], dim: bool) -> f32 {
         let mut x = x;
         for (i, sign) in signs.iter().enumerate() {
-            if i > 0 {
+            let word = |s: &Sign| matches!(s, Sign::Word(_));
+            if i > 0 && (word(sign) || word(&signs[i - 1])) {
+                x += 6.0 * self.s;
+            } else if i > 0 {
                 self.text(x + 6.0 * self.s, y, 14.0, Side::Centre, "+", GREY);
                 x += 12.0 * self.s;
             }
@@ -312,11 +329,94 @@ impl Page {
     }
 }
 
-/// The panel: the form, its five techniques by what asks for them, the other commands.
-fn panel(page: &mut Page, seen: &Seen, tank: &Tank, free: bool, signs: Signs, (width, height): (f32, f32)) {
+/// The panel's width, its lines' heights: a technique, its head, a part's title, another command, the last line.
+const PANEL_W: f32 = 520.0;
+const ROW: f32 = 40.0;
+const HEAD: f32 = 34.0;
+const TITLE: f32 = 22.0;
+const LINE: f32 = 24.0;
+const TIP: f32 = 26.0;
+
+/// How high `parts` are, two commands to a line.
+fn parts_high(parts: &[Part]) -> f32 {
+    parts.iter().map(|p| TITLE + LINE * p.1.len().div_ceil(2) as f32).sum()
+}
+
+/// The other commands: each part's title, then two to a line, down the first column then the second.
+fn parts_drawn(page: &mut Page, parts: &[Part], x: f32, mut y: f32, w: f32) {
     let s = page.s;
-    let (w, row, head, foot, pad) = (452.0 * s, 45.0 * s, 34.0 * s, 36.0 * s, 12.0 * s);
-    let h = head + row * seen.techniques.len() as f32 + foot + 4.0 * s;
+    for (title, commands) in parts {
+        page.text(x + 16.0 * s, y + TITLE * 0.55 * s, 12.0, Side::Left, title, KI_LIGHT);
+        let from = x + (28.0 + 8.6 * title.chars().count() as f32) * s;
+        page.rect(from, y + TITLE * 0.55 * s - 0.5 * s, x + w - 14.0 * s - from, s.max(1.0), 0.0, KI_NONE);
+        y += TITLE * s;
+        let lines = commands.len().div_ceil(2);
+        let half = (w - 32.0 * s) / 2.0;
+        for (i, c) in commands.iter().enumerate() {
+            let (left, at) = (x + 16.0 * s + (i / lines) as f32 * half, y + LINE * s * ((i % lines) as f32 + 0.5));
+            // Smaller signs than the techniques': a command is a line of small letters.
+            page.s = s * 0.76;
+            let end = page.signs(left, at, &c.signs, false) + 9.0 * s;
+            page.s = s;
+            let state = if c.on.is_some() { 32.0 * s } else { 0.0 };
+            let room = (left + half - 8.0 * s - end - state) / s;
+            let size = (room / (0.76 * c.name.chars().count().max(1) as f32)).clamp(8.0, 13.5);
+            page.text(end, at, size, Side::Left, &c.name, WHITE);
+            if let Some(on) = c.on {
+                page.text(left + half - 10.0 * s, at, 12.0, Side::Right, if on { "ON" } else { "OFF" }, if on { GREEN } else { GREY });
+            }
+        }
+        y += LINE * s * lines as f32;
+    }
+}
+
+/// Something worth knowing, on the panel's last line.
+fn tip(page: &mut Page, said: &str, x: f32, bottom: f32) {
+    let size = ((PANEL_W - 32.0) / (0.76 * said.chars().count() as f32)).min(12.0);
+    page.text(x + 16.0 * page.s, bottom - TIP / 2.0 * page.s, size, Side::Left, said, GREY);
+}
+
+/// The few words where the panel stands once its button is held: white, small, over a shadow.
+fn hint(page: &mut Page, signs: Signs, (width, height): (f32, f32)) {
+    let s = page.s;
+    let Sign::Key(key) = controls::layer_sign(signs) else { return };
+    if key == "-" {
+        return;
+    }
+    let (x, y) = (place(0) * width + 4.0 * s, (place(1) * height - 12.0 * s).max(12.0 * s));
+    let said = format!("HOLD {key} FOR MENU");
+    let off = (1.2 * s).max(1.0);
+    page.text(x + off, y + off, 15.0, Side::Left, &said, [0, 0, 0, 210]);
+    page.text(x, y, 15.0, Side::Left, &said, WHITE);
+}
+
+/// GOJO's panel, SUKUNA's: his name, what each button does; nothing runs out, so no price and no gauge.
+fn skin_panel(page: &mut Page, skin: Skin, parts: &[Part], (width, height): (f32, f32)) {
+    let high = HEAD + parts_high(parts) + TIP;
+    page.s = page.s.min(0.96 * height / high).min(0.96 * width / PANEL_W);
+    let s = page.s;
+    let (w, h) = (PANEL_W * s, high * s);
+    let x = (place(0) * width).min(width - w).max(0.0) - 14.0 * s * (1.0 - page.fade);
+    let top = (place(1) * height - h).clamp(0.0, (height - h).max(0.0));
+    let (name, ink, said) = match skin {
+        Skin::Gojo => ("GOJO SATORU", KI, "INFINITY STOPS WHAT COMES AT HIM"),
+        Skin::Sukuna => ("RYOMEN SUKUNA", RED, "A DOMAIN ASKED AGAIN CLOSES.  WHEEL, 4 TURNS : WORLD CUT"),
+    };
+    page.rect(x, top, w, h, 10.0 * s, DARK);
+    page.rect(x, top + 8.0 * s, 3.0 * s, h - 16.0 * s, 1.5 * s, ink);
+    page.text(x + 16.0 * s, top + HEAD / 2.0 * s, 18.0, Side::Left, name, WHITE);
+    parts_drawn(page, parts, x, top + HEAD * s, w);
+    tip(page, said, x, top + h);
+}
+
+/// The panel: the form, its techniques by what asks for them, then everything else he can do.
+#[allow(clippy::too_many_arguments)]
+fn panel(page: &mut Page, seen: &Seen, tank: &Tank, free: bool, signs: Signs, parts: &[Part], (width, height): (f32, f32)) {
+    let high = HEAD + ROW * seen.techniques.len() as f32 + parts_high(parts) + TIP;
+    page.s = page.s.min(0.96 * height / high).min(0.96 * width / PANEL_W);
+    let s = page.s;
+    let (w, row, head, pad) = (PANEL_W * s, ROW * s, HEAD * s, 12.0 * s);
+    let h = high * s;
     // He slides in by a little from the side.
     let x = (place(0) * width).min(width - w).max(0.0) - 14.0 * s * (1.0 - page.fade);
     let top = (place(1) * height - h).clamp(0.0, (height - h).max(0.0));
@@ -393,14 +493,20 @@ fn panel(page: &mut Page, seen: &Seen, tank: &Tank, free: bool, signs: Signs, (w
             page.text(left, y + 10.0 * s, 13.0, Side::Left, why::said(t.why), RED);
         }
     }
-    let y = top + h - foot / 2.0 - 1.0 * s;
-    let mut at = x + pad + 4.0 * s;
-    for (signs, what) in controls::other_signs(signs) {
-        let dim = what == "LOCK" && seen.locked.is_none();
-        at = page.signs(at, y, &signs, false) + 6.0 * s;
-        page.text(at, y, 13.0, Side::Left, what, if dim || what != "LOCK" { GREY } else { GREEN });
-        at += (9.0 * what.len() as f32 + 16.0) * s;
-    }
+    parts_drawn(page, parts, x, top + head + row * seen.techniques.len() as f32, w);
+    let stand = crate::fighters::of(crate::features::goku_form()).stand.is_some();
+    tip(page, if stand { "GUARD JUST AS A BLOW LANDS : THE STAND PUSHES IT BACK" } else { "GUARD JUST BEFORE A BLOW : HE AVOIDS IT" }, x, top + h);
+}
+
+/// What the fighter worn can do besides his slots' techniques.
+fn fighter_parts(seen: &Seen, signs: Signs) -> Vec<Part> {
+    use crate::features::{self, FunAction};
+    let him = crate::fighters::of(features::goku_form());
+    // Those of GOKU's own are nobody else's: the others have theirs in the slots.
+    let has = |f: FunAction| him.first == 0 || features::commanded(f).is_none() && (!him.costumes() || f == FunAction::GokuFlight);
+    // Who has no form to turn into has techniques there.
+    let transforms = !him.costumes() && !seen.techniques.iter().any(|t| t.slot >= controls::SECRET_1);
+    controls::fighter_parts(signs, transforms, !him.costumes(), features::goku_flying(), has)
 }
 
 /// His gauges, low in the middle: the title keeps its map and its weapons to the sides.
@@ -495,6 +601,10 @@ fn told(st: &Shown, asked: bool, known: bool, now: u64) {
 pub fn shapes(width: u32, height: u32) -> Vec<Shape> {
     let now = controls::clock();
     shown(|st| {
+        if let Some(skin) = skin_seen() {
+            st.panel = (faded(st.panel.0, controls::panel_shown(), now.saturating_sub(st.panel.1)), now);
+            return skin_drawing(skin, st.panel.0, controls::signs(), hinted(), width, height);
+        }
         if !on(st, now) {
             return Vec::new();
         }
@@ -506,7 +616,7 @@ pub fn shapes(width: u32, height: u32) -> Vec<Shape> {
             st.going = st.panel.0 < was;
             told(st, asked, known, now);
         }
-        let mut all = drawing(&st.gauges, &st.seen, (st.refused != 0).then(|| (now.saturating_sub(st.refused), st.line.as_str())), st.panel.0, controls::signs(), now, width, height);
+        let mut all = drawing(&st.gauges, &st.seen, (st.refused != 0).then(|| (now.saturating_sub(st.refused), st.line.as_str())), st.panel.0, controls::signs(), hinted(), now, width, height);
         if let Some((r, _)) = st.rival.as_ref().filter(|r| now.saturating_sub(r.1) < KEEPS_MS) {
             all.extend(rival(r, now, width, height));
         }
@@ -589,11 +699,33 @@ fn rival(r: &Rival, clock: u64, width: u32, height: u32) -> Vec<Shape> {
     page.out
 }
 
-#[allow(clippy::too_many_arguments)]
-fn drawing(g: &Gauges, seen: &Seen, refused: Option<(u64, &str)>, open: f32, signs: Signs, clock: u64, width: u32, height: u32) -> Vec<Shape> {
+/// Whether the few words are to be seen: the panel comes when held, and can be asked for now.
+fn hinted() -> bool {
+    controls::HINT.get() == 0 && controls::PANEL.get() == 0 && controls::ready() == Some(true)
+}
+
+/// The picture's scale: by its height, and no wider than a narrow one has room for.
+fn scale(width: u32, height: u32) -> f32 {
+    (height as f32 / 1080.0).min(width as f32 / 1100.0).max(0.3) * place(2)
+}
+
+fn skin_drawing(skin: Skin, open: f32, signs: Signs, hinted: bool, width: u32, height: u32) -> Vec<Shape> {
     let size = (width as f32, height as f32);
-    // By the height, and no wider than a narrow picture has room for.
-    let s = (height as f32 / 1080.0).min(width as f32 / 1100.0).max(0.3) * place(2);
+    let mut page = Page { s: scale(width, height), fade: 1.0 - open, out: Vec::new() };
+    if hinted && open < 1.0 {
+        hint(&mut page, signs, size);
+    }
+    if open > 0.0 {
+        page.fade = open;
+        skin_panel(&mut page, skin, &controls::skin_parts(signs, skin), size);
+    }
+    page.out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drawing(g: &Gauges, seen: &Seen, refused: Option<(u64, &str)>, open: f32, signs: Signs, hinted: bool, clock: u64, width: u32, height: u32) -> Vec<Shape> {
+    let size = (width as f32, height as f32);
+    let s = scale(width, height);
     let mut page = Page { s, fade: 1.0, out: Vec::new() };
     gauges(&mut page, g, seen, refused.filter(|r| r.1.contains("KI")).map(|r| r.0), clock, size);
     if let Some((ms, line)) = refused.filter(|r| r.0 < SAID_MS && !r.1.is_empty()) {
@@ -603,9 +735,13 @@ fn drawing(g: &Gauges, seen: &Seen, refused: Option<(u64, &str)>, open: f32, sig
         page.rect((size.0 - w) / 2.0, y - 14.0 * s, w, 28.0 * s, 8.0 * s, DARK);
         page.text(size.0 / 2.0, y, 17.0, Side::Centre, line, RED);
     }
+    if hinted && open < 1.0 {
+        page.fade = 1.0 - open;
+        hint(&mut page, signs, size);
+    }
     if open > 0.0 {
         page.fade = open;
-        panel(&mut page, seen, &g.tank, g.free, signs, size);
+        panel(&mut page, seen, &g.tank, g.free, signs, &fighter_parts(seen, signs), size);
     }
     page.out
 }
@@ -653,11 +789,11 @@ fn laid(g: &Gauges, refused: Option<u64>, clock: u64, width: u32, height: u32) -
 /// The drawing with a form's techniques in every state there is, for a look at it off the game (`signs`: `xbox`,
 /// `keyboard`, else a PlayStation pad's; `free`: his ki without end).
 pub fn sample(width: u32, height: u32, signs: Option<&str>, free: bool) -> Vec<Shape> {
-    sample_of(width, height, signs, free, None)
+    sample_of(width, height, signs, free, None, 1.0)
 }
 
 /// The same with the form `name` and the techniques of a moveset's text (`moves/<form>.toml`).
-pub fn sample_of(width: u32, height: u32, signs: Option<&str>, free: bool, of: Option<(&str, &str)>) -> Vec<Shape> {
+pub fn sample_of(width: u32, height: u32, signs: Option<&str>, free: bool, of: Option<(&str, &str)>, open: f32) -> Vec<Shape> {
     let t = |slot, name: &str, kind: &str, energy, stocks, powered, target, why| Technique { slot, name: name.into(), kind: kind.into(), energy, stocks, powered, target, running: false, why };
     let mut seen = Seen {
         form: "SUPER SAIYAN 2".into(),
@@ -691,12 +827,60 @@ pub fn sample_of(width: u32, height: u32, signs: Option<&str>, free: bool, of: O
         Some("keyboard") => Signs::Keyboard,
         _ => Signs::PlayStation,
     };
-    drawing(&Gauges { life: 0.8, tank, free }, &seen, Some(note).filter(|n| !n.1.is_empty()), 1.0, signs, 0, width, height)
+    drawing(&Gauges { life: 0.8, tank, free }, &seen, Some(note).filter(|n| !n.1.is_empty()), open, signs, true, 0, width, height)
+}
+
+/// GOJO's panel or SUKUNA's (`open` 1), or only the few words of before it (0), off the game.
+pub fn sample_skin(width: u32, height: u32, signs: Option<&str>, skin: Skin, open: f32) -> Vec<Shape> {
+    let signs = match signs {
+        Some("xbox") => Signs::Xbox,
+        Some("keyboard") => Signs::Keyboard,
+        _ => Signs::PlayStation,
+    };
+    skin_drawing(skin, open, signs, true, width, height)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn texts(all: &[Shape]) -> Vec<&str> {
+        all.iter().filter_map(|s| if let Shape::Text { text, .. } = s { Some(text.as_str()) } else { None }).collect()
+    }
+
+    /// Closed: the few words, and nothing else of the panel. Held: everything each can do, in the picture, no gauge.
+    #[test]
+    fn gojo_s_and_sukuna_s_panels_say_every_technique_of_theirs() {
+        for (w, h) in [(640u32, 360u32), (1280, 720), (1920, 1080), (3440, 1440)] {
+            for (skin, who) in [(Skin::Gojo, crate::keys::GOJO_AT), (Skin::Sukuna, crate::keys::SUKUNA_AT)] {
+                for (signs, hint) in [(None, "HOLD L2 FOR MENU"), (Some("xbox"), "HOLD LT FOR MENU"), (Some("keyboard"), "HOLD U FOR MENU")] {
+                    let closed = sample_skin(w, h, signs, skin, 0.0);
+                    assert_eq!(texts(&closed), [hint, hint], "its shadow, then itself");
+                    assert!(closed.iter().all(|s| matches!(s, Shape::Text { .. })), "no bar");
+                    let all = sample_skin(w, h, signs, skin, 1.0);
+                    for line in crate::keys::lines(who).iter().filter(|l| skin == Skin::Gojo || l.label != "INFINITY") {
+                        assert!(texts(&all).contains(&line.label), "{skin:?} {signs:?}: {}", line.label);
+                    }
+                    assert!(!texts(&all).contains(&hint));
+                    for s in &all {
+                        let Shape::Box { at, .. } = s else { continue };
+                        assert!(at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= w as f32 + 0.5 && at[1] + at[3] <= h as f32 + 0.5, "{w}x{h}: {at:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The commands written nowhere before (14/12): the ki's button, the combos, the rest.
+    #[test]
+    fn a_fighter_s_panel_says_the_combos_and_the_other_commands() {
+        for signs in [None, Some("xbox"), Some("keyboard")] {
+            let all = sample(1920, 1080, signs, false);
+            for t in ["KI BLAST", "10-HIT COMBO", "CHARGED HIT", "FINISHER", "LAUNCHER", "SLAM", "VANISH", "DASH / DODGE", "GUARD", "GRAB", "LOCK ON", "RECHARGE KI", "FLIGHT", "TRANSFORM", "POWER DOWN"] {
+                assert!(texts(&all).contains(&t), "{signs:?}: {t}");
+            }
+        }
+    }
 
     #[test]
     fn the_drawing_stays_in_the_picture_and_says_what_the_runtime_said() {
@@ -716,7 +900,7 @@ mod tests {
         // The panel away, its lines are too; the gauges stay.
         let tank = Tank { energy: 72.0, energy_most: 100.0, ..Default::default() };
         let seen = Seen { techniques: vec![Technique { name: "Full Power".into(), ..Default::default() }], ..Default::default() };
-        let all = drawing(&Gauges { life: 1.0, tank, free: false }, &seen, None, 0.0, Signs::Xbox, 0, 1920, 1080);
+        let all = drawing(&Gauges { life: 1.0, tank, free: false }, &seen, None, 0.0, Signs::Xbox, true, 0, 1920, 1080);
         assert!(!all.is_empty() && !all.iter().any(|s| matches!(s, Shape::Text { text, .. } if text == "FULL POWER")));
     }
 

@@ -2119,6 +2119,19 @@ pub fn dim(quads: &mut [Quad], k: f32) {
     }
 }
 
+/// Their colours turned to `colour`, each as bright as it was: an effect of a gold form on a violet one.
+pub fn recolour(quads: &mut [Quad], colour: V3) {
+    let light = |c: V3| 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2];
+    let own = light(colour).max(0.05);
+    for q in quads.iter_mut().filter(|q| q.blend != Blend::Under) {
+        // They lie many deep, added one to the other: little of their own left in each makes the whole theirs again.
+        const HUE: f32 = 0.9;
+        let most = q.colour.iter().copied().fold(0.0, f32::max);
+        let k = (light(q.colour) / own).min(1.2 * most / colour.iter().copied().fold(0.05, f32::max));
+        q.colour = std::array::from_fn(|i| q.colour[i] * (1.0 - HUE) + colour[i] * k * HUE);
+    }
+}
+
 /// The recharge's own effect is made of more layers yet, added to the aura: [`dim`] for it.
 pub const GATHERED: f32 = 1.8;
 
