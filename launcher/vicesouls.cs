@@ -115,7 +115,14 @@ static class Program
         if ((args.Length == 1 || args.Length == 2) && args[0] == "--play")
         {
             var s = Settings.Load();
-            if (args.Length == 2)
+            if (args.Length == 2 && args[1].Contains("+"))
+            {
+                // Several at once (--play sukuna+sukunatest, the player, 20/12: both SUKUNA to try every attack of each): for
+                // this launch alone, the one picked in the window is kept.
+                s.WholeMenu = false;
+                s.Character = args[1].ToLowerInvariant();
+            }
+            else if (args.Length == 2)
             {
                 s.WholeMenu = args[1] == "menu";
                 if (!s.WholeMenu) s.Character = args[1].ToLowerInvariant();
@@ -184,7 +191,7 @@ static class Program
         using (var bmp = new Bitmap(f.Width, f.Height))
         {
             f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
-            bmp.Save(file);
+            bmp.Save(file, System.Drawing.Imaging.ImageFormat.Png);
         }
     }
 }
@@ -201,8 +208,9 @@ class Settings
     public string Look = "bandeau";
     /// The character played (his folder's name): the game's menu is made for him alone, and he is played by himself.
     public string Character = "";
-    /// The menu of those who make the mod instead: every character and every tool.
-    public bool WholeMenu;
+    /// The game's menu with every character installed in it (since 1.8.0, the player, 19/12: one version, all of them in the
+    /// menu); unchecked, the one picked here alone. A new key: 1.7.0 wrote whole_menu=0 for everyone.
+    public bool WholeMenu = true;
     /// The pictures of the window (--shot): nothing written.
     public static bool Quiet;
     public string Console = "";
@@ -242,7 +250,7 @@ class Settings
                 case "game": s.GameExe = v; break;
                 case "look": s.Look = v; break;
                 case "character": s.Character = v; break;
-                case "whole_menu": s.WholeMenu = v == "1"; break;
+                case "all_characters": s.WholeMenu = v == "1"; break;
                 case "console": s.Console = v; break;
                 case "resolution": s.Resolution = v; break;
                 case "data": s.DataDir = v; break;
@@ -267,7 +275,7 @@ class Settings
             "game=" + GameExe,
             "look=" + Look,
             "character=" + Character,
-            "whole_menu=" + (WholeMenu ? "1" : "0"),
+            "all_characters=" + (WholeMenu ? "1" : "0"),
             "console=" + Console,
             "resolution=" + Resolution,
             "data=" + DataDir,
@@ -441,7 +449,8 @@ static class Characters
     public static Character Chosen(Settings s)
     {
         var there = All().Where(c => c.There).ToList();
-        return there.FirstOrDefault(c => c.Folder == s.Character) ?? there.FirstOrDefault(c => !c.Draft) ?? there.FirstOrDefault();
+        string first = (s.Character ?? "").Split('+')[0];
+        return there.FirstOrDefault(c => c.Folder == first) ?? there.FirstOrDefault(c => !c.Draft) ?? there.FirstOrDefault();
     }
 
     public static List<Character> All()
@@ -453,9 +462,9 @@ static class Characters
                 Pick = "Click a look to start with it (LOOK in his menu switches in game)",
                 Info = alone + "{LEFT} Blue   X Red   C Hollow Purple   V Teleport   F2 Infinity   (Shift and Ctrl: the stronger ones)" },
             new Character { Folder = "sukuna", Name = "RYOMEN SUKUNA",
-                Shots = new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-megumi-white", "Megumi" }, new[] { "sukuna-kimono", "Kimono" } },
+                Shots = new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-jjk", "Kimono (CC)" }, new[] { "sukuna-jjk-heian", "Heian (CC)" } },
                 Pick = "His looks: LOOK in his menu picks one",
-                Info = alone + "{LEFT} Dismantle   X Cleave   C Flame Arrow   Shift+C Malevolent Shrine   V Teleport" },
+                Info = alone + "{LEFT} Dismantle   X Cleave   C Open (Fuga)   Shift+C Malevolent Shrine   V Teleport   Ctrl+Shift+X Dash" },
             new Character { Folder = "goku", Name = "SON GOKU",
                 Shots = new[] { new[] { "goku", "Base" }, new[] { "goku-ssj", "Super Saiyan" }, new[] { "goku-blue", "Blue" }, new[] { "goku-mui", "Ultra Instinct" } },
                 Pick = "His forms: his menu, or TRANSFORM in game, picks one",
@@ -464,14 +473,34 @@ static class Characters
                 Shots = new[] { new[] { "vegeta", "Base" }, new[] { "vegeta-ssj", "Super Saiyan" }, new[] { "vegeta-evo", "Blue Evolution" }, new[] { "vegeta-ego", "Ultra Ego" } },
                 Pick = "His forms: his menu, or TRANSFORM in game, picks one",
                 Info = alone + "V Combo   {LEFT} Ki Blast   1 to 5 Techniques   Shift+C Transform   Shift+V Flight   B Recharge" },
-            new Character { Folder = "jotaro", Draft = true, Name = "JOTARO KUJO",
+            new Character { Folder = "jotaro", Name = "JOTARO KUJO",
                 Shots = new[] { new[] { "jotaro", "Stardust Crusaders" }, new[] { "jotaro-2", "Sand, with a scarf" }, new[] { "jotaro-3", "Violet" }, new[] { "jotaro-6", "Without his coat" } },
                 Pick = "His looks: his menu, or the TRANSFORM key in game, picks one",
                 Info = alone + "V Combo   1 to 4 Techniques   5 Star Platinum   Shift+C Look   Shift+V Flight   B Recharge" },
-            new Character { Folder = "dio", Draft = true, Name = "DIO",
+            new Character { Folder = "dio", Name = "DIO",
                 Shots = new[] { new[] { "dio", "Stardust Crusaders" }, new[] { "dio-4", "With a red cape" }, new[] { "dio-3", "Purple feathers" }, new[] { "dio-7", "Dark blue straps" } },
                 Pick = "His looks: his menu, or the TRANSFORM key in game, picks one",
                 Info = alone + "V Combo   1 to 4 Techniques   5 The World   Shift+C Look   Shift+V Flight   B Recharge" },
+            // (He does not fly: it is not offered. His techniques are those of the form he is in.)
+            new Character { Folder = "naruto", Draft = true, Name = "NARUTO UZUMAKI",
+                Shots = new[] { new[] { "naruto", "Shippuden" }, new[] { "narutosage", "Sage Mode" }, new[] { "narutokurama", "Kurama Mode" }, new[] { "narutosix", "Six Paths" } },
+                Pick = "His forms: his menu, or TRANSFORM in game, picks one",
+                Info = alone + "V Combo   1 to 5 Techniques (Rasengan, Rasenshuriken...)   Shift+C Transform   B Recharge" },
+            new Character { Folder = "hokage", Draft = true, Name = "NARUTO HOKAGE",
+                Shots = new[] { new[] { "hokage", "Hokage" }, new[] { "hokagekurama", "Kurama Link Mode" }, new[] { "hokagebaryon", "Baryon Mode" } },
+                Pick = "His forms: his menu, or TRANSFORM in game, picks one",
+                Info = alone + "V Combo   1 to 5 Techniques (Rasengan, Rasenshuriken, Bijudama...)   Shift+C Transform   B Recharge" },
+            // (In the order the player chose, 18/12: SHIPPUDEN first (his white shirt, in place of the Eternal Mangekyo since 19/12), his
+            // perfect Susanoo last.)
+            new Character { Folder = "sasuke", Draft = true, Name = "SASUKE UCHIHA",
+                Shots = new[] { new[] { "sasuke", "Shippuden" }, new[] { "sasukewings", "Wings" }, new[] { "sasukerinnegan", "Rinnegan" }, new[] { "sasukeadult", "The Cape" }, new[] { "sasukesusanoo", "Susanoo" } },
+                Pick = "His forms: his menu, or TRANSFORM in game, picks one",
+                Info = alone + "V Combo   1 to 5 Techniques (Chidori, Amaterasu, Kagutsuchi...)   Shift+C Transform   B Recharge" },
+            // SUKUNA as Jujutsu Kaisen Cursed Clash moves him (the player, 19/12): its story mode's moveset, its two looks of SUKUNA.
+            new Character { Folder = "sukunatest", Draft = true, Name = "SUKUNA (CURSED CLASH MOD)",
+                Shots = new[] { new[] { "sukuna-jjk", "Base Kimono" }, new[] { "sukuna-jjk-heian", "Heian" } },
+                Pick = "His looks: OUTFITS in his menu picks one",
+                Info = alone + "V Combo   1 to 5 Techniques (Dismantle, Axe Kick + Stamp, Cleave + Domain, Right Fist, Open)   B Recharge" },
         };
     }
 }
@@ -531,6 +560,10 @@ static class Launch
         // The menu made for the one picked; without it, the whole menu.
         var chosen = Characters.Chosen(s);
         if (chosen != null && !s.WholeMenu) v[prefix + "MOD_CHARACTER"] = chosen.Folder;
+        // Several named, all installed: the menu offers each of them (chosen.rs).
+        if (!s.WholeMenu && (s.Character ?? "").Contains("+")
+            && s.Character.Split('+').All(f => Characters.All().Any(c => c.There && c.Folder == f)))
+            v[prefix + "MOD_CHARACTER"] = s.Character;
         // The characters' keys, chosen in the menu in game (KEYS): kept here, beside vicesouls.ini.
         if (prefix == "LARP_") v[prefix + "MOD_KEYS"] = Path.Combine(Settings.Here, "vicesouls-keys.toml");
         string models = Path.Combine(Files.ModDir, "models");
@@ -1272,7 +1305,7 @@ static class Picker
 static class Updater
 {
     /// This launcher's version: the tag of the release it is part of (to be raised with every release).
-    public const string Version = "1.7.0";
+    public const string Version = "1.8.0";
     const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
 
     public class Release
@@ -1342,7 +1375,10 @@ static class Updater
                         var a = o as Dictionary<string, object>;
                         if (a == null || !a.ContainsKey("name") || !a.ContainsKey("browser_download_url")) continue;
                         string n = a["name"] as string ?? "", u = a["browser_download_url"] as string;
-                        if (n.StartsWith("vicesouls-universal-", StringComparison.OrdinalIgnoreCase) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        // The package's own name since 1.8.0 (vicesouls-vX.Y.Z.zip) taken first; the old one (vicesouls-universal-*), which
+                        // the launchers before it look for, else.
+                        bool named = n.StartsWith("vicesouls-v", StringComparison.OrdinalIgnoreCase), old = n.StartsWith("vicesouls-universal-", StringComparison.OrdinalIgnoreCase);
+                        if ((named || old && (r.ZipName == null || !r.ZipName.StartsWith("vicesouls-v", StringComparison.OrdinalIgnoreCase))) && n.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                         {
                             r.Zip = u;
                             r.ZipName = n;
@@ -1473,6 +1509,9 @@ class MainWindow : Form
     readonly Button big = new Button(), options = new Button(), uninstall = new Button();
     readonly ProgressBar bar = new ProgressBar();
     readonly Label step = new Label(), info = new Label();
+    // The list's title and the words under it: they say whether the game's menu has all of them or the one picked (Refresh_).
+    Label listHead, listHint;
+    int listCount;
     readonly List<Panel> lookFrames = new List<Panel>();
     readonly List<string> lookKeys = new List<string>();
     bool busy, updateShown;
@@ -1507,26 +1546,28 @@ class MainWindow : Form
         var list = new Panel { BackColor = Card };
         list.SetBounds(24, 88, 230, 508);
         Controls.Add(list);
-        var head = new Label { Text = "CHOOSE YOUR CHARACTER", ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-        head.SetBounds(14, 10, 200, 20);
+        var head = listHead = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+        head.SetBounds(14, 10, 210, 20);
         list.Controls.Add(head);
         // Every character installed (`characters\\<name>\\models`), each apart from the others.
-        var shown = Characters.All().Where(c => c.There).ToList();
+        // Not those not ready yet (Draft): SUKUNA (CURSED CLASH MOD) is there for SUKUNA's attacks alone (1.8.0).
+        var shown = Characters.All().Where(c => c.There && !c.Draft).ToList();
         var buttons = new List<Button>();
-        int y = 36;
+        // From seven on they stand closer: no scroll bar.
+        int y = 36, row = Math.Min(54, Math.Max(40, 360 / Math.Max(1, shown.Count)));
         foreach (var c in shown)
         {
             var button = new Button { Name = c.Folder, Text = c.Name, FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Dim,
                 Font = new Font("Segoe UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
             button.FlatAppearance.BorderSize = 0;
-            button.SetBounds(10, y, 210, 48);
+            button.SetBounds(10, y, 210, row - 6);
             button.Padding = new Padding(10, 0, 0, 0);
             list.Controls.Add(button);
             buttons.Add(button);
-            y += 54;
+            y += row;
         }
-        var soon = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 9f),
-            Text = shown.Count == 0 ? "None installed" : "You play the one picked here.\r\n\r\nIn the game, CUSTOM BATTLE lets you fight any of the others." };
+        var soon = listHint = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 9f) };
+        listCount = shown.Count;
         soon.SetBounds(14, y + 8, 200, 100);
         list.Controls.Add(soon);
         list.AutoScroll = true;
@@ -1570,16 +1611,19 @@ class MainWindow : Form
         foreach (var c in shown.Where(c => c.Folder != "gojo"))
         {
             var his = frames[c.Folder] = new List<Control>();
+            // Four looks side by side; up to six, narrower, in the same width (SASUKE's six forms, 18/12/2026).
+            // (Counted among those with a picture: one without leaves no narrow gap.)
+            int most = Math.Min(c.Shots.Count(l => Files.Preview(c.Dir, l[0] + ".vmdl") != null), 6), apart = most > 4 ? 83 : 124, wide = apart - 6;
             foreach (var look in c.Shots)
             {
-                var image = his.Count == 4 ? null : Files.Preview(c.Dir, look[0] + ".vmdl");
+                var image = his.Count == most ? null : Files.Preview(c.Dir, look[0] + ".vmdl");
                 if (image == null) continue;
                 var frame = new Panel { BackColor = Card, Visible = false };
-                frame.SetBounds(16 + 124 * his.Count, 68, 118, 226);
+                frame.SetBounds(16 + apart * his.Count, 68, wide, 226);
                 var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Image = image };
-                pic.SetBounds(3, 3, 112, 196);
-                var text = new Label { Text = look[1], TextAlign = ContentAlignment.MiddleCenter, ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-                text.SetBounds(3, 201, 112, 22);
+                pic.SetBounds(3, 3, wide - 6, 196);
+                var text = new Label { Text = look[1], TextAlign = ContentAlignment.MiddleCenter, ForeColor = Dim, Font = new Font("Segoe UI", most > 4 ? 7f : 9f, FontStyle.Bold) };
+                text.SetBounds(3, 201, wide - 6, 22);
                 frame.Controls.Add(pic);
                 frame.Controls.Add(text);
                 right.Controls.Add(frame);
@@ -1746,6 +1790,14 @@ class MainWindow : Form
     void Refresh_()
     {
         bool installed = Launch.Installed(s);
+        // Every one of them in the game's menu at once (1.8.0): the list shows them, their looks and keys; it picks no one.
+        if (listHead != null)
+        {
+            listHead.Text = s.WholeMenu ? "IN THE GAME'S MENU" : "CHOOSE YOUR CHARACTER";
+            listHint.Text = listCount == 0 ? "None installed" : s.WholeMenu
+                ? "All of them, at once: in the game, F4 (or L3 + R3) and pick one. Switch whenever you like.\r\n\r\nCUSTOM BATTLE lets you fight any of the others."
+                : "You play the one picked here.\r\n\r\nIn the game, CUSTOM BATTLE lets you fight any of the others.";
+        }
         var who = s.WholeMenu ? null : Characters.Chosen(s);
         big.Text = !installed ? "INSTALL" : who == null ? "PLAY" : "PLAY AS " + who.Name;
         if (!busy)
@@ -1926,7 +1978,7 @@ class OptionsDialog : Form
         close.SetBounds(16, y, 360, 24);
         Controls.Add(close);
         y += 28;
-        whole.Text = "Whole menu in game: every character and every tool (for those who make the mod)";
+        whole.Text = "Every character in the game's menu (unchecked: the one picked here alone)";
         whole.Checked = s.WholeMenu;
         whole.SetBounds(16, y, 600, 24);
         Controls.Add(whole);

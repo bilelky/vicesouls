@@ -1,6 +1,17 @@
 # Changes
 
-## 1.7.0 (release candidate)
+## 1.8.0
+
+- JOTARO KUJO and DIO, for everyone, each with his Stand.
+- Every character installed is in the game's menu, as one version: pick him there. The launcher's option plays the one it picks alone.
+- JOTARO's and DIO's other looks no longer lean forward: they move as their first one.
+- Their attacks' cameras no longer spin round them; L2 + up (Star Platinum, ORA) keeps the normal camera.
+- RYOMEN SUKUNA: OPEN (FUGA) in place of FLAME ARROW, DISMANTLE from CURSED CLASH in place of BLACK FLASH, and a DASH held and steered (LT + RB).
+  The next attack no longer waits for the last one's flames to go out, and his feet stay on the ground.
+- RYOMEN SUKUNA's looks: KIMONO and HEIAN, from CURSED CLASH (LOOK in his menu).
+- The same explosion heard twice at once is heard once.
+
+## 1.7.0
 
 - The combat engine, `ViceSoulsRuntime.dll`, and SON GOKU's nine forms on it. His files are not in the release.
 - On the same engine: VEGETA, seven forms; JOTARO KUJO and DIO, each with his Stand. Their files are not in the release either.

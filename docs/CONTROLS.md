@@ -84,8 +84,9 @@ His techniques cost nothing: he has no gauges outside a battle.
 | Key | Alone | Shift + | Ctrl + | Ctrl + Shift + |
 |---|---|---|---|---|
 | **Z** | DISMANTLE | DASH CLEAVE | DISMANTLE, WIDE | MAHORAGA (unfinished) |
-| **X** | CLEAVE | GROUND STOMP | GROUND SLAM | |
-| **C** | FLAME ARROW | MALEVOLENT SHRINE | SHRINE, OPEN | WHEEL |
-| **V** | TELEPORT | LAUGH | BLACK FLASH | COMBO |
+| **X** | CLEAVE | GROUND STOMP | GROUND SLAM | DASH, as long as it is held |
+| **C** | OPEN (FUGA) | MALEVOLENT SHRINE | SHRINE, OPEN | WHEEL |
+| **V** | TELEPORT | LAUGH | DISMANTLE, CURSED CLASH | COMBO |
 
 On a controller, as GOJO: LT and LT + RT, or RB and LB + RB. Hold LT to see them all. His page in the menu lists them all. A domain's key pressed again closes it.
+OPEN, DISMANTLE (CURSED CLASH) and DASH are those of SUKUNA (CURSED CLASH MOD): they need his folder, `characters\sukunatest`, beside SUKUNA's. DASH is LT + RB on a controller, steered with the left stick.
