@@ -13,7 +13,20 @@ Rust dependencies (windows, iced-x86, tracing and others) are under their own MI
 
 Their own notices, licenses and third-party components (`third-party/`, `LICENSE`, `THIRD_PARTY*`) are kept unchanged in
 those branches. The mod's own code (mod menu, game adapter, GOJO's techniques and drawing, launcher, model
-importers) is released under the same GPL-3.0-or-later.
+importers) is released under the same GPL-3.0-or-later, with one additional term.
+
+## If you reuse this code: credit bilelky
+
+Additional term under section 7(b) of the GNU GPL version 3, for the mod's own code (what bilelky added; not Vodka's,
+larp's, Darner's or VISE's code). Any copy or modified version, renamed or not, must preserve this author attribution:
+
+> Based on Vice Souls by bilelky: https://github.com/bilelky/vicesouls
+
+It must be kept in the source (this notice), in the README or main page of the project, and in the Appropriate Legal
+Notices the program displays, when it displays any. Modified versions must also say that they were modified, and when
+(section 5(a)), and must not be presented as the original (section 7(c)).
+
+This term applies to the versions published with this notice, from 26 December 2026.
 
 Facts only, no code, were taken from:
 - **Kerosene** 0.10.1 (ACDevkit/Kerosene, MIT): the names and arguments of the game functions behind its features. Each

@@ -175,7 +175,7 @@ lasts = 150        # frames after which it weighs more and more; again: frames b
 
 ## The STORM family: on foot, in combos, with helpers (since API 11, all optional)
 
-Nothing here is a mode: a moveset uses what it needs. `tests/arena.toml` is two fighters of our own that use each once.
+Nothing here is a mode: a moveset uses what it needs.
 
 ```toml
 [energy]
@@ -222,8 +222,6 @@ most = 4                     # of this kind for one actor; never more in all tha
 - Its blows are its caller's: same combo, same hit. Nobody locks on to it. While time is stopped for its caller it stays as it is.
 
 ### What lasts on somebody, changing places, a great body, walls (API 12)
-
-`tests/marks.toml` is one fighter of our own that uses each once.
 
 ```toml
 [mark.fire]                  # what a blow or a shot leaves on whom it lands on: `mark = "fire"` on it

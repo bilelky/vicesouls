@@ -48,6 +48,12 @@ beside your emulator, with a copy of its exe, VISE and the plugin. Starting your
 ## License and credits
 
 GPL-3.0-or-later, like Vodka and larp, which the mod's code derives from ([LICENSE](LICENSE), [NOTICE.md](NOTICE.md)).
+
+**If you reuse this code, credit it.** Any copy or modified version, renamed or not, must keep this line in its README and
+its source, and say that it was modified and when ([NOTICE.md](NOTICE.md), GPL sections 5(a) and 7(b)):
+
+> Based on Vice Souls by bilelky: https://github.com/bilelky/vicesouls
+
 VISE is MIT. No game file and no proprietary SDK binary is in this repository or its releases. The models and sounds in
 `characters/gojo` belong to their authors and are not covered by the GPL. This project is independent of the game's developer and publisher,
 of the emulators' authors, and of the owners of the characters' names.
