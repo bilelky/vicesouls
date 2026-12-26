@@ -128,7 +128,43 @@ pub(crate) struct Vmdl {
     /// LOCAL (GOKU, 12/12): the body's own nodes and faces, from a `NODE` block after the skeleton's
     /// (tools/providers/bt3_models.py); such a model is drawn cel shaded with its source's ramps.
     pub own: Option<Own>,
+    /// LOCAL (KURAMA's coat, 18/12): from a `FIRE` block after the `NODE` one (tools/providers/cc2_models.py),
+    /// [`FIRE_BYTES`] a vertex: where it falls on the picture of the flames that eat its edge (two f16, in the first
+    /// cell's units), that picture's tile + 1 (0: none), its columns and rows of cells, and how many of the title's frames
+    /// each cell stays. `None`: no flames, the shader is given zeros.
+    pub fire: Option<Vec<u8>>,
 }
+
+/// A vertex's flames (the second vertex buffer of the in-scene drawing).
+pub(crate) const FIRE_BYTES: usize = 8;
+
+/// The title's frame (`Scene::frame`), for the cells of the flames: in the first segment's fitting, whose last two floats
+/// are spare (`segments[7].z` in the shader). Kept below 2^16, where an f32 holds every one: a power of two, so that 32
+/// cells go round evenly.
+pub(crate) fn with_frame(c: &mut [f32], frame: u32) {
+    if let Some(x) = c.get_mut(HEAD + 30) {
+        *x = (frame % 65536) as f32;
+    }
+}
+
+/// A model's flames as the second vertex buffer reads them: its `FIRE` block, or zeros (no flames) for each vertex.
+pub(crate) fn fire_of(model: &Vmdl) -> Vec<u8> {
+    let n = model.vertices.len() / VERTEX_BYTES;
+    model.fire.clone().filter(|f| f.len() == n * FIRE_BYTES).unwrap_or_else(|| vec![0; n.max(1) * FIRE_BYTES])
+}
+
+/// A view of a look's vertices and of their flames, the two vertex buffers.
+pub(crate) fn views(vertices: &ID3D12Resource, fire: &ID3D12Resource, vertex_bytes: usize) -> [D3D12_VERTEX_BUFFER_VIEW; 2] {
+    let n = vertex_bytes / VERTEX_BYTES;
+    // SAFETY: buffers made here, alive while the list that reads them is recorded.
+    unsafe {
+        [
+            D3D12_VERTEX_BUFFER_VIEW { BufferLocation: vertices.GetGPUVirtualAddress(), SizeInBytes: vertex_bytes as u32, StrideInBytes: VERTEX_BYTES as u32 },
+            D3D12_VERTEX_BUFFER_VIEW { BufferLocation: fire.GetGPUVirtualAddress(), SizeInBytes: (n.max(1) * FIRE_BYTES) as u32, StrideInBytes: FIRE_BYTES as u32 },
+        ]
+    }
+}
+
 
 /// What a model with nodes of its own adds: a segment a node, in the same order.
 #[derive(Debug, Clone, PartialEq)]
@@ -148,11 +184,13 @@ pub(crate) struct Own {
     /// and closed.
     body: u32,
     faces: Vec<[(u32, u32); 2]>,
+    /// The nodes hidden while none of its own clips says where they are ([`larp_modmenu::nodes::Block::hidden`]).
+    hidden: Vec<u16>,
 }
 
 impl Own {
     fn parse(text: &str, segments: &[[u8; 4]], vertices: &[u8], indices: usize) -> Result<Own, String> {
-        let larp_modmenu::nodes::Block { nodes, stands, body, faces } = larp_modmenu::nodes::block(text, indices).map_err(|e| format!("NODE block: {e}"))?;
+        let larp_modmenu::nodes::Block { nodes, stands, body, faces, hidden } = larp_modmenu::nodes::block(text, indices).map_err(|e| format!("NODE block: {e}"))?;
         if nodes.len() != segments.len() {
             return Err(format!("NODE block: {} nodes for {} segments", nodes.len(), segments.len()));
         }
@@ -170,7 +208,7 @@ impl Own {
         }
         let low = vertices.chunks(VERTEX_BYTES).map(|v| f32::from_le_bytes([v[8], v[9], v[10], v[11]])).fold(f32::MAX, f32::min);
         let soles = (rest[feet[0]].1[2].min(rest[feet[1]].1[2]) - low).clamp(0.02, 0.3);
-        Ok(Own { nodes, rest, stands, soles, feet, limbs, tail, body, faces })
+        Ok(Own { nodes, rest, stands, soles, feet, limbs, tail, body, faces, hidden })
     }
 
     /// Its arms' turns made whole from the ways their bones go: a pose made for other bones says where an elbow and a wrist
@@ -403,10 +441,11 @@ fn own_rows(own: &Own, model: &Vmdl, bind: &[([V3; 3], V3)], at: Posed) -> Optio
         },
         None => by_places(at.joints)?,
     };
-    // What its clip puts out of place or stretches, by how much of it is drawn.
+    // What its clip puts out of place or stretches, by how much of it is drawn; what it carries hidden until a clip of
+    // its own shows it (under GTA's movements SASUKE's sword stood from his pelvis into the ground, 19/12).
     let bent = match at.turned.filter(|t| sound(t) && !t.bent.is_empty()) {
-        Some(t) => larp_modmenu::nodes::bent_between(&own.nodes, &[], &t.bent, t.weight * t.nodes.as_ref().map_or(0.0, |n| n.1)),
-        None => Vec::new(),
+        Some(t) => larp_modmenu::nodes::bent_over_hidden(&own.nodes, &own.hidden, &t.bent, t.weight * t.nodes.as_ref().map_or(0.0, |n| n.1)),
+        None => larp_modmenu::nodes::bent_over_hidden(&own.nodes, &own.hidden, &[], 0.0),
     };
     let cur = larp_modmenu::nodes::posed_bent(&own.nodes, &turns, &bent, root);
     let each: Vec<usize> = (0..turns.len()).collect();
@@ -470,12 +509,16 @@ fn shown_texels(atlas: &Atlas, vertices: &[u8], indices: &[u32]) -> Vec<bool> {
     let (w, h) = (atlas.tile as i64, atlas.high as i64);
     let wide = (atlas.tile * atlas.columns) as usize;
     let mut shown = vec![false; wide * (atlas.high * atlas.rows) as usize];
-    let at = |i: u32| -> Option<(u8, [f32; 2])> {
+    // Its picture, and the picture it shows away from the light where it has one (the Storm games': ramp 255), read at the
+    // same coordinates and at the same smaller sizes.
+    let at = |i: u32| -> Option<([u8; 2], [f32; 2])> {
         let v = vertices.get(i as usize * VERTEX_BYTES..)?.get(..VERTEX_BYTES)?;
-        Some((v[40], [f32::from_le_bytes(v[32..36].try_into().ok()?) * w as f32, f32::from_le_bytes(v[36..40].try_into().ok()?) * h as f32]))
+        let shade = if v[41] == 255 && v[42] != v[40] { v[42] } else { 255 };
+        Some(([v[40], shade], [f32::from_le_bytes(v[32..36].try_into().ok()?) * w as f32, f32::from_le_bytes(v[36..40].try_into().ok()?) * h as f32]))
     };
-    for t in indices.chunks_exact(3) {
-        let (Some((tile, a)), Some((_, b)), Some((_, c))) = (at(t[0]), at(t[1]), at(t[2])) else { continue };
+    for (t, tile) in indices.chunks_exact(3).flat_map(|t| [0, 1].map(move |k| (t, k))) {
+        let (Some((tiles, a)), Some((_, b)), Some((_, c))) = (at(t[0]), at(t[1]), at(t[2])) else { continue };
+        let tile = tiles[tile];
         if u32::from(tile) >= atlas.columns * atlas.rows || ![a, b, c].as_flattened().iter().all(|x| x.is_finite() && x.abs() < 1e6) {
             continue;
         }
@@ -577,15 +620,26 @@ fn kept(texels: &[u8], weight: &[f32], wide: usize, corner: [usize; 2], size: [u
 impl Vmdl {
     /// LOCAL (14/12, the player: SUKUNA and GOJO still twinkle, GOKU no longer): the atlas at smaller sizes after its own, for
     /// the shader to read the one whose texels are as large as the picture's pixels. A character 3 m away has ten texels and
-    /// more under each pixel; read at the atlas's own size, another one came out at every picture. A body that is cel
-    /// shaded has flat colours and keeps its own way.
+    /// more under each pixel; read at the atlas's own size, another one came out at every picture. The bodies that are cel
+    /// shaded too since 18/12 (the player: "c'est pixelisé... adoucis toutes les textures"): JOTARO's and DIO's tiles of
+    /// 2048 x 1024, the Storm games' of 512, had their black lines in steps once 3 m away.
     pub(crate) fn add_smaller(&mut self) {
-        // `LARP_MOD_MODELS_SMALLER=0`: without, as before.
-        if self.own.is_some() || std::env::var("LARP_MOD_MODELS_SMALLER").is_ok_and(|v| v.trim() == "0") {
+        // `LARP_MOD_MODELS_SMALLER=0`: without, as before (`=own`: without for the bodies that are cel shaded only).
+        let without = std::env::var("LARP_MOD_MODELS_SMALLER").map(|v| v.trim().to_owned()).unwrap_or_default();
+        if without == "0" || (without == "own" && self.own.is_some()) {
             return;
         }
         let Some(atlas) = self.atlas.as_mut().filter(|a| !a.smaller) else { return };
-        let shown = shown_texels(atlas, &self.vertices, &self.indices);
+        let mut shown = shown_texels(atlas, &self.vertices, &self.indices);
+        // The pictures of flames: every cell of them is read in turn, all of each is shown.
+        let flames: std::collections::BTreeSet<u32> = self.fire.iter().flat_map(|f| f.chunks(FIRE_BYTES).filter(|f| f[4] != 0).map(|f| u32::from(f[4]) - 1)).collect();
+        let wide = (atlas.tile * atlas.columns) as usize;
+        for t in flames.into_iter().filter(|t| *t < atlas.columns * atlas.rows) {
+            let (x, y) = ((t % atlas.columns * atlas.tile) as usize, (t / atlas.columns * atlas.high) as usize);
+            for row in y..y + atlas.high as usize {
+                shown[row * wide + x..row * wide + x + atlas.tile as usize].fill(true);
+            }
+        }
         let mut weight: Vec<f32> = shown.into_iter().map(|s| s as u8 as f32).collect();
         let (mut tile, mut high) = (atlas.tile, atlas.high);
         let mut now = atlas.texels.clone();
@@ -682,7 +736,7 @@ impl Vmdl {
         if verts.chunks(VERTEX_BYTES).any(|v| v[28] as usize >= segments || v[29] as usize >= segments) {
             return Err("a vertex bound to a missing segment".into());
         }
-        if verts.chunks(VERTEX_BYTES).any(|v| v[43] == 1 && (v[24] as usize >= segments || v[25] as usize >= segments)) {
+        if verts.chunks(VERTEX_BYTES).any(|v| v[43] & 1 == 1 && (v[24] as usize >= segments || v[25] as usize >= segments)) {
             return Err("a vertex bound to a missing further segment".into());
         }
         at += vertices * stride;
@@ -703,6 +757,10 @@ impl Vmdl {
             let tiles = columns * rows;
             if verts.chunks(VERTEX_BYTES).any(|v| v[40] != 255 && u32::from(v[40]) >= tiles) {
                 return Err("a vertex on a missing atlas tile".into());
+            }
+            // Its last byte past its lowest bit: the tile of its edge light + 1 (the chakra of the Storm games), 0: none.
+            if verts.chunks(VERTEX_BYTES).any(|v| u32::from(v[43] >> 1) > tiles) {
+                return Err("an edge light on a missing atlas tile".into());
             }
             at += 12 + bytes;
             Some(Atlas { tile, high, columns, rows, texels, smaller: false })
@@ -725,7 +783,24 @@ impl Vmdl {
         } else {
             None
         };
-        Ok(Vmdl { joints: bind, segments: segs, vertices: verts, indices: idx, atlas, skel, turning, own })
+        if own.is_some() {
+            at += 8 + u32_at(at + 4)? as usize;
+        }
+        let fire = if b.get(at..at + 4) == Some(b"FIRE") {
+            let len = u32_at(at + 4)? as usize;
+            if len != vertices * FIRE_BYTES {
+                return Err(format!("FIRE block of {len} bytes for {vertices} vertices"));
+            }
+            let fire = b.get(at + 8..at + 8 + len).ok_or("short FIRE block")?.to_vec();
+            let tiles = atlas.as_ref().map_or(0, |a| a.columns * a.rows);
+            if fire.chunks(FIRE_BYTES).any(|f| f[4] != 0 && (u32::from(f[4]) > tiles || f[5] == 0 || f[6] == 0 || f[7] == 0)) {
+                return Err("flames on a missing atlas tile, or with no cells".into());
+            }
+            Some(fire)
+        } else {
+            None
+        };
+        Ok(Vmdl { joints: bind, segments: segs, vertices: verts, indices: idx, atlas, skel, turning, own, fire })
     }
 
     /// The parts of the indices to draw for this face: where each begins and how many. All of them for a model that
@@ -1307,7 +1382,7 @@ mod tests {
         let edge = 0.5 - 2.0 / n as f32;
         let vertices: Vec<u8> = [(0.0, 0.0), (edge, 0.0), (0.0, 1.0), (edge, 1.0)].iter().flat_map(|&(x, y)| vertex(x, y)).collect();
         let atlas = Atlas { tile: n as u32, high: n as u32, columns: 1, rows: 1, texels, smaller: false };
-        let mut m = Vmdl { joints: vec![], segments: vec![], vertices, indices: vec![0, 1, 2, 2, 1, 3], atlas: Some(atlas), skel: None, turning: None, own: None };
+        let mut m = Vmdl { joints: vec![], segments: vec![], vertices, indices: vec![0, 1, 2, 2, 1, 3], atlas: Some(atlas), skel: None, turning: None, own: None, fire: None };
         m.add_smaller();
         let a = m.atlas.as_ref().unwrap();
         assert_eq!(a.texels.len(), 4 * (64 * 64 + 32 * 32 + 16 * 16));
@@ -1322,6 +1397,37 @@ mod tests {
         let before = a.texels.len();
         m.add_smaller();
         assert_eq!(m.atlas.unwrap().texels.len(), before, "once only");
+    }
+
+    /// A Storm body's triangle (ramp 255): the picture it shows away from the light is shown where its own picture is.
+    #[test]
+    fn the_shaded_side_of_a_storm_body_is_shown_too() {
+        let vertex = |x: f32, y: f32| {
+            let mut v = vec![0u8; VERTEX_BYTES];
+            v[32..36].copy_from_slice(&x.to_le_bytes());
+            v[36..40].copy_from_slice(&y.to_le_bytes());
+            v[40..44].copy_from_slice(&[0, 255, 1, 1]);
+            v
+        };
+        let vertices: Vec<u8> = [(0.0, 0.0), (0.4, 0.0), (0.0, 0.4)].iter().flat_map(|&(x, y)| vertex(x, y)).collect();
+        let atlas = Atlas { tile: 16, high: 16, columns: 2, rows: 1, texels: vec![255; 32 * 16 * 4], smaller: false };
+        let shown = shown_texels(&atlas, &vertices, &[0, 1, 2]);
+        assert!(shown[2 * 32 + 2] && shown[2 * 32 + 16 + 2], "both tiles at the same place");
+        assert!(!shown[12 * 32 + 10] && !shown[12 * 32 + 16 + 10], "nothing far from it");
+    }
+
+    /// The time the smaller sizes take on a real body (off the render thread): `LARP_TEST_VMDL=<file.vmdl>`.
+    #[test]
+    #[ignore = "needs LARP_TEST_VMDL"]
+    fn the_smaller_sizes_of_a_real_body() {
+        let path = std::env::var("LARP_TEST_VMDL").expect("LARP_TEST_VMDL");
+        let mut m = Vmdl::parse(&std::fs::read(&path).unwrap()).unwrap();
+        let before = m.atlas.as_ref().map_or(0, |a| a.texels.len());
+        let began = std::time::Instant::now();
+        m.add_smaller();
+        let after = m.atlas.as_ref().map_or(0, |a| a.texels.len());
+        println!("{path}: {:.0} ms, atlas {:.1} -> {:.1} MB", began.elapsed().as_secs_f64() * 1e3, before as f64 / 1e6, after as f64 / 1e6);
+        assert!(after > before);
     }
 
     #[test]
@@ -1362,6 +1468,35 @@ mod tests {
         bad[24] ^= 1;
         assert!(Vmdl::parse(&bad).is_err(), "a wrong joint id is refused");
         assert!(Vmdl::parse(&tiny(&joints)[..40]).is_err(), "a short file is refused");
+    }
+
+    /// A `FIRE` block after the rest: eight bytes a vertex, its tiles on the atlas; and the frame where the shader reads it.
+    #[test]
+    fn the_flames_of_a_model_are_read_and_checked() {
+        let joints = standing();
+        let with = |fire: &[u8]| {
+            let mut b = tiny(&joints);
+            b.extend_from_slice(b"FIRE");
+            b.extend_from_slice(&(fire.len() as u32).to_le_bytes());
+            b.extend_from_slice(fire);
+            b
+        };
+        assert_eq!(Vmdl::parse(&tiny(&joints)).unwrap().fire, None);
+        let none = Vmdl::parse(&with(&[0; 3 * FIRE_BYTES])).expect("flames on no tile");
+        assert_eq!(none.fire.as_deref(), Some(&[0u8; 3 * FIRE_BYTES][..]));
+        assert_eq!(fire_of(&none), vec![0; 3 * FIRE_BYTES]);
+        assert!(Vmdl::parse(&with(&[0; 2 * FIRE_BYTES])).is_err(), "one vertex short");
+        let mut on = [0u8; 3 * FIRE_BYTES];
+        on[4..8].copy_from_slice(&[1, 4, 8, 1]);
+        assert!(Vmdl::parse(&with(&on)).is_err(), "a tile this model has no atlas for");
+        // Without a block, zeros all the same (the second vertex buffer is always bound).
+        assert_eq!(fire_of(&Vmdl::parse(&tiny(&joints)).unwrap()), vec![0; 3 * FIRE_BYTES]);
+        let mut c = vec![0f32; HEAD + SEGMENT];
+        with_frame(&mut c, 65536 + 33);
+        assert_eq!(c[HEAD + 30], 33.0);
+        let mut glow = vec![0f32; HEAD];
+        with_frame(&mut glow, 5);
+        assert!(glow.iter().all(|x| *x == 0.0), "nowhere to put it");
     }
 
     /// The player's prepared models, when `LARP_MOD_MODEL` (or a VISAGE GOJO look's variable: `_EYES`, `_REAL`,
@@ -1791,7 +1926,7 @@ mod tests {
             segments.extend([[n("Finger10"), n("Finger11"), 3, n("Hand+X")], [n("Finger00"), n("Finger01"), 4, n("Hand+X")]]);
         }
         let turning = Turning::of(None, &joints, &segments);
-        Vmdl { joints, segments, vertices: Vec::new(), indices: Vec::new(), atlas: None, skel: None, turning, own: None }
+        Vmdl { joints, segments, vertices: Vec::new(), indices: Vec::new(), atlas: None, skel: None, turning, own: None, fire: None }
     }
 
     fn heading_rows(rows: &[[f32; 12]], front: [f32; 2], place: V3) -> Vec<[f32; 12]> {

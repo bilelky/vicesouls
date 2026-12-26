@@ -326,7 +326,9 @@ pub enum FunAction {
     /// SUKUNA's techniques (11/12, after the San Andreas mod's scripts, docs/custom/SUKUNA_PORTAGE.md): DISMANTLE (Kai,
     /// a flying slash along the view; WIDE: its stronger form), CLEAVE (Hachi, a rain of slashes ahead; DASH: through
     /// the target), GROUND STOMP and SLAM, FLAME ARROW (Fuga), MALEVOLENT SHRINE (the domain; NO BARRIER: on the spot),
-    /// TELEPORT, LAUGH, BLACK FLASH. Each plays the mod's own animation ([`crate::clips`]).
+    /// TELEPORT, LAUGH. Each plays the mod's own animation ([`crate::clips`]). The ultimate SUKUNA (the player, 20/12): his
+    /// FLAME ARROW is Cursed Clash's OPEN, BLACK FLASH gave its keys to Cursed Clash's DISMANTLE, and he has its DASH, each
+    /// played with the movements, sounds and effects of SUKUNA (CURSED CLASH MOD).
     SukunaDismantle,
     SukunaDismantleMax,
     SukunaCleave,
@@ -338,11 +340,12 @@ pub enum FunAction {
     SukunaShrine,
     SukunaTeleport,
     SukunaLaugh,
-    SukunaBlackFlash,
+    SukunaDismantleCc,
     SukunaMahoraga,
     SukunaWheel,
     /// The mod's close combos on the one ahead, in turn (11/12, after its video).
     SukunaCombo,
+    SukunaDashCc,
     /// GOKU's techniques (11/12, docs/custom/GOKU_PORTAGE.md): KI BLAST (a ball of ki from either hand; BARRAGE: a
     /// volley), KIAI (a burst of ki all round), KAMEHAMEHA (charged, then the beam along the view; SUPER: longer and
     /// wider; INSTANT: at the one ahead in a blink, then point-blank), SPIRIT BOMB (Genki Dama: the giant sphere raised
@@ -364,10 +367,13 @@ pub enum FunAction {
     GokuKick,
     /// LOCAL (12/12): the dash, the dash at someone, the steps and the vanish (one button, the fight's).
     GokuDash,
+    /// LOCAL (19/12): every fighter, gone and there at once where the reticle points (the white mark in the middle of the
+    /// screen), with the player's own sound (the player: "je veux que ça me téléporte là où j'ai mon crosshair").
+    GokuBlink,
 }
 
 impl FunAction {
-    pub const ALL: [FunAction; 45] = [
+    pub const ALL: [FunAction; 47] = [
         FunAction::Explosion,
         FunAction::Meteors,
         FunAction::ClearPeds,
@@ -395,10 +401,11 @@ impl FunAction {
         FunAction::SukunaShrine,
         FunAction::SukunaTeleport,
         FunAction::SukunaLaugh,
-        FunAction::SukunaBlackFlash,
+        FunAction::SukunaDismantleCc,
         FunAction::SukunaMahoraga,
         FunAction::SukunaWheel,
         FunAction::SukunaCombo,
+        FunAction::SukunaDashCc,
         FunAction::GokuKiBlast,
         FunAction::GokuKiBarrage,
         FunAction::GokuKiai,
@@ -413,6 +420,7 @@ impl FunAction {
         FunAction::GokuCombo,
         FunAction::GokuKick,
         FunAction::GokuDash,
+        FunAction::GokuBlink,
     ];
 
     pub fn label(self) -> &'static str {
@@ -439,12 +447,13 @@ impl FunAction {
             FunAction::SukunaDashCleave => "DASH CLEAVE",
             FunAction::SukunaStomp => "GROUND STOMP",
             FunAction::SukunaSlam => "GROUND SLAM",
-            FunAction::SukunaFuga => "FLAME ARROW",
+            FunAction::SukunaFuga => "OPEN (FUGA)",
             FunAction::SukunaDomain => "MALEVOLENT SHRINE",
             FunAction::SukunaShrine => "SHRINE, NO BARRIER",
             FunAction::SukunaTeleport => "TELEPORT",
             FunAction::SukunaLaugh => "LAUGH",
-            FunAction::SukunaBlackFlash => "BLACK FLASH",
+            FunAction::SukunaDismantleCc => "DISMANTLE (CURSED CLASH)",
+            FunAction::SukunaDashCc => "DASH (CURSED CLASH)",
             FunAction::SukunaMahoraga => "MAHORAGA (BUGGY)",
             FunAction::SukunaWheel => "WHEEL",
             FunAction::SukunaCombo => "COMBO",
@@ -462,6 +471,7 @@ impl FunAction {
             FunAction::GokuCombo => "COMBO",
             FunAction::GokuKick => "SPIN KICK",
             FunAction::GokuDash => "DASH / DODGE",
+            FunAction::GokuBlink => "TELEPORT",
         }
     }
 }
@@ -589,6 +599,26 @@ pub fn noclip_sticks_in(left_x: f32, left_y: f32, up: f32) -> bool {
 /// The pads' left stick and triggers as they are, the menu closed (all 0 while it is open): left x, left y, right
 /// trigger less left trigger.
 static PAD_RAW: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+/// The pads' right stick as it is, the menu closed (0 while it is open): x (right), y (up).
+static RIGHT_STICK: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+
+/// The pads' right stick, each reading (x to the right, y up, -1 to 1): what turns the camera we hold ourselves (the giant's).
+pub fn right_stick_in(x: f32, y: f32) {
+    let free = crate::enabled() && !crate::is_open();
+    // He turns his view himself: the lock-on's camera leaves it alone (it was never told: `controls::looks_about` stayed false).
+    if free {
+        crate::controls::view_stick_in(x, y);
+    }
+    for (a, v) in RIGHT_STICK.iter().zip(if free { [x, y] } else { [0.0; 2] }) {
+        a.store(if v.is_finite() { v } else { 0.0 }.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The right stick, the menu closed: x (right), y (up).
+pub fn right_stick() -> (f32, f32) {
+    let f = |i: usize| f32::from_bits(RIGHT_STICK[i].load(Ordering::Relaxed));
+    (f(0), f(1))
+}
 
 /// GOJO SATORU's fighting style (04/12 evening): the presses of the pad's melee button (B, as in a GTA V fight) the
 /// title saw, the menu closed, counted; whether it is down.
@@ -853,40 +883,75 @@ pub fn guard_weapon() -> Option<(u32, u32)> {
 /// made by scripts/import-gta5-ped.py from the add-on peds the player gave, or since 06/12 by scripts/import-sa-dff.py
 /// from the San Andreas mod's Gojo.dff for the black T-shirt and wide white trousers of the player's image,
 /// docs/custom/GOJO_VISAGES.md). A look whose variable is unset is skipped. Cosmetic: Reset All leaves it.
-pub const GOJO_LOOKS: [(&str, &str); 4] = [
+pub const GOJO_LOOKS: [(&str, &str); 6] = [
     ("BLINDFOLD", "LARP_MOD_MODEL"),
     ("EYES, HAIR DOWN", "LARP_MOD_MODEL_EYES"),
     ("REALISTIC (KNIVESOUT)", "LARP_MOD_MODEL_REAL"),
     ("BLACK T-SHIRT, WHITE PANTS", "LARP_MOD_MODEL_TSHIRT"),
+    ("CURSED CLASH", "LARP_MOD_MODEL_JJK"),
+    ("CURSED CLASH, EYES", "LARP_MOD_MODEL_JJK_EYES"),
 ];
 
-/// The look chosen; `u32::MAX` until first read, then `LARP_MOD_MODEL_LOOK` (0 to 3; or bandeau, yeux, realiste,
-/// tshirt).
+/// The CURSED CLASH looks (18/12): GOJO's body of Jujutsu Kaisen Cursed Clash, made by tools/import-jjk-gltf.py, in its
+/// two phases (the player in game: the two haircuts of one body drawn together were not him). Phase 1, CURSED CLASH: the
+/// blindfold on the eyes, the spiky hair. Phase 2, CURSED CLASH, EYES: the blindfold down on the neck, the hair down, the
+/// eyes shown. No launcher names them: when its variable is unset each is looked for in GOJO's own folder
+/// (`characters\gojo\models\`), as SUKUNA's looks are, and offered only when the file is there. They have no form of
+/// their own in a CUSTOM BATTLE (a form added after GOJO's four would move SUKUNA's and the later fighters' numbers):
+/// there he is drawn as his last form.
+const GOJO_BESIDE: [(usize, &str); 2] = [(4, "gojo-jjk.vmdl"), (5, "gojo-jjk-yeux.vmdl")];
+
+/// The look chosen; `u32::MAX` until first read, then `LARP_MOD_MODEL_LOOK` (0 to 5; or bandeau, yeux, realiste,
+/// tshirt, jjk, jjk-yeux).
 static GOJO_LOOK: AtomicU32 = AtomicU32::new(u32::MAX);
 
 fn gojo_look_there(i: usize) -> bool {
     gojo_look_path(i).is_some()
 }
 
-/// What `LARP_MOD_MODEL_LOOK` asks for: 0 bandeau (default), 1 yeux, 2 realiste, 3 tshirt.
+/// What `LARP_MOD_MODEL_LOOK` asks for: 0 bandeau (default), 1 yeux, 2 realiste, 3 tshirt, 4 jjk, 5 jjk-yeux.
 fn gojo_look_asked(v: Option<&str>) -> usize {
     match v.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
         Some("1" | "yeux" | "eyes") => 1,
         Some("2" | "realiste" | "real") => 2,
         Some("3" | "tshirt" | "t-shirt") => 3,
+        Some("4" | "jjk" | "cursedclash" | "cursed-clash") => GOJO_BESIDE[0].0,
+        Some("5" | "jjk-yeux" | "jjk-eyes" | "jjkyeux") => GOJO_BESIDE[1].0,
         _ => 0,
     }
 }
 
+/// A GOJO look found in his own folder when its variable is unset: the CURSED CLASH ones alone ([`GOJO_BESIDE`]).
+fn gojo_look_beside(i: usize) -> Option<std::ffi::OsString> {
+    gojo_look_in(&crate::characters::root()?, i)
+}
+
+/// [`gojo_look_beside`] in the characters' folder `root`.
+fn gojo_look_in(root: &std::path::Path, i: usize) -> Option<std::ffi::OsString> {
+    let (_, file) = GOJO_BESIDE.iter().find(|(at, _)| *at == i)?;
+    let path = root.join("gojo").join("models").join(file);
+    path.is_file().then(|| path.into_os_string())
+}
+
 /// SUKUNA's looks (11/12): each a model of the San Andreas mod made by tools/import-sa-dff.py, named by its variable
 /// or, when the variable is unset, looked for beside GOJO's (`characters\gojo\models\gojo.vmdl` gives
-/// `characters\sukuna\models\<file>`).
-pub const SUKUNA_LOOKS: [(&str, &str, &str); 5] = [
+/// `characters\sukuna\models\<file>`). The SA mod's KIMONO is no longer offered (19/12, the player: "c'etait pas
+/// lui car y en avait un 2eme qui etait la avant et c'etait lui que je voulais"); its file stays, his fifth form's
+/// model in a CUSTOM BATTLE (`fighters`).
+/// The two after them (19/12, the player: "le skin de base de sukuna et tu fais les 3 et tu mets cursed clash entre
+/// parenthese"): Jujutsu Kaisen Cursed Clash's bodies, made by tools/import-jjk-gltf.py, his own (BASE KIMONO) and one
+/// of the mods the player handed over (HEIAN, four arms and the mask). Two were taken out after the player saw them in
+/// game: the gi with MAHORAGA's wheel, and the bare chest in MEGUMI's trousers, whose legs stayed thin however refitted
+/// ("on va abandonner", then "retire le"). Only beside, in his folder: the launchers name none of them. In a CUSTOM
+/// BATTLE they are fought in his last form's model (`settle`: the fighters' forms stay five, and the BASE KIMONO, fifth
+/// here, is the KIMONO form's place).
+pub const SUKUNA_LOOKS: [(&str, &str, &str); 6] = [
     ("UNIFORM", "LARP_MOD_MODEL_SUKUNA", "sukuna.vmdl"),
     ("SHIRT TORN", "LARP_MOD_MODEL_SUKUNA_BARE", "sukuna-bare.vmdl"),
     ("MEGUMI, BLACK", "LARP_MOD_MODEL_SUKUNA_MEGUMI", "sukuna-megumi-black.vmdl"),
     ("MEGUMI, WHITE", "LARP_MOD_MODEL_SUKUNA_MEGUMI_WHITE", "sukuna-megumi-white.vmdl"),
-    ("KIMONO", "LARP_MOD_MODEL_SUKUNA_KIMONO", "sukuna-kimono.vmdl"),
+    ("BASE KIMONO (CURSED CLASH)", "LARP_MOD_MODEL_SUKUNA_JJK", "sukuna-jjk.vmdl"),
+    ("HEIAN (CURSED CLASH)", "LARP_MOD_MODEL_SUKUNA_JJK_HEIAN", "sukuna-jjk-heian.vmdl"),
 ];
 static SUKUNA_LOOK: AtomicU32 = AtomicU32::new(0);
 
@@ -1259,6 +1324,7 @@ const fn choice(env: &'static str, key: &'static str, names: [&'static str; 2], 
 static KI_FREE: Choice = choice("LARP_GOKU_KI", "ki", ["bt3", "free"], false);
 static STRICT: Choice = choice("LARP_GOKU_STRICT", "charge", ["held", "strict"], false);
 static EFFECTS: Choice = choice("LARP_GOKU_EFFECTS", "effects", ["ours", "bt3"], true);
+static SCENES: Choice = choice("LARP_MOD_SCENE_CAMERAS", "scene_cameras", ["off", "on"], true);
 static MODEL: Choice = choice("LARP_GOKU_MODEL", "model", ["current", "bt3"], false);
 
 impl Choice {
@@ -1278,7 +1344,7 @@ impl Choice {
 
 /// What `crate::prefs` writes of these.
 pub(crate) fn goku_choices() -> Vec<(&'static str, &'static str)> {
-    let mut all: Vec<_> = [&KI_FREE, &STRICT, &EFFECTS, &MODEL].map(|c| (c.key, c.names[usize::from(c.get())])).into();
+    let mut all: Vec<_> = [&KI_FREE, &STRICT, &EFFECTS, &MODEL, &SCENES].map(|c| (c.key, c.names[usize::from(c.get())])).into();
     all.push(("sounds", VOICE_NAMES[voices()]));
     all.extend(crate::controls::ALL.iter().map(|p| (p.key, p.name())));
     all
@@ -1295,6 +1361,15 @@ pub fn strict() -> bool {
 /// BT3's effects are wanted (they show only where the player's own files are).
 pub fn bt3_effects() -> bool {
     EFFECTS.get()
+}
+
+/// The great techniques are seen as their source shows them, for who has its cameras.
+pub fn scene_cameras() -> bool {
+    SCENES.get()
+}
+
+pub(crate) fn flip_scene_cameras() {
+    SCENES.flip();
 }
 
 pub(crate) fn flip_ki_free() {
@@ -1429,6 +1504,23 @@ fn fight_keys_in(free: bool, down: &impl Fn(u8) -> bool) {
     LEAVES_GUARD.store(moves, Ordering::Relaxed);
 }
 
+/// SUKUNA's DASH (CURSED CLASH) runs while its button or its key is held (the player, 20/12: "courir tout en maintenant X").
+static SUKUNA_RUN_PAD: AtomicBool = AtomicBool::new(false);
+static SUKUNA_RUN_KEY: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn dash_pad_in(on: bool) {
+    SUKUNA_RUN_PAD.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn dash_key_in(on: bool) {
+    SUKUNA_RUN_KEY.store(on, Ordering::Relaxed);
+}
+
+/// Whether the DASH's button or key is held now.
+pub fn sukuna_dash_held() -> bool {
+    SUKUNA_RUN_PAD.load(Ordering::Relaxed) || SUKUNA_RUN_KEY.load(Ordering::Relaxed)
+}
+
 /// The stick of the pad or the moving keys, right and ahead, within 1.
 pub fn fight_stick() -> [f32; 2] {
     let ((px, py, _), (kx, ky, _)) = (pad_raw(), move_keys());
@@ -1543,7 +1635,7 @@ pub fn gojo_look_path(i: usize) -> Option<std::ffi::OsString> {
     if i >= GOJO_LOOKS.len() {
         return sukuna_look_path(i - GOJO_LOOKS.len());
     }
-    GOJO_LOOKS.get(i).and_then(|(_, var)| std::env::var_os(var)).filter(|v| !v.is_empty())
+    GOJO_LOOKS.get(i).and_then(|(_, var)| std::env::var_os(var)).filter(|v| !v.is_empty()).or_else(|| gojo_look_beside(i))
 }
 
 /// The next look along [`GOJO_LOOKS`] (back for a negative `step`) whose model is named.
@@ -2216,7 +2308,7 @@ mod tests {
     #[test]
     fn the_gojo_looks_skip_what_is_not_prepared_and_read_the_launcher() {
         let all = |_: usize| true;
-        assert_eq!((next_look(0, 1, all), next_look(3, 1, all), next_look(0, -1, all)), (1, 0, 3), "round the list both ways");
+        assert_eq!((next_look(0, 1, all), next_look(5, 1, all), next_look(0, -1, all)), (1, 0, 5), "round the list both ways");
         let no_eyes = |i: usize| i != 1;
         assert_eq!((next_look(0, 1, no_eyes), next_look(2, -1, no_eyes)), (2, 0));
         let no_real = |i: usize| i != 2;
@@ -2227,5 +2319,53 @@ mod tests {
         assert_eq!((gojo_look_asked(Some("3")), gojo_look_asked(Some("TShirt")), gojo_look_asked(Some("t-shirt"))), (3, 3, 3));
         assert_eq!((gojo_look_asked(None), gojo_look_asked(Some("autre"))), (0, 0));
         assert_eq!(GOJO_LOOKS[0].1, "LARP_MOD_MODEL", "the first look is the model the launcher always names");
+        assert_eq!((gojo_look_asked(Some("4")), gojo_look_asked(Some(" JJK ")), gojo_look_asked(Some("cursed-clash"))), (4, 4, 4));
+        assert_eq!((gojo_look_asked(Some("5")), gojo_look_asked(Some("jjk-yeux"))), (5, 5));
+        assert_eq!(GOJO_LOOKS[GOJO_BESIDE[0].0].1, "LARP_MOD_MODEL_JJK", "the CURSED CLASH look is the fifth");
+        assert_eq!(GOJO_LOOKS[GOJO_BESIDE[1].0].1, "LARP_MOD_MODEL_JJK_EYES", "its eyes' phase the sixth");
+        assert_eq!((next_look(3, 1, all), next_look(4, 1, all)), (4, 5), "the T-shirt, then CURSED CLASH, then its eyes");
+        assert_eq!(next_look(3, 1, |i| i < 4), 0, "no CURSED CLASH file: past both");
+        assert_eq!(next_look(3, 1, |i| i != 4), 5, "the eyes' phase alone");
+    }
+
+    /// SUKUNA's CURSED CLASH looks (19/12): named with "(CURSED CLASH)" as the player asked, each its own file, and every
+    /// look's name drawn whole on its menu line ("  SUKUNA LOOK" under SKIN SUKUNA, then "< NAME >", in COLUMNS).
+    #[test]
+    fn sukuna_cursed_clash_looks_are_named_and_fit_their_line() {
+        let jjk: Vec<_> = SUKUNA_LOOKS.iter().filter(|l| l.0.ends_with(" (CURSED CLASH)")).collect();
+        assert_eq!(jjk.len(), 2, "his own body and HEIAN: GI + WHEEL and SHIRTLESS were taken out (19/12)");
+        assert!(!SUKUNA_LOOKS.iter().any(|l| l.2 == "sukuna-kimono.vmdl"), "the SA mod's KIMONO is not offered (19/12)");
+        assert!(jjk.iter().all(|l| l.1.starts_with("LARP_MOD_MODEL_SUKUNA_JJK") && l.2.starts_with("sukuna-jjk")));
+        let files: std::collections::HashSet<_> = SUKUNA_LOOKS.iter().map(|l| l.2).collect();
+        let vars: std::collections::HashSet<_> = SUKUNA_LOOKS.iter().map(|l| l.1).collect();
+        assert_eq!((files.len(), vars.len()), (SUKUNA_LOOKS.len(), SUKUNA_LOOKS.len()), "no file or variable twice");
+        for name in SUKUNA_LOOKS.iter().map(|l| l.0).chain(GOJO_LOOKS.iter().map(|l| l.0)) {
+            let line = format!("    SUKUNA LOOK < {name} >");
+            assert!(line.len() <= crate::COLUMNS, "{line}: {} columns", line.len());
+            assert!(name.chars().all(|c| crate::CHARSET.contains(c)), "{name}");
+        }
+    }
+
+    /// The CURSED CLASH look in GOJO's folder: found there when the file is, not offered when it is not; the launchers'
+    /// four never looked for there.
+    #[test]
+    fn the_cursed_clash_look_is_found_in_his_folder() {
+        let dir = std::env::temp_dir().join(format!("larp-jjk-look-{}", std::process::id()));
+        let models = dir.join("gojo").join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let absent = gojo_look_in(&dir, 4);
+        std::fs::write(models.join("gojo-jjk.vmdl"), b"VMDL").unwrap();
+        std::fs::write(models.join("gojo-tshirt.vmdl"), b"VMDL").unwrap();
+        let there = gojo_look_in(&dir, 4);
+        let eyes_absent = gojo_look_in(&dir, 5);
+        std::fs::write(models.join("gojo-jjk-yeux.vmdl"), b"VMDL").unwrap();
+        let eyes = gojo_look_in(&dir, 5);
+        let tshirt = gojo_look_in(&dir, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(absent.is_none(), "no file, no look");
+        assert_eq!(there.map(std::path::PathBuf::from), Some(models.join("gojo-jjk.vmdl")));
+        assert!(eyes_absent.is_none(), "each phase its own file");
+        assert_eq!(eyes.map(std::path::PathBuf::from), Some(models.join("gojo-jjk-yeux.vmdl")));
+        assert!(tshirt.is_none(), "the launchers' four come from their variables alone");
     }
 }

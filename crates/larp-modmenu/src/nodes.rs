@@ -18,6 +18,8 @@ use crate::skel::{Bone, IDENTITY, Pose, Quat, Skeleton, V3, conj, mul, normalize
 
 /// The most nodes a body has (the renderer's segments).
 pub const MOST: usize = 192;
+/// How many times larger than a man a body may be.
+pub const LARGEST: f32 = 5.0;
 
 /// The ground in a clip: its pelvis is the origin, standing.
 const GROUND: f32 = -0.95;
@@ -33,6 +35,11 @@ pub struct Bent {
 }
 
 impl Bent {
+    /// Hidden: all its points at the place of the one that carries it, none of its size.
+    pub fn hidden(node: u16) -> Bent {
+        Bent { node, place: [0.0; 3], by: [[0.0; 3]; 3] }
+    }
+
     fn none(skeleton: &Skeleton, node: u16) -> Bent {
         Bent { node, place: skeleton.bones[usize::from(node)].rest_translation, by: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] }
     }
@@ -52,6 +59,16 @@ pub fn bent_between(skeleton: &Skeleton, a: &[Bent], b: &[Bent], k: f32) -> Vec<
     let mut out: Vec<Bent> = a.iter().filter(|x| usize::from(x.node) < skeleton.len()).map(|x| x.to(&find(b, x.node).unwrap_or_else(|| Bent::none(skeleton, x.node)), k)).collect();
     out.extend(b.iter().filter(|x| usize::from(x.node) < skeleton.len() && find(a, x.node).is_none()).map(|x| Bent::none(skeleton, x.node).to(x, k)));
     out
+}
+
+/// What is bent while `clip`'s bends count for `k` (nothing of its own playing: none, 0): what the body hides while none
+/// of its clips says where it is ([`Block::hidden`]) on its way to the clip's, a hidden node the clip says nothing of
+/// staying hidden.
+pub fn bent_over_hidden(skeleton: &Skeleton, hidden: &[u16], clip: &[Bent], k: f32) -> Vec<Bent> {
+    let rest: Vec<Bent> = hidden.iter().filter(|n| usize::from(**n) < skeleton.len()).map(|n| Bent::hidden(*n)).collect();
+    let mut to = clip.to_vec();
+    to.extend(rest.iter().filter(|h| !clip.iter().any(|x| x.node == h.node)));
+    bent_between(skeleton, &rest, &to, k)
 }
 
 /// A body's nodes and how each clip turns them.
@@ -169,6 +186,10 @@ pub struct Block {
     pub body: u32,
     /// Where each face's are and how many, its eyes open and closed.
     pub faces: Vec<[(u32, u32); 2]>,
+    /// The nodes hidden while none of its own clips says where they are: what it carries that its movements alone put
+    /// somewhere, standing where its file has it otherwise (SASUKE's sword from his pelvis into the ground under GTA's
+    /// movements, the player's "son épée dans le cul", 19/12).
+    pub hidden: Vec<u16>,
 }
 
 /// [`Block`] from its text, for a model of `indices` indices.
@@ -188,7 +209,16 @@ pub fn block(text: &str, indices: usize) -> Result<Block, String> {
         Some(j) if j.len() == nodes.len() => j.iter().map(|j| j.as_integer().is_some_and(|j| j >= 0)).collect(),
         _ => return Err("as many joints as nodes".into()),
     };
-    Ok(Block { nodes, stands, body, faces: faces.ok_or("a face past the indices")? })
+    let hidden = match t.get("hidden") {
+        None => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or("hidden: not a list")?
+            .iter()
+            .map(|x| x.as_integer().and_then(|x| u16::try_from(x).ok()).filter(|x| usize::from(*x) < nodes.len()).ok_or("hidden: not a node"))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    Ok(Block { nodes, stands, body, faces: faces.ok_or("a face past the indices")?, hidden })
 }
 
 impl Nodes {
@@ -203,7 +233,8 @@ impl Nodes {
         let skeleton = skeleton_of(&t)?;
         let n = skeleton.len();
         let size = t.get("size").and_then(|v| v.as_float()).map_or(1.0, |s| s as f32);
-        if !(0.3..=3.0).contains(&size) {
+        // (SIX's fox is 3.3 times a man, 18/12: the giants of the source are their own size.)
+        if !(0.3..=LARGEST).contains(&size) {
             return Err(format!("{size} times a body"));
         }
         let joints = t.get("joints").and_then(|v| v.as_array()).ok_or("no joints")?;
@@ -515,6 +546,24 @@ mod tests {
         assert_eq!(joints[0], [1.0, 2.0, 3.0]);
     }
 
+    /// SIX's fox, 3.3 times a man, has his own nodes (his tails move with them, 18/12); a body past the largest has none.
+    #[test]
+    fn a_giant_is_read_and_what_is_past_the_largest_is_not() {
+        let sized = |size: f32| {
+            let b = small();
+            let len = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize;
+            let text = format!("size = {size:.3}\n{}", std::str::from_utf8(&b[12..12 + len]).unwrap());
+            let mut out = b"VTRN".to_vec();
+            out.extend_from_slice(&2u32.to_le_bytes());
+            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            out.extend_from_slice(text.as_bytes());
+            out.extend_from_slice(&b[12 + len..]);
+            Nodes::parse(&out)
+        };
+        assert!((sized(3.305).expect("the fox").size - 3.305).abs() < 1e-6);
+        assert!(sized(LARGEST + 1.0).is_err());
+    }
+
     /// Straight to his left at rest, it hangs before his chest whichever way he leans, and no link of it is longer.
     #[test]
     fn a_chain_hangs_in_a_pose_that_says_nothing_of_it() {
@@ -557,6 +606,25 @@ mod tests {
         assert!(n.bent("kick", 0.0).is_empty() && bent_between(&n.skeleton, &end, &[], 1.0).is_empty());
         let world = posed_bent(&n.skeleton, &[IDENTITY; 3], &end, [1.0, 0.0, 0.0]);
         assert_eq!((world[1].1, world[2].1), ([1.0, 0.0, 0.2], [1.0, 1.0, 0.5]));
+    }
+
+    /// What a body hides stays hidden with nothing of its own playing, comes out as a clip that shows it comes in, and
+    /// stays hidden under a clip that says nothing of it; the others go as before.
+    #[test]
+    fn what_he_carries_is_hidden_until_a_clip_shows_it() {
+        let skel = Nodes::parse(&small()).expect("sound").skeleton;
+        let none = bent_over_hidden(&skel, &[2], &[], 0.0);
+        assert_eq!(none, vec![Bent::hidden(2)]);
+        assert_eq!(posed_bent(&skel, &[IDENTITY; 3], &none, [0.0; 3])[2].1, posed_bent(&skel, &[IDENTITY; 3], &none, [0.0; 3])[1].1);
+        let shown = Bent { node: 2, place: [0.0, 0.0, 0.3], by: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] };
+        let half = bent_over_hidden(&skel, &[2], &[shown], 0.5);
+        assert_eq!((half.len(), half[0].place, half[0].by[1][1]), (1, [0.0, 0.0, 0.15], 0.5));
+        assert_eq!(bent_over_hidden(&skel, &[2], &[shown], 1.0), vec![shown]);
+        let other = Bent { node: 1, ..shown };
+        let under = bent_over_hidden(&skel, &[2], &[other], 1.0);
+        assert!(under.contains(&other) && under.contains(&Bent::hidden(2)));
+        assert_eq!(bent_over_hidden(&skel, &[], &[other], 0.5), bent_between(&skel, &[], &[other], 0.5));
+        assert!(bent_over_hidden(&skel, &[], &[], 0.0).is_empty());
     }
 
     #[test]

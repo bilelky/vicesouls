@@ -80,18 +80,19 @@ const SUKUNA: &[Line] = &[
     fun("dash-cleave", "DASH CLEAVE", F::SukunaDashCleave, LEFT_OF_X | KEY_SHIFT),
     fun("ground-stomp", "GROUND STOMP", F::SukunaStomp, X | KEY_SHIFT),
     fun("ground-slam", "GROUND SLAM", F::SukunaSlam, X | KEY_CTRL),
-    fun("flame-arrow", "FLAME ARROW", F::SukunaFuga, C),
+    fun("flame-arrow", "OPEN (FUGA)", F::SukunaFuga, C),
     fun("malevolent-shrine", "MALEVOLENT SHRINE", F::SukunaDomain, C | KEY_SHIFT),
     fun("shrine-open", "SHRINE, OPEN", F::SukunaShrine, C | KEY_CTRL),
     fun("teleport", "TELEPORT", F::SukunaTeleport, V),
     fun("laugh", "LAUGH", F::SukunaLaugh, V | KEY_SHIFT),
     fun("combo", "COMBO", F::SukunaCombo, V | BOTH),
-    fun("black-flash", "BLACK FLASH", F::SukunaBlackFlash, V | KEY_CTRL),
+    fun("dismantle-cc", "DISMANTLE (CC)", F::SukunaDismantleCc, V | KEY_CTRL),
+    fun("dash-cc", "DASH (CC)", F::SukunaDashCc, X | BOTH),
     fun("mahoraga", "MAHORAGA (BUGGY)", F::SukunaMahoraga, LEFT_OF_X | BOTH),
     fun("wheel", "WHEEL", F::SukunaWheel, C | BOTH),
-    // The two switches stay within reach whoever is worn, as before.
+    // The INFINITY's switch stays within reach whoever is worn, as before; WALK ON WATER is GOJO's alone since 20/12 (the
+    // player: "walk on water, ça tu peux enlever": its L2 + RB is the DASH's).
     switch("infinity", "INFINITY", Feature::GojoInfinity, F2),
-    switch("walk-on-water", "WALK ON WATER", Feature::GojoWaterWalk, F2 | KEY_SHIFT),
 ];
 
 const fn held(file: &'static str, label: &'static str, at: usize) -> Line {
@@ -125,6 +126,7 @@ const GOKU: &[Line] = &[
     fun("super-kamehameha", "SUPER KAMEHA", F::GokuSuperKamehameha, X | KEY_SHIFT),
     fun("instant-kamehameha", "INSTANT KAMEHA", F::GokuInstantKamehameha, X | KEY_CTRL),
     fun("spirit-bomb", "SPIRIT BOMB", F::GokuSpiritBomb, C),
+    fun("teleport", "TELEPORT", F::GokuBlink, V | KEY_SHIFT | KEY_CTRL),
 ];
 
 /// The characters that have keys: their name in the file and their lines.

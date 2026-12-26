@@ -52,6 +52,10 @@ pub struct Body {
     pub paused: bool,
     /// What the adapter's own techniques did to it since the last pass.
     pub wound: Option<Wound>,
+    /// How many of the bodies it calls can be shown: it never has more, nobody strikes unseen.
+    pub shows: u32,
+    /// The way out of the wall right before it (zero: none).
+    pub wall: V3,
     /// Its Stand out, where it is and how wide: what strikes it strikes this one, whose blows may leave from it.
     pub other: Option<(V3, f32)>,
 }
@@ -159,6 +163,8 @@ pub enum React {
     Slam,
     /// Held where he is for `push` seconds, or until the next blow.
     Bind,
+    /// It goes on with what it does: its life alone is taken (what burns it).
+    None,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -177,6 +183,10 @@ pub enum Said {
     /// A helper came, or is gone (`struck`: by a blow).
     Called { what: String, at: V3 },
     Gone { at: V3, struck: bool },
+    /// It has changed places with `target`, who is at `at` now, looking `way`.
+    Put { target: u64, at: V3, way: V3 },
+    /// What a blow of its leaves on `target`, for so many seconds (0: it is over); `holds`: it does nothing meanwhile.
+    Mark { what: String, target: u64, seconds: f32, holds: bool },
     /// He becomes another form, by its name in the files.
     Form(String),
     /// The body is his again.
@@ -247,6 +257,8 @@ pub enum Thrown {
 /// What he has left; nothing (`energy_most` 0) when his moveset has no energy.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tank {
+    /// It has no powered-up mode: no gauge of it.
+    pub plain: bool,
     pub energy: f32,
     pub energy_most: f32,
     pub stocks: f32,
@@ -267,6 +279,8 @@ pub struct Tank {
 /// A body one of them has called: which of his moveset's, its clip and how far into it, where.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Helper {
+    /// On its way out: it strikes nobody any more, nothing strikes it.
+    pub leaves: bool,
     pub id: u32,
     pub what: String,
     pub clip: String,
@@ -319,6 +333,9 @@ pub struct Answer {
     pub pressed: u32,
     pub stopped: Stopped,
     pub stop_s: f32,
+    /// What another has left on it holds it, for how long still (0: nothing does); it runs on the wall before it.
+    pub bound_s: f32,
+    pub walled: bool,
     pub helpers: Vec<Helper>,
     /// What his moveset calls his energy, his stocks, his spare ones (empty: as ever).
     pub words: [String; 3],

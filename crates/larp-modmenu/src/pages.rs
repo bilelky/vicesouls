@@ -125,6 +125,8 @@ pub(crate) enum SettingId {
     GokuKame,
     /// LOCAL (12/12): the charge held or gone by itself, the ki counted or not, whose sounds.
     GokuStrict,
+    /// The cameras of the source's scenes, for who has them (`crate::shots`).
+    SceneCameras,
     GokuVoices,
     /// LOCAL (12/12): how loud a family of his sounds is (`prefs::FAMILIES`), whose effects he has.
     GokuVolume(u8),
@@ -332,6 +334,10 @@ const CHARACTER_ITEMS: &[Item] = &[
     Item { label: "VEGETA", kind: Kind::Toggle(ToggleId::Fighter(1)) },
     Item { label: "JOTARO", kind: Kind::Toggle(ToggleId::Fighter(2)) },
     Item { label: "DIO", kind: Kind::Toggle(ToggleId::Fighter(3)) },
+    Item { label: "NARUTO", kind: Kind::Toggle(ToggleId::Fighter(6)) },
+    Item { label: "NARUTO HOKAGE", kind: Kind::Toggle(ToggleId::Fighter(7)) },
+    Item { label: "SASUKE", kind: Kind::Toggle(ToggleId::Fighter(8)) },
+    Item { label: "SUKUNA (CURSED CLASH MOD)", kind: Kind::Toggle(ToggleId::Fighter(9)) },
     Item { label: "GOJO SATORU", kind: Kind::Toggle(ToggleId::Feature(Feature::GojoSkin)) },
     Item { label: "SUKUNA", kind: Kind::Toggle(ToggleId::Feature(Feature::SukunaSkin)) },
     page("GOJO, HIS TECHNIQUES", PageId::Gojo),
@@ -343,6 +349,7 @@ const GAMEPLAY_ITEMS: &[Item] = &[
     Item { label: "UNLIMITED KI", kind: Kind::Toggle(ToggleId::FreeKi) },
     Item { label: "KAMEHAMEHA CHARGE", kind: Kind::Setting(SettingId::GokuStrict) },
     Item { label: "LOCK-ON CAMERA", kind: Kind::Setting(SettingId::Controls(3)) },
+    Item { label: "SCENE CAMERAS", kind: Kind::Setting(SettingId::SceneCameras) },
     Item { label: "L2 ALONE RECHARGES", kind: Kind::Setting(SettingId::Controls(4)) },
     Item { label: "FLY / LAND", kind: Kind::Action(ActionId::Fun(FunAction::GokuFlight)) },
     Item { label: "FAST FLIGHT (PAD)", kind: Kind::Setting(SettingId::Controls(5)) },
@@ -634,13 +641,14 @@ const SUKUNA_ITEMS: &[Item] = &[
     Item { label: "DASH CLEAVE\tSHIFT+W\tRB+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDashCleave)) },
     Item { label: "GROUND STOMP\tSHIFT+X\tRB+RIGHT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaStomp)) },
     Item { label: "GROUND SLAM\tCTRL+X\tLB+RB+B", kind: Kind::Action(ActionId::Fun(FunAction::SukunaSlam)) },
-    Item { label: "FLAME ARROW\tC\tRB+Y", kind: Kind::Action(ActionId::Fun(FunAction::SukunaFuga)) },
+    Item { label: "OPEN (FUGA)\tC\tRB+Y", kind: Kind::Action(ActionId::Fun(FunAction::SukunaFuga)) },
     Item { label: "MALEVOLENT SHRINE\tSHIFT+C\tLB+RB+Y", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDomain)) },
     Item { label: "SHRINE, OPEN\tCTRL+C\tLB+RB+UP", kind: Kind::Action(ActionId::Fun(FunAction::SukunaShrine)) },
     Item { label: "TELEPORT\tV\tRB+UP", kind: Kind::Action(ActionId::Fun(FunAction::SukunaTeleport)) },
     Item { label: "LAUGH\tSHIFT+V\tRB+DOWN", kind: Kind::Action(ActionId::Fun(FunAction::SukunaLaugh)) },
     Item { label: "COMBO\tCTRL+SHIFT+V\tRB+A", kind: Kind::Action(ActionId::Fun(FunAction::SukunaCombo)) },
-    Item { label: "BLACK FLASH\tCTRL+V\tLB+RB+A", kind: Kind::Action(ActionId::Fun(FunAction::SukunaBlackFlash)) },
+    Item { label: "DISMANTLE (CURSED CLASH)\tCTRL+V\tLB+RB+A", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDismantleCc)) },
+    Item { label: "DASH (CURSED CLASH)\tCTRL+SHIFT+X\tL2+RB", kind: Kind::Action(ActionId::Fun(FunAction::SukunaDashCc)) },
     Item { label: "MAHORAGA (BUGGY)\tCTRL+SHIFT+W\tLB+RB+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaMahoraga)) },
     Item { label: "WHEEL\tCTRL+SHIFT+C\tLB+RB+RIGHT", kind: Kind::Action(ActionId::Fun(FunAction::SukunaWheel)) },
     Item { label: "GOD MODE", kind: Kind::Toggle(ToggleId::GodMode) },
@@ -674,6 +682,7 @@ const COMMAND_ITEMS: &[Item] = &[
     info(InfoId::LockNext),
     Item { label: "TRANSFORM\tSHIFT+C\tL2+UP", kind: Kind::Action(ActionId::Fun(FunAction::GokuTransform)) },
     Item { label: "POWER DOWN\tCTRL+C\tL2+DOWN", kind: Kind::Action(ActionId::Fun(FunAction::GokuPowerDown)) },
+    Item { label: "TELEPORT\tCTRL+SHIFT+V\tL2+LEFT", kind: Kind::Action(ActionId::Fun(FunAction::GokuBlink)) },
     Item { label: "TRANSMISSION\tV\tRB+UP", kind: Kind::Action(ActionId::Fun(FunAction::GokuTeleport)) },
     Item { label: "FLIGHT\tSHIFT+V\tRB+DOWN", kind: Kind::Action(ActionId::Fun(FunAction::GokuFlight)) },
     info(InfoId::FastFlight),
@@ -785,7 +794,7 @@ pub(crate) fn items(page: PageId) -> &'static [Item] {
 
 pub(crate) fn title(page: PageId) -> &'static str {
     match page {
-        PageId::Main => crate::chosen::who().map_or("MENU", |f| f.name),
+        PageId::Main => crate::chosen::title().unwrap_or("MENU"),
         PageId::Player => "PLAYER",
         PageId::Vehicles => "VEHICLES",
         PageId::Spawner => "VEHICLE SPAWNER",
@@ -877,6 +886,13 @@ pub(crate) fn rows(page: PageId) -> Vec<Row> {
             rows
         }
         PageId::Main => own.filter(|r| r.kind != Kind::Page(PageId::Advanced) || ADVANCED.load(std::sync::atomic::Ordering::Relaxed)).collect(),
+        // The whole menu: those whose files are there, and those not ready yet in the development install alone.
+        PageId::Characters if his.is_none() => own
+            .filter(|r| match r.kind {
+                Kind::Toggle(ToggleId::Fighter(i)) => crate::fighters::FIGHTERS.get(i as usize).is_some_and(|f| f.there() && (!f.draft || crate::characters::drafts())),
+                _ => true,
+            })
+            .collect(),
         PageId::Advanced => own.chain(TRAINER.iter().filter(|_| full_menu()).map(|i| Row { label: i.label.to_owned(), kind: i.kind })).collect(),
         PageId::Transformations => {
             // His forms by name, the one he has marked: taken at once. Then the two commands, with their scenes.
@@ -1104,7 +1120,7 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             PageId::About => "VERSION, HOW TO USE THE MENU",
             PageId::Advanced => "TOOLS NEVER NEEDED TO PLAY",
             PageId::Commands => "EVERY COMMAND, A LINE PICKED DOES IT",
-            PageId::Keys(crate::keys::GOKU_AT) if crate::chosen::who().is_none() => "THE SAME KEYS FOR GOKU, VEGETA, JOTARO AND DIO",
+            PageId::Keys(crate::keys::GOKU_AT) if crate::chosen::who().is_none() => "THE SAME KEYS FOR ALL BUT GOJO AND SUKUNA",
             PageId::Keys(_) => "CHOOSE THE KEYS OF THE KEYBOARD",
             PageId::GokuControls => "THE L2 PANEL AND ITS SIGNS",
             PageId::GokuVolumes => "LANGUAGE AND HOW LOUD EACH SOUND IS",
@@ -1113,7 +1129,7 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             _ => "",
         },
         Kind::Toggle(t) => match t {
-            t if crate::chosen::who().is_some_and(|f| f.there() && crate::chosen::toggle(f) == t) => "OFF : THE GAME'S OWN CHARACTER AGAIN",
+            t if crate::chosen::who().into_iter().chain(crate::chosen::second()).any(|f| f.there() && crate::chosen::toggle(f) == t) => "OFF : THE GAME'S OWN CHARACTER AGAIN",
             ToggleId::Fighter(i) if !crate::fighters::FIGHTERS[i as usize].there() => "HIS FILES ARE NOT INSTALLED",
             ToggleId::Feature(F::GojoSkin) if !crate::characters::there("gojo") => "HIS FILES ARE NOT INSTALLED",
             ToggleId::Feature(F::SukunaSkin) if !crate::characters::there("sukuna") => "HIS FILES ARE NOT INSTALLED",
@@ -1143,6 +1159,7 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
             SettingId::Controls(4) => "RECHARGES WITHOUT R1",
             SettingId::Controls(5) => "WHAT STARTS IT WHILE FLYING",
             SettingId::Controls(6) => "THE WORDS WHILE L2 IS NOT HELD",
+            SettingId::SceneCameras => "JOTARO AND DIO : THE VIEWS OF THEIR GREAT TECHNIQUES",
             SettingId::GokuKame => "CLASSIC : THE ONE OF BEFORE HIS BT3 FILES",
             SettingId::GokuEffects => "OURS : THE ONES OF BEFORE HIS BT3 FILES",
             _ => "",
@@ -1152,5 +1169,20 @@ pub(crate) fn hint(kind: Kind) -> &'static str {
         Kind::Action(ActionId::ResetAll) => "EVERYTHING OFF, YOURSELF AGAIN",
         Kind::Action(ActionId::BattleReset) => "BOTH FIGHTERS AS AT THE START",
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod character_lines {
+    use super::*;
+    use crate::fighters::FIGHTERS;
+
+    /// Every fighter has his line among the whole menu's characters (SASUKE had none, the player, 19/12: "y a pas Sasuke").
+    #[test]
+    fn every_fighter_has_his_line() {
+        for f in FIGHTERS.iter() {
+            let wanted = crate::chosen::toggle(f);
+            assert!(CHARACTER_ITEMS.iter().any(|i| matches!(i.kind, Kind::Toggle(ref t) if *t == wanted)), "{} has no line", f.name);
+        }
     }
 }

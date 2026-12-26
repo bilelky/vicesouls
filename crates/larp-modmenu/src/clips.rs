@@ -209,6 +209,24 @@ impl Clip {
         self.rotations.as_ref().map_or("keep", |r| r.root_motion.as_str())
     }
 
+    /// How fast a clip that walks or runs on the spot goes over the ground (metres a second): what its toes do under its
+    /// pelvis while they are down. `None`: no foot of it stays down and goes back.
+    pub fn stride(&self) -> Option<f32> {
+        const TOES: [usize; 2] = [13, 17];
+        /// Down: no higher than this over the lowest it ever is.
+        const DOWN: f32 = 0.045;
+        let mut back = Vec::new();
+        for toe in TOES {
+            let low = self.frames.iter().map(|f| f[toe][2]).fold(f32::INFINITY, f32::min);
+            for w in self.frames.windows(2).filter(|w| w.iter().all(|f| f[toe][2] <= low + DOWN)) {
+                let ahead = |f: &Skeleton| f[toe][1] - f[0][1];
+                back.push((ahead(&w[0]) - ahead(&w[1])) * self.rate);
+            }
+        }
+        back.sort_by(f32::total_cmp);
+        back.get(back.len() / 2).copied().filter(|v| back.len() >= 4 && *v > 0.3)
+    }
+
     /// The moment (ms) of the clip's first event of this kind.
     pub fn mark(&self, kind: &str) -> Option<u64> {
         self.rotations.as_ref()?.events.iter().find(|e| e.kind == kind).map(|e| (e.frame as f32 / self.rate * 1000.0) as u64)
@@ -287,7 +305,7 @@ fn folder(name: &str) -> Option<PathBuf> {
 }
 
 /// The names that are another file's clip (`aliases.toml` beside a fighter's clips: forms that move alike share one file).
-fn alias(name: &str) -> Option<&'static str> {
+pub(crate) fn alias(name: &str) -> Option<&'static str> {
     use crate::fighters::{FIGHTERS, of_clip};
     static NAMES: [std::sync::OnceLock<HashMap<String, String>>; FIGHTERS.len()] = [const { std::sync::OnceLock::new() }; FIGHTERS.len()];
     if !name.starts_with("gk_") {
@@ -309,6 +327,12 @@ pub fn preload(prefix: String) {
         let n = names.filter(|n| n.starts_with(&prefix)).filter(|n| clip(n).is_some()).count();
         tracing::info!(prefix, clips = n, ms = began.elapsed().as_millis() as u64, "mod menu: clips read ahead");
     });
+}
+
+/// Whether there is a file for the clip `name`, its own or the one it shares: asked of what a character may well not have.
+pub fn there(name: &str) -> bool {
+    let file = alias(name).unwrap_or(name);
+    folder(file).is_some_and(|f| f.join(format!("{file}.vanm")).is_file())
 }
 
 static LOADED: Mutex<Option<HashMap<String, Option<Arc<Clip>>>>> = Mutex::new(None);
@@ -375,6 +399,8 @@ struct Playing {
     planted: bool,
     /// Milliseconds into the clip, when another clock than this one's says it ([`seek`]).
     at: Option<f32>,
+    /// Since when it goes at another speed, where it was then (ms into the clip) and that speed ([`pace`]).
+    paced: Option<(u64, f32, f32)>,
 }
 
 impl Playing {
@@ -401,7 +427,16 @@ impl Playing {
             tilt: 0.0,
             planted: false,
             at: None,
+            paced: None,
         }
+    }
+
+    /// Where it is at `now`: milliseconds into its clip, its loops not taken off.
+    fn reached(&self, now: u64) -> f32 {
+        self.at.unwrap_or_else(|| match self.paced {
+            Some((since, ms, speed)) => ms + now.saturating_sub(since) as f32 * speed,
+            None => self.from + now.saturating_sub(self.began) as f32 * self.speed,
+        })
     }
 }
 
@@ -412,6 +447,8 @@ pub struct Player {
     /// A voice of its body's runs until then.
     speaks: std::sync::atomic::AtomicU64,
     nodes: fn() -> Option<Arc<crate::nodes::Nodes>>,
+    /// Another model than the one `nodes` speaks of.
+    wears: Mutex<Option<std::path::PathBuf>>,
 }
 
 pub static HIS: Player = Player::new(crate::features::goku_nodes);
@@ -419,13 +456,32 @@ pub static HIS: Player = Player::new(crate::features::goku_nodes);
 pub static RIVAL: Player = Player::new(crate::battle::nodes);
 /// Their Stands ([`crate::stands`]): the player's, the other's.
 pub static STANDS: [Player; 2] = [Player::new(crate::stands::his), Player::new(crate::stands::its)];
-/// The bodies they call: four of the player's, four of the other's, each drawn with its caller's own model.
-pub const CALLED_EACH: usize = 4;
+/// The bodies they call, so many of the player's, so many of the other's, drawn with their caller's model or one of their own
+/// ([`crate::bodies`]). Nobody has more of them than that: what is not shown does not fight
+/// ([`crate::remote::Body::shows`]).
+/// Measured on the player's card (14/12): one more body is 0.08 ms of it and 0.01 ms to record.
+pub const CALLED_EACH: usize = 8;
 pub static CALLED: [[Player; CALLED_EACH]; 2] = [[const { Player::new(crate::features::goku_nodes) }; CALLED_EACH], [const { Player::new(crate::battle::nodes) }; CALLED_EACH]];
+/// The doubles beside a movement of each (`crate::doubles`): the player's, the other's.
+pub static DOUBLES: [[Player; crate::doubles::MOST]; 2] = [[const { Player::new(crate::features::goku_nodes) }; crate::doubles::MOST], [const { Player::new(crate::battle::nodes) }; crate::doubles::MOST]];
+/// The double each sends off with his technique, he staying (NARUTO's Rasengan, 18/12 evening): the player's, the other's.
+pub static SENT: [Player; 2] = [Player::new(crate::features::goku_nodes), Player::new(crate::battle::nodes)];
 
 impl Player {
     pub const fn new(nodes: fn() -> Option<Arc<crate::nodes::Nodes>>) -> Player {
-        Player { playing: Mutex::new(None), speaks: std::sync::atomic::AtomicU64::new(0), nodes }
+        Player { playing: Mutex::new(None), speaks: std::sync::atomic::AtomicU64::new(0), nodes, wears: Mutex::new(None) }
+    }
+
+    /// It is drawn with the model at `path` from now on (`None`: its own, as ever).
+    pub fn wears(&self, path: Option<std::path::PathBuf>) {
+        *self.wears.lock().unwrap_or_else(|e| e.into_inner()) = path;
+    }
+
+    fn nodes_now(&self) -> Option<Arc<crate::nodes::Nodes>> {
+        match &*self.wears.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(path) => crate::nodes::of(path),
+            None => (self.nodes)(),
+        }
     }
 
     /// It speaks until then (the clock of what it plays): a voice begins.
@@ -441,7 +497,7 @@ impl Player {
     }
 
     fn play_phase_clip(&self, name: &str, clip: Arc<Clip>, began: u64, now: u64, how: Phase) {
-        let nodes = (self.nodes)();
+        let nodes = self.nodes_now();
         let mut playing = self.playing.lock().unwrap_or_else(|e| e.into_inner());
         let was = playing.as_ref().and_then(|p| sample(p, now, nodes.as_deref()).map(|s| (s, (p.lean, p.tilt))));
         let (lean, tilt) = was.as_ref().map_or((0.0, 0.0), |w| w.1);
@@ -467,9 +523,18 @@ impl Player {
         }
     }
 
+    /// See [`pace`].
+    pub fn pace(&self, now: u64, speed: f32) {
+        if let Some(p) = self.playing.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && speed.is_finite()
+        {
+            p.paced = Some((now, p.reached(now), speed.clamp(0.05, 8.0)));
+        }
+    }
+
     /// See [`drawn`].
     pub fn drawn(&self, now: u64) -> Option<Drawn> {
-        let nodes = (self.nodes)();
+        let nodes = self.nodes_now();
         let mut playing = self.playing.lock().unwrap_or_else(|e| e.into_inner());
         let p = playing.as_ref()?;
         let planted = p.planted;
@@ -510,7 +575,17 @@ impl Player {
 
     /// Where in its clip it is (ms).
     pub fn at(&self, now: u64) -> Option<f32> {
-        self.playing.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.at.unwrap_or(now.saturating_sub(p.began) as f32 * p.speed))
+        self.playing.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.reached(now) - if p.at.is_some() { 0.0 } else { p.from })
+    }
+
+    /// What plays and is not being let go: its name, where it is in it (ms), whether it is at its end.
+    pub fn moment(&self, now: u64) -> Option<(String, f32, bool)> {
+        let playing = self.playing.lock().unwrap_or_else(|e| e.into_inner());
+        let p = playing.as_ref().filter(|p| p.stopped.is_none())?;
+        let end = p.to.unwrap_or(p.clip.length() as f32);
+        let into = p.reached(now);
+        let round = p.looped && end > p.from;
+        Some((p.name.clone(), if round { p.from + (into - p.from) % (end - p.from) } else { into.min(end) }, !round && into >= end))
     }
 
     /// Nothing plays any more, at once.
@@ -562,6 +637,12 @@ pub fn play_phase(name: &str, began: u64, now: u64, how: Phase) -> bool {
 /// while a blow stops the body, or while he runs at someone with his fist drawn back). Its fade goes on by itself.
 pub fn seek(ms: f32) {
     HIS.seek(ms);
+}
+
+/// What plays goes on from where it is at another speed (1: as it was made): steps that follow the ground. Its fade goes on
+/// by itself.
+pub fn pace(now: u64, speed: f32) {
+    HIS.pace(now, speed);
 }
 
 /// Whether a clip plays that is not being let go.
@@ -867,10 +948,7 @@ struct Sample {
 fn sample(p: &Playing, now: u64, nodes: Option<&crate::nodes::Nodes>) -> Option<Sample> {
     let age = now.saturating_sub(p.began);
     let end = p.to.unwrap_or(p.clip.length() as f32);
-    let mut into = p.from + age as f32 * p.speed;
-    if let Some(at) = p.at {
-        into = at;
-    }
+    let mut into = p.reached(now);
     if p.looped && end > p.from {
         into = p.from + (into - p.from) % (end - p.from);
     }
@@ -1411,6 +1489,65 @@ mod tests {
         stop(9_400);
         assert!((drawn(9_500).unwrap().weight - 0.5).abs() < 0.01);
         assert!(drawn(9_601).is_none() && playing(9_601).is_none());
+    }
+
+    /// Two feet, each down for half of the turn and going back under the pelvis at `speed`, then lifted and brought ahead.
+    fn running_clip(speed: f32) -> Clip {
+        let (rate, half) = (60.0, 12usize);
+        let reach = speed * half as f32 / rate;
+        let frames = (0..=2 * half)
+            .map(|i| {
+                let mut s: Skeleton = [[0.0, 0.0, 0.0]; JOINTS.len()];
+                for (toe, shift) in [(13usize, 0), (17, half)] {
+                    let k = (i + shift) % (2 * half);
+                    s[toe] = if k <= half {
+                        [0.1, reach * (0.5 - k as f32 / half as f32), -0.95]
+                    } else {
+                        let t = (k - half) as f32 / half as f32;
+                        [0.1, reach * (t - 0.5), -0.95 + 0.3 * (t * std::f32::consts::PI).sin()]
+                    };
+                }
+                s
+            })
+            .collect();
+        Clip { rate, frames, rotations: None }
+    }
+
+    #[test]
+    fn a_run_on_the_spot_says_how_fast_it_goes_and_a_stance_does_not() {
+        for speed in [2.0f32, 5.0, 8.0] {
+            let found = running_clip(speed).stride().unwrap();
+            assert!((found - speed).abs() < 0.1 * speed, "{speed}: {found}");
+        }
+        let still = Clip { rate: 60.0, frames: vec![running_clip(5.0).frames[0]; 60], rotations: None };
+        assert_eq!(still.stride(), None);
+    }
+
+    /// On a player of its own: the one of the process plays in another test.
+    #[test]
+    fn a_clip_taken_to_another_speed_goes_on_from_where_it_is() {
+        static ONE: Player = Player::new(|| None);
+        ONE.play_phase_clip("", turning_clip(0.0, 1.0), 1_000, 1_000, Phase { speed: 1.0, looped: true, fade: 100, out: 100, planted: true });
+        let at = |now| ONE.at(now).unwrap();
+        assert_eq!(at(1_050), 50.0);
+        ONE.pace(1_050, 2.0);
+        assert_eq!((at(1_050), at(1_070)), (50.0, 90.0));
+        ONE.pace(1_070, 0.5);
+        assert_eq!((at(1_070), at(1_110)), (90.0, 110.0));
+        ONE.pace(1_110, f32::NAN);
+        assert_eq!(at(1_130), 120.0, "no speed at all changes nothing");
+        // Its fade is by the clock, not by its steps; round its loop (166 ms).
+        assert!(ONE.drawn(1_100).unwrap().weight > 0.99);
+        assert!((ONE.moment(1_250).unwrap().1 - 14.0).abs() < 0.1, "{:?}", ONE.moment(1_250));
+    }
+
+    /// `LARP_TEST_RUN`: a clip that runs, of the player's own files.
+    #[test]
+    fn the_players_run_says_how_fast_it_goes() {
+        let Some(path) = std::env::var_os("LARP_TEST_RUN") else { return };
+        let clip = Clip::parse(&std::fs::read(&path).unwrap()).unwrap();
+        eprintln!("{}: {:?} m/s over {} ms", path.to_string_lossy(), clip.stride(), clip.length());
+        assert!(clip.stride().is_some_and(|v| (1.0..20.0).contains(&v)));
     }
 
     #[test]

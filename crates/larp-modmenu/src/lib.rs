@@ -23,6 +23,7 @@ pub mod anim;
 pub mod baked;
 pub mod catalogue;
 pub mod clips;
+pub mod doubles;
 pub mod config;
 pub mod controls;
 pub mod features;
@@ -44,12 +45,14 @@ pub mod remote;
 mod outfits;
 pub mod peds;
 pub mod places;
+pub mod bodies;
 pub mod held;
 pub mod props;
 pub mod scene;
 pub mod skel;
 pub mod sounds;
 pub mod sprites;
+pub mod shots;
 pub mod stands;
 pub mod vfx;
 mod pages;
@@ -62,7 +65,7 @@ pub use catalogue::{Category, Vehicle};
 pub use features::Feature;
 
 /// What the menu says it is.
-pub const VERSION: &str = "1.7.0";
+pub const VERSION: &str = "1.8.0";
 /// Characters per line (the dot font of `larp-gpu` has capitals, digits and `./-><*:_=()+,!?`).
 pub const COLUMNS: usize = 46;
 /// Item lines shown at once (the others scroll).
@@ -335,6 +338,7 @@ impl Menu {
             SettingId::SukunaLook => features::step_sukuna_look(step),
             SettingId::GokuKame => features::set_kame_phases(!features::kame_phases()),
             SettingId::GokuStrict => features::flip_strict(),
+            SettingId::SceneCameras => features::flip_scene_cameras(),
             SettingId::GokuVoices => features::step_voices(step),
             SettingId::GokuVolume(i) => prefs::step_volume(i as usize, step),
             SettingId::GokuAura => prefs::step_aura(step),
@@ -741,6 +745,7 @@ impl Menu {
             SettingId::SukunaLook => features::sukuna_look_label(),
             SettingId::GokuKame => if features::kame_phases() { "PHASES" } else { "CLASSIC" }.to_owned(),
             SettingId::GokuStrict => if features::strict() { "BT3" } else { "WHILE HELD" }.to_owned(),
+            SettingId::SceneCameras => if features::scene_cameras() { "THE SOURCE'S" } else { "OFF" }.to_owned(),
             SettingId::GokuVoices => ["OURS", "BT3 JAPANESE", "BT3 ENGLISH"][features::voices()].to_owned(),
             SettingId::GokuVolume(i) => prefs::volume(i as usize).to_string(),
             SettingId::GokuAura => format!("{}", prefs::aura_percent()),
@@ -832,6 +837,13 @@ pub fn withheld_from_title(vk: u8) -> bool {
 
 /// A key the settings menu's key thread saw go down (Windows virtual key, plus [`KEY_SHIFT`] and [`KEY_CTRL`] for the
 /// GOJO keys); whether the menu took it.
+/// Told every few milliseconds by the keys' watch (`ours`: our window has the focus): whether the key of SUKUNA's DASH
+/// (CURSED CLASH) is held, its letter alone (Shift and Ctrl may be let go while he runs).
+pub fn keys_held(ours: bool, down: &dyn Fn(u16) -> bool) {
+    let key = keys::of(keys::SUKUNA_AT, keys::Power::Fun(features::FunAction::SukunaDashCc)).unwrap_or(0) & 0xFF;
+    features::dash_key_in(ours && key != 0 && !is_open() && down(key));
+}
+
 pub fn key_event(vk: u16) -> bool {
     const VK_BACK: u16 = 0x08;
     const VK_RETURN: u16 = 0x0D;
@@ -1032,8 +1044,9 @@ pub fn goku_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunA
 }
 
 /// SUKUNA's techniques on the pad (SKIN SUKUNA on), laid out as GOJO's: RB with X DISMANTLE, B CLEAVE, Y FLAME ARROW,
-/// A BLACK FLASH, up TELEPORT, left DASH CLEAVE, right GROUND STOMP, down LAUGH; LB + RB with X DISMANTLE WIDE, B
-/// GROUND SLAM, Y MALEVOLENT SHRINE, A BLACK FLASH, up SHRINE WITHOUT A BARRIER.
+/// A COMBO, up TELEPORT, left DASH CLEAVE, right GROUND STOMP, down LAUGH; LB + RB with X DISMANTLE WIDE, B
+/// GROUND SLAM, Y MALEVOLENT SHRINE, A DISMANTLE (CURSED CLASH), up SHRINE WITHOUT A BARRIER, left MAHORAGA, right
+/// WHEEL. His DASH (CURSED CLASH) is L2 + RB (`controls::skin_layer`).
 pub fn sukuna_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::FunAction)> {
     use features::FunAction as T;
     if strong {
@@ -1041,7 +1054,7 @@ pub fn sukuna_pad_layout(bits: &PadBits, strong: bool) -> Vec<(u32, features::Fu
             (bits.x, T::SukunaDismantleMax),
             (bits.b, T::SukunaSlam),
             (bits.y, T::SukunaDomain),
-            (bits.a, T::SukunaBlackFlash),
+            (bits.a, T::SukunaDismantleCc),
             (bits.up, T::SukunaShrine),
             (bits.left, T::SukunaMahoraga),
             (bits.right, T::SukunaWheel),
@@ -1127,6 +1140,14 @@ pub fn pad_with(buttons: u32, triggers: [f32; 2], bits: &PadBits) -> (PadUse, bo
     };
     controls::layer_in(on, triggers[0]);
     controls::done(&layer.asks);
+    // SUKUNA's DASH (CURSED CLASH), L2 + RB: he runs while RB is held, L2 let go or not.
+    {
+        static RUNS: AtomicBool = AtomicBool::new(false);
+        let asked = layer.asks.contains(&controls::Ask::Fun(features::FunAction::SukunaDashCc));
+        let runs = (asked || RUNS.load(Ordering::Relaxed)) && all & bits.rb != 0;
+        RUNS.store(runs, Ordering::Relaxed);
+        features::dash_pad_in(runs);
+    }
     // RB and the buttons under it are the layer's while it is held; what it took stays its own until let go.
     let hidden = layer.strip | if on { bits.rb } else { 0 };
     layer.strip |= all & thumb;
@@ -1757,10 +1778,13 @@ mod tests {
         assert!(sukuna_pad_layout(&bits, true).contains(&(bits.y, T::SukunaDomain)));
         assert_eq!(fun_of(1, 0x57), Some(T::SukunaDismantle));
         assert_eq!(fun_of(1, 0x43 | KEY_SHIFT), Some(T::SukunaDomain));
-        assert_eq!(fun_of(1, 0x56 | KEY_CTRL), Some(T::SukunaBlackFlash));
+        assert_eq!(fun_of(1, 0x56 | KEY_CTRL), Some(T::SukunaDismantleCc));
         assert_eq!(fun_of(1, 0x41), None);
         // Every technique of the page has a key and a pad combination that asks for it.
-        let on_pad: Vec<T> = sukuna_pad_layout(&bits, false).into_iter().chain(sukuna_pad_layout(&bits, true)).map(|p| p.1).collect();
+        let mut on_pad: Vec<T> = sukuna_pad_layout(&bits, false).into_iter().chain(sukuna_pad_layout(&bits, true)).map(|p| p.1).collect();
+        // Under L2 the same, and RB his DASH (CURSED CLASH).
+        on_pad.extend(controls::skin_layer(&bits, controls::Skin::Sukuna, false).into_iter().filter_map(|(_, a)| if let controls::Ask::Fun(f) = a { Some(f) } else { None }));
+        assert!(on_pad.contains(&T::SukunaDashCc));
         for item in pages::items(PageId::Sukuna) {
             if let Kind::Action(ActionId::Fun(f)) = item.kind {
                 assert!(on_pad.contains(&f), "{f:?} is not on the pad");
@@ -1946,7 +1970,7 @@ mod tests {
         // Every technique of his has a key and a pad button.
         // (SPIN KICK is a finish of his combo since batch 8: ADVANCED alone has it by itself.)
         let goku: Vec<F> = F::ALL.iter().copied().filter(|f| format!("{f:?}").starts_with("Goku")).collect();
-        assert_eq!(goku.len(), 14);
+        assert_eq!(goku.len(), 15);
         // The dash is held: the fight's own key, and a pad button of its own.
         for f in goku.into_iter().filter(|f| !matches!(f, F::GokuDash | F::GokuKick)) {
             let keyed = [0x57u16, 0x58, 0x43, 0x56].iter().any(|k| [(false, false), (true, false), (false, true), (true, true)].iter().any(|m| goku_key(*k, m.0, m.1) == Some(f)));

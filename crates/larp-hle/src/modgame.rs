@@ -306,7 +306,7 @@ static PENDING_ARG: AtomicUsize = AtomicUsize::new(0);
 /// it for its code) and its identification branch writes that code (`mov rcx, code; mov [rax], rcx`) within its
 /// first 0x100 bytes. Arguments are 8-byte slots (an entity or a vector is two: 16 bytes; a float is its bits in the
 /// low half).
-const NATIVES: [(u64, usize); 239] = [
+const NATIVES: [(u64, usize); 250] = [
     (0x2DFE_46C8_D8A0_DAA1, 0x0450_13E0), // GET_PLAYER_PED (player 0) -> the player's character
     (0x3BD9_0347_5A3C_78C9, 0x03C1_4370), // SET_ENTITY_INVINCIBLE (entity, on)
     (0x7463_9FCA_8E43_717C, 0x04BD_5550), // RESURRECT_PED (character)
@@ -671,6 +671,19 @@ const NATIVES: [(u64, usize); 239] = [
     // GOKU's blows (12/12): the body let fall for a while. Its arguments as VISE's public documentation says them; the
     // handler found by its code in this build's image.
     (0x54B6_2956_7F80_CD9A, 0x04BD_49E0), // _REQUEST_RAGDOLL_FOR_PED (character, pointer to its 128 bytes of parameters) -> bool
+    // The source's scenes lean (15/12): the community's table, checked at its handler as all the others.
+    (0xF528_78E6_9C20_597E, 0x03CD_67E0), // SET_CAM_ROT (camera, pitch roll yaw in radians, order, 0)
+    // Time stopped for all (15/12): the community's table, each checked at its handler.
+    (0x9959_D871_B7A6_0E03, 0x03CD_46A0), // IS_PED_IN_COMBAT (character, whom: 0 anyone) -> bool
+    (0x4F35_6FBD_18C5_D992, 0x044C_76D0), // TASK_PAUSE (character, ms)
+    (0xAADF_1C2C_629B_28BF, 0x04BF_8B40), // STOP_PED_SPEAKING (character, on)
+    (0x90F1_24F0_4741_3F35, 0x04BF_9A90), // STOP_CURRENT_PLAYING_AMBIENT_SPEECH (character, 0)
+    (0x907E_26F2_862D_0F19, 0x04BF_9AF0), // STOP_CURRENT_PLAYING_SPEECH (character, 0)
+    (0x6BF0_4F17_565B_E3E1, 0x04BF_8BC0), // DISABLE_PED_PAIN_AUDIO (character, on)
+    (0x2BD8_340A_7E06_12F6, 0x04A8_A7E0), // IS_VEHICLE_SIREN_ON (vehicle) -> bool
+    (0xBF8D_B170_0AE9_3DC1, 0x04A9_4660), // SET_VEHICLE_SIREN (vehicle, on)
+    (0xF11E_7CCD_193A_47CC, 0x04A9_5A40), // _STOP_VEHICLE_HORN (vehicle)
+    (0x3374_F139_34AF_2850, 0x03C0_C570), // GET_SCREEN_COORD_FROM_WORLD_COORD (place, pointer to x, pointer to y: shares of the picture) -> seen
 ];
 const N_PLAYER_PED: usize = 0;
 const N_INVINCIBLE: usize = 1;
@@ -913,6 +926,17 @@ const N_IMMOBILIZER_A: usize = 235;
 const N_IMMOBILIZER_B: usize = 236;
 const N_DELETE: usize = 237;
 const N_RAGDOLL: usize = 238;
+const N_CAM_TURN: usize = 239;
+const N_IN_COMBAT: usize = 240;
+const N_TASK_PAUSE: usize = 241;
+const N_SPEAKS_NOT: usize = 242;
+const N_AMBIENT_SPEECH_OFF: usize = 243;
+const N_SPEECH_OFF: usize = 244;
+const N_PAIN_NOT: usize = 245;
+const N_SIREN_ON: usize = 246;
+const N_SIREN: usize = 247;
+const N_HORN_OFF: usize = 248;
+const N_SCREEN: usize = 249;
 /// The test menu's `run`, for the next script pass.
 static NATIVE_RUN: AtomicBool = AtomicBool::new(false);
 
@@ -5210,6 +5234,15 @@ fn models_step() {
                                 skeleton[0][k] += (p[k] - skeleton[0][k]) * weight;
                             }
                         }
+                        // His feet on the ground (the player, 20/12: "des fois je suis lévité au sol", after a teleport, in
+                        // the dash and in Cursed Clash's movements, whose feet stand at the fighters' height, 0.95 m under
+                        // the centre, where the title's ped has its own 0.99 to 1.04 m over the ground: session of 20/12):
+                        // the clip's first pose set on the ground measured under him, its own rises and falls kept. Not
+                        // while he is off the ground (a quarter metre or more), nor for another than SUKUNA's own.
+                        if larp_modmenu::features::sukuna_skin() {
+                            let fix = sukuna_feet_fix(&skeleton, position_of(g0, g1));
+                            skeleton[0][2] += fix * weight;
+                        }
                         if larp_modmenu::scene::rotations_on()
                             && let Some((world, share)) = &world
                         {
@@ -5331,21 +5364,26 @@ fn models_step() {
         cards: Vec::new(),
         puppets: maho_puppets,
         puppets_turned: Vec::new(),
+        held: 0,
         morphs: goku::morphs_now(),
         frame: native(N_FRAME_COUNT, &[]).map_or(0, |r| r[0] as u32),
     };
     scene.props.extend(goku::things_now());
     let rival = goku::puppet();
+    let (first, mut whose) = (scene.puppets.len(), Vec::new());
     if let Some((model, joints, turned)) = &rival {
         scene.puppets_turned = vec![None; scene.puppets.len()];
         scene.puppets.push((*model, *joints));
         scene.puppets_turned.push(turned.clone());
+        whose.push(1);
     }
-    for (model, joints, turned) in goku::stands() {
+    for (model, joints, turned, who) in goku::stands() {
+        whose.push(who);
         scene.puppets_turned.resize(scene.puppets.len(), None);
         scene.puppets.push((model, joints));
         scene.puppets_turned.push(turned);
     }
+    scene.held = goku::held(first, &whose);
     let its = rival.as_ref().map(|r| &r.1);
     if goku::gone() && !scene.skeletons.is_empty() {
         // A scene of his technique has him out of sight (DRAGON FIST: he is the dragon).
@@ -5361,7 +5399,32 @@ fn models_step() {
     if !scene.marks.is_empty() && LOGGED.fetch_add(1, Ordering::Relaxed) % 600 == 0 {
         tracing::info!(camera = ?scene.camera, rotation = ?scene.rotation, fov = scene.fov, near = scene.near, marks = ?scene.marks, skeletons = ?scene.skeletons, "mod menu: our models' scene");
     }
+    leaning(&scene);
     larp_modmenu::scene::set(scene);
+}
+
+/// Where the title itself sees a point of one of our characters while its camera leans, and where we draw it (both from the
+/// picture's top left, 0 to 1), said in the log once a second: that the two agree is what keeps a character standing up in a
+/// scene whose camera turns about him (the player, 15/12/2026).
+fn leaning(scene: &larp_modmenu::scene::Scene) {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let now = waypoint_clock();
+    if scene.rotation[1].abs() < 0.05 || now.saturating_sub(LAST.load(Ordering::Relaxed)) < 1_000 {
+        return;
+    }
+    let Some(p) = scene.skeletons.first().and_then(|s| s.first()).map(|p| [p[0], p[1], p[2]]) else { return };
+    let (mut x, mut y) = (0.0f32, 0.0f32);
+    // Two results by address, each a number of 32 bits (read in the handler: the point in slots 0 and 1, then the two addresses).
+    let seen = native(N_SCREEN, &[p[0].to_bits() as u64 | (p[1].to_bits() as u64) << 32, p[2].to_bits() as u64, &raw mut x as u64, &raw mut y as u64]);
+    if seen.is_none_or(|r| r[0] as u8 == 0) {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let m = larp_modmenu::scene::clip_matrix(scene, 16.0 / 9.0);
+    let from: [f32; 3] = std::array::from_fn(|i| p[i] - scene.camera[i]);
+    let c: [f32; 4] = std::array::from_fn(|k| m[k][0] * from[0] + m[k][1] * from[1] + m[k][2] * from[2] + m[k][3]);
+    let ours = [0.5 + 0.5 * c[0] / c[3], 0.5 - 0.5 * c[1] / c[3]];
+    tracing::info!(roll = scene.rotation[1].to_degrees(), title = ?[x, y], ?ours, "mod menu: a camera that leans");
 }
 
 /// LOCAL (`LARP_MOD_MENU_BONES=1`, off by default): whether the state report gives each guard's bones (step A of
@@ -8212,6 +8275,21 @@ static SUKUNA: std::sync::Mutex<Option<Sukuna>> = std::sync::Mutex::new(None);
 /// SHRINE (the player, 11/12: on the ground, the skulls before him hid him), the ped kept on the ground so that
 /// nothing is left in the air after.
 static SUKUNA_DRAW_LIFT: AtomicU32 = AtomicU32::new(0);
+/// The ultimate SUKUNA's OPEN (FUGA) and DISMANTLE (CURSED CLASH): SUKUNA (CURSED CLASH MOD)'s movements, read from his folder.
+const CC_FUGA: &str = "gk_sukunatest_fuga";
+const CC_DISMANTLE: &str = "gk_sukunatest_dismantle";
+/// What his game's effects are held under while they fly (one key each, clear of the fights').
+const CC_CARD: u64 = 1 << 48;
+
+/// Where a joint of the clip drawn now stands, a clip of Cursed Clash's played planted at `at` facing `front` (as
+/// `clips::place` sets it).
+fn cc_joint(name: &str, at: [f32; 3], front: [f32; 3], now: u64) -> Option<[f32; 3]> {
+    let j = larp_modmenu::scene::JOINTS.iter().position(|x| x.0 == name)?;
+    let d = larp_modmenu::clips::drawn(now)?;
+    let (p, o) = (d.pose[j], d.pose[0]);
+    let (x, y) = (p[0] - o[0], p[1] - o[1]);
+    Some([at[0] + front[1] * x + front[0] * y, at[1] - front[0] * x + front[1] * y, at[2] + p[2]])
+}
 /// LAUGH runs (its clip's hips and legs held, see the scene).
 static SUKUNA_LAUGHING: AtomicBool = AtomicBool::new(false);
 /// Until when (`now`) the player is let go each pass after a domain closed.
@@ -8312,6 +8390,73 @@ fn sukuna_props_now(skeletons: &[larp_modmenu::clips::Skeleton]) -> Vec<larp_mod
         props.push(wheel);
     }
     props
+}
+
+/// How far the drawing is to go down (or up) for its clip's first pose to stand on the ground under him, smoothed from pass
+/// to pass; 0 when he is off it.
+fn sukuna_feet_fix(skeleton: &[[f32; 3]], at: Option<[f32; 3]>) -> f32 {
+    static FIX: AtomicU32 = AtomicU32::new(0);
+    static FEET: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new();
+    let feet = FEET.get_or_init(|| larp_modmenu::scene::JOINTS.iter().enumerate().filter(|(_, j)| j.0.contains("Foot") || j.0.contains("Toe")).map(|(i, _)| i).collect());
+    let first = larp_modmenu::clips::HIS.name().and_then(|n| larp_modmenu::clips::clip(&n)).map(|c| c.at(0.0));
+    let wanted = match (at, first) {
+        (Some(p), Some(first)) if !feet.is_empty() => {
+            let low = feet.iter().map(|&j| first[j][2]).fold(f32::INFINITY, f32::min);
+            ground_below(p[0], p[1], p[2] + 0.3).map(|g| g - (skeleton[0][2] + low)).filter(|w| w.abs() < 0.25)
+        }
+        _ => None,
+    };
+    let was = f32::from_bits(FIX.load(Ordering::Relaxed));
+    let now = was + (wanted.unwrap_or(0.0) - was) * 0.35;
+    FIX.store(now.to_bits(), Ordering::Relaxed);
+    now
+}
+
+/// What a technique left lit once it lets him go (the player, 20/12: "j'ai un temps d'attente et des fois c'est 5-10
+/// secondes": each waited for the last of its sprites, FUGA its fire's 8 s, a cut its blots' 2.6 s): its sprites, and FUGA's
+/// fire where it fell, until when. The next technique comes at once; these go out by themselves.
+struct SukunaLeft {
+    bits: Vec<SukunaBit>,
+    fire: Option<([f32; 3], u64)>,
+}
+
+static SUKUNA_LEFT: std::sync::Mutex<SukunaLeft> = std::sync::Mutex::new(SukunaLeft { bits: Vec::new(), fire: None });
+
+/// The most of them drawn.
+const SUKUNA_LEFT_MOST: usize = 96;
+
+/// A technique's sprites, and its fire, left to go out.
+fn sukuna_leave(bits: Vec<SukunaBit>, fire: Option<([f32; 3], u64)>) {
+    let mut left = SUKUNA_LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    left.bits.extend(bits);
+    let over = left.bits.len().saturating_sub(4 * SUKUNA_LEFT_MOST);
+    left.bits.drain(..over);
+    if fire.is_some() {
+        left.fire = fire;
+    }
+}
+
+/// What is left lit, a pass on: FUGA's fire spreads till its time, as it did under the technique.
+fn sukuna_left_orbs(now: u64) -> Vec<[f32; larp_modmenu::scene::ORB_FLOATS]> {
+    let mut left = SUKUNA_LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, until)) = left.fire {
+        if now < until {
+            for _ in 0..2 {
+                let a = sukuna_random() * 6.28;
+                let r = sukuna_random() * 9.0;
+                let p = [at[0] + a.cos() * r, at[1] + a.sin() * r, at[2] + 0.8];
+                let name = ["fuga_bblaze1", "fuga_bblaze2", "fuga_bblaze3", "fuga_bblaze4", "blaze1", "blaze2", "blaze3", "blaze4"][(sukuna_random() * 8.0) as usize % 8];
+                left.bits.push(SukunaBit { name, at: p, half: 2.2 + sukuna_random() * 2.0, colour: [1.0, 0.7, 0.3], strength: 4.0, axis: [0.0; 3], roll: 0.0, born: now, life: 500, solid: false, grow: 1.5, drift: [0.0, 0.0, 3.0] });
+            }
+            gojo_light(add3(at, [0.0, 0.0, 1.0], 2.0), (255, 170, 50), 22.0, 12.0);
+        } else {
+            left.fire = None;
+        }
+    }
+    if left.bits.is_empty() {
+        return Vec::new();
+    }
+    sukuna_bits_orbs(&mut left.bits, now, SUKUNA_LEFT_MOST)
 }
 
 /// The sprites alive among `bits` as the scene's, the dead dropped.
@@ -8969,14 +9114,18 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
         SUKUNA_FREE_PLACE.store(0, Ordering::Relaxed);
         sukuna_set_down(c0, c1, "again");
     }
-    const KINDS: [F; 13] = [
+    const KINDS: [F; 14] = [
         F::SukunaDismantle, F::SukunaDismantleMax, F::SukunaCleave, F::SukunaDashCleave, F::SukunaStomp, F::SukunaSlam, F::SukunaFuga, F::SukunaDomain, F::SukunaShrine,
-        F::SukunaTeleport, F::SukunaLaugh, F::SukunaBlackFlash, F::SukunaCombo,
+        F::SukunaTeleport, F::SukunaLaugh, F::SukunaDismantleCc, F::SukunaCombo, F::SukunaDashCc,
     ];
     if let Some(&kind) = KINDS.iter().find(|k| fun & 1 << **k as u32 != 0) {
         // A domain open is closed by its own key (the mod's U again).
         if let Some(t) = slot.as_mut() {
             if t.kind == kind && matches!(kind, F::SukunaDomain | F::SukunaShrine) && t.stop == 0 && now.saturating_sub(t.began) > 4_000 {
+                t.stop = now;
+            }
+            // The DASH too: he stops running.
+            if t.kind == kind && kind == F::SukunaDashCc && t.stop == 0 {
                 t.stop = now;
             }
         }
@@ -8992,21 +9141,29 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                 F::SukunaDashCleave => ("skn_cl2", 1.0, "sdash"),
                 F::SukunaStomp => ("gstomp", 1.0, "g_stomp"),
                 F::SukunaSlam => ("s_stomp1", 1.0, "g_slam"),
-                F::SukunaFuga => ("fuga", 1.0, "fuga"),
+                // The ultimate SUKUNA's (the player, 20/12): SUKUNA (CURSED CLASH MOD)'s own movements, their sounds his.
+                F::SukunaFuga => (CC_FUGA, 1.0, ""),
+                F::SukunaDismantleCc => (CC_DISMANTLE, 1.0, ""),
+                F::SukunaDashCc => ("gk_sukunatest_dash_start", 1.0, ""),
                 F::SukunaDomain => ("fukuma", 0.35, "fukuma_01"),
                 F::SukunaShrine => ("fukuma", 0.35, "fukuma2_02"),
                 F::SukunaTeleport => ("telep", 0.3, "tp"),
                 F::SukunaLaugh => ("s_laugh", 1.0, "s_laugh2"),
-                F::SukunaCombo => ("atk_1", 1.0, "atk_1"),
-                _ => ("black_flash", 1.0, "bassdrop"),
+                _ => ("atk_1", 1.0, "atk_1"),
             };
-            let found = larp_modmenu::clips::play(clip, now, speed, matches!(kind, F::SukunaDomain | F::SukunaShrine));
+            // Cursed Clash's are played as the fights play them: on the title's character where it stands (their feet are
+            // at the fighters' height, not at the San Andreas mod's), their last pose held until they are let go.
+            let found = if clip.starts_with("gk_") {
+                larp_modmenu::clips::play_phase(clip, now, now, larp_modmenu::clips::Phase { speed, looped: false, fade: 120, out: 240, planted: true })
+            } else {
+                larp_modmenu::clips::play(clip, now, speed, matches!(kind, F::SukunaDomain | F::SukunaShrine))
+            };
             // The drawing faces the view while the animation plays (the mod turns the player to the camera's way).
             SUKUNA_FRONT.store((-front[0]).atan2(front[1]).to_degrees().to_bits(), Ordering::Relaxed);
             // LAUGH is the laugh alone (taunt.mp3, the same as s_laugh2: it goes with the animation); no line over an
             // attack's own sound (the player, 11/12): his lines come after the attacks, one time in two. STOMP's and
             // SLAM's at their impact (the player, 11/12: heard at the press, the kick a while after).
-            if !matches!(kind, F::SukunaStomp | F::SukunaSlam) {
+            if !matches!(kind, F::SukunaStomp | F::SukunaSlam) && !sound.is_empty() {
                 sukuna_sound(sound);
             }
             let at = match kind {
@@ -9017,6 +9174,8 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                     Some(hit) => add3(p, front, (len3(sub3(hit.0, p)) - 1.0).max(0.0)),
                     None => add3(p, front, 12.0),
                 },
+                // The DASH: how high his centre stands over the ground (kept as he runs over it).
+                F::SukunaDashCc => [0.0, 0.0, ground_below(p[0], p[1], p[2] + 0.5).map_or(1.0, |g| (p[2] - g).clamp(0.5, 1.5))],
                 _ => add3(p, view, 60.0),
             };
             // The player kept whole while it runs and a while after (its own blasts stand near it), as GOJO's does.
@@ -9030,7 +9189,7 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
             if !found {
                 larp_modmenu::set_status(&format!("SUKUNA : ANIMATION {clip} NOT FOUND"));
             }
-            if matches!(kind, F::SukunaDomain | F::SukunaShrine | F::SukunaLaugh | F::SukunaFuga) {
+            if matches!(kind, F::SukunaDomain | F::SukunaShrine | F::SukunaLaugh | F::SukunaFuga | F::SukunaDismantleCc) {
                 // Still from the press on: no step of the run carried into the sign (LAUGH too: the player, 11/12,
                 // saw him half under the ground, the title's ped still walking under the drawing).
                 native(N_CLEAR_TASKS_NOW, &[c0, c1]);
@@ -9042,7 +9201,7 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
         }
     }
     let Some(t) = slot.as_mut() else {
-        SUKUNA_ORBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *SUKUNA_ORBS.lock().unwrap_or_else(|e| e.into_inner()) = sukuna_left_orbs(now);
         return;
     };
     let age = now.saturating_sub(t.began);
@@ -9050,6 +9209,34 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
     t.last = now;
     // The pass before, for what comes every so many milliseconds.
     let before = now.saturating_sub((dt * 1000.0) as u64 + 1);
+    // Cursed Clash's movements let go at their end (their last pose is held till then).
+    const LET_GO: u32 = 1 << 20;
+    let theirs = match t.kind {
+        F::SukunaFuga => Some(CC_FUGA),
+        F::SukunaDismantleCc => Some(CC_DISMANTLE),
+        _ => None,
+    };
+    if let Some(clip) = theirs
+        && t.done & LET_GO == 0
+        && larp_modmenu::clips::clip(clip).is_none_or(|c| age >= c.length())
+    {
+        t.done |= LET_GO;
+        larp_modmenu::clips::stop_in(now, 240);
+    }
+    // Their sounds at their pictures (of 60 a second: his moveset's cues, `characters\sukunatest\moves`).
+    let cues: &[(u64, &str)] = match t.kind {
+        F::SukunaFuga => &[(33, "fuga_line"), (133, "fuga_bow"), (167, "fuga_draw"), (2_250, "fuga")],
+        F::SukunaDismantleCc => &[(33, "dismantle_line"), (300, "dismantle"), (1_283, "dismantle_more")],
+        F::SukunaDashCc => &[(0, "dash_line"), (0, "dash")],
+        _ => &[],
+    };
+    for (i, (at, role)) in cues.iter().enumerate() {
+        let bit = 1 << (21 + i);
+        if age >= *at && t.done & bit == 0 {
+            t.done |= bit;
+            goku::cc_sound(role);
+        }
+    }
     let once = |t: &mut Sukuna, bit: u32, at: u64| -> bool {
         let due = age >= at && t.done & bit == 0;
         if due {
@@ -9065,22 +9252,37 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
         // raised (three upright lines), the arm swept (one level blade), the flip (two blades crossed, WIDE). A white
         // burst on him, the picture red for a frame, a starburst and a cloud of blood on each one cut, a black blot left
         // on the ground, smoke.
-        F::SukunaDismantle | F::SukunaDismantleMax => {
-            let wide = t.kind == F::SukunaDismantleMax;
-            let form = if wide { 2 } else { t.form };
-            let (leave, reach, speed, life) = if wide { (610u64, 4.0f32, 240.0f32, 420u64) } else { (240, 2.5, 280.0, 320) };
+        // DISMANTLE (CURSED CLASH), in BLACK FLASH's place since 20/12 (the player: "le black flash, tu le supprimes ... et tu
+        // mets à la place le L2 carré"): SUKUNA (CURSED CLASH MOD)'s, the game's G_02 then G_03, two cuts let go at the 22nd
+        // and 83rd pictures of 60 a second (the line level, then crossed), his game's effects on his hands (its wakes, by the
+        // clip's name) and on the cuts as they fly, his sounds.
+        F::SukunaDismantle | F::SukunaDismantleMax | F::SukunaDismantleCc => {
+            let cc = t.kind == F::SukunaDismantleCc;
+            let (first, last) = (if cc { 367u64 } else if t.kind == F::SukunaDismantleMax { 610 } else { 240 }, 1_383u64);
+            let fresh = if cc && t.done & 1 != 0 { once(t, 4, last) } else { once(t, 1, first) };
+            let second = cc && t.done & 4 != 0;
+            let wide = t.kind == F::SukunaDismantleMax || second;
+            let form = if wide { 2 } else if cc { 1 } else { t.form };
+            let (_, reach, speed, life) = if wide { (610u64, 4.0f32, 240.0f32, 420u64) } else { (240, 2.5, 280.0, 320) };
+            let leave = if second { last } else { first };
             let (sprite, half, roll) = [("kai_fx3", 2.2f32, 0.0f32), ("kai_fx1", 3.2, 1.5708), ("kai_fx2", 3.6, 0.0)][form as usize];
+            let card = if second { "sukunatest_shot_dismantle_last" } else { "sukunatest_shot_dismantle" };
             const RED: [f32; 3] = [1.0, 0.1, 0.1];
-            end = leave + life + 900;
-            if once(t, 1, leave) {
+            // Cursed Clash's: free at its movement's end (1 850 ms), the second cut flown by then.
+            end = if cc { 1_850 } else { leave + life + 900 };
+            if fresh {
                 t.shot = add3(chest(t.from), t.view, if wide { 1.0 } else { 2.0 });
                 t.flying = true;
-                t.bits.push(SukunaBit { grow: 1.6, ..sbit("imp_fx1", chest(t.from), 1.9, [1.0; 3], 2.5, now, 140) });
-                t.bits.push(SukunaBit { roll, grow: 1.3, ..sbit(sprite, add3(t.shot, t.view, 2.0), half * 1.6, RED, 6.0, now, 200) });
-                sukuna_veil(&mut t.bits, [0.9, 0.05, 0.05], 0.45, false, now);
-                let under = add3(t.from, t.front, 3.0);
-                if let Some(z) = ground_below(under[0], under[1], under[2] + 1.0) {
-                    t.bits.push(SukunaBit { roll: sukuna_random() * 6.28, ..sflat("sukuna_tp5", [under[0], under[1], z + 0.05], 5.0, [0.0; 3], 1.0, now, 2_600, true) });
+                t.hit.clear();
+                // His own: the San Andreas mod's burst, the picture red for a frame, a blot on the ground.
+                if !cc {
+                    t.bits.push(SukunaBit { grow: 1.6, ..sbit("imp_fx1", chest(t.from), 1.9, [1.0; 3], 2.5, now, 140) });
+                    t.bits.push(SukunaBit { roll, grow: 1.3, ..sbit(sprite, add3(t.shot, t.view, 2.0), half * 1.6, RED, 6.0, now, 200) });
+                    sukuna_veil(&mut t.bits, [0.9, 0.05, 0.05], 0.45, false, now);
+                    let under = add3(t.from, t.front, 3.0);
+                    if let Some(z) = ground_below(under[0], under[1], under[2] + 1.0) {
+                        t.bits.push(SukunaBit { roll: sukuna_random() * 6.28, ..sflat("sukuna_tp5", [under[0], under[1], z + 0.05], 5.0, [0.0; 3], 1.0, now, 2_600, true) });
+                    }
                 }
             }
             if t.flying {
@@ -9108,10 +9310,16 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                         t.bits.push(SukunaBit { roll: sukuna_random() * 6.28, ..sflat("sukuna_tp5", [p[0], p[1], p[2] - 0.92], 4.5, [0.0; 3], 1.0, now, 2_600, true) });
                     }
                 }
-                // The line it draws on its way.
-                t.bits.push(SukunaBit { roll, ..sbit(sprite, to, half, RED, 5.0, now, 150) });
+                // The line it draws on its way (Cursed Clash's: his game's cut, its picture without his files).
+                let key = CC_CARD + 1 + u64::from(second);
+                if !(cc && goku::cc_hold(key, card, to, t.view, now)) {
+                    t.bits.push(SukunaBit { roll, ..sbit(sprite, to, half, RED, 5.0, now, 150) });
+                }
                 t.shot = to;
                 if stopped.is_some() || age >= leave + life {
+                    if cc {
+                        goku::cc_release(key);
+                    }
                     t.flying = false;
                     t.bits.push(SukunaBit { grow: 1.6, ..sbit("imp_fx10", to, 2.0, [1.0, 0.8, 0.8], 3.0, now, 180) });
                 }
@@ -9282,9 +9490,13 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
         }
         // FLAME ARROW (Fuga): fire gathers in the left hand, then both; the bow is drawn at 0.88 of the animation and
         // the arrow flies along the view; where it lands, a blaze 12 m wide.
+        // Since 20/12 (the player: "le Fuga de Cursed Clash, tu le mets dans Vice Souls"), Cursed Clash's OPEN: SUKUNA (CURSED
+        // CLASH MOD)'s movement (H_03_01 at its third level), the bow let go at its 140th picture of 60 a second, his sounds at
+        // theirs, the arrow his game's own effect while it flies (`sukunatest_shot_fuga`); its blaze stays this one's.
         F::SukunaFuga => {
-            let (drawn, life) = (4_070u64, 1_800u64);
-            end = drawn + life + 8_600;
+            let (drawn, life) = (2_333u64, 1_800u64);
+            // Free a little after the arrow's blaze: its fire burns on by itself (`sukuna_leave`).
+            end = if t.done & 2 != 0 { (t.tick.saturating_sub(t.began) + 400).max(3_283) } else { drawn + life + 600 };
             // As GOJO's PURPLE: he stands where he is while he draws, turned with the camera, the bow, the yellow and
             // the shot's way following it (the player, 11/12: he walked off and the yellow stayed behind).
             if age < drawn
@@ -9299,7 +9511,8 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                 }
             }
             let right = [t.front[1], -t.front[0], 0.0];
-            let hand = add3(add3(chest(t.from), t.front, 0.5), right, -0.35);
+            // The bow before his left palm, as the fights draw it (`curse::step`).
+            let hand = cc_joint("SKEL_L_Hand", t.from, t.front, now).map_or_else(|| add3(add3(chest(t.from), t.front, 0.5), right, -0.35), |h| add3(h, t.front, 0.1));
             if age < drawn {
                 let k = (age as f32 / drawn as f32).min(1.0);
                 let frame = ["fuga_1", "fuga_2", "fuga_3", "fuga_4", "fuga_5", "fuga_6", "fuga_7", "fuga_8"][(age / 60 % 8) as usize];
@@ -9313,7 +9526,6 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                 native(N_FREEZE_POSITION, &[c0, c1, 0]);
                 t.shot = add3(hand, t.view, 1.0);
                 t.flying = true;
-                sukuna_sound("fuga_1");
                 gojo_scorch(t.from, 3.0);
             }
             if t.flying {
@@ -9321,20 +9533,20 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                 let next = add3(t.shot, t.view, step);
                 let stopped = gojo_probe(c0, c1, t.shot, next).map(|h| h.0);
                 let to = stopped.unwrap_or(next);
-                // The picture yellow as it leaves, and the fire it lays on the ground under its way (half the size
-                // since the player's "divise en 2", 11/12, the arrow's own flames too).
-                if age < drawn + 700 {
-                    sukuna_veil(&mut t.bits, [1.0, 0.75, 0.2], 0.9 * (1.0 - (age - drawn) as f32 / 700.0), false, now);
+                // His game's arrow; without his files, the San Andreas mod's, and the fire it lays on the ground under
+                // its way (half the size since the player's "divise en 2", 11/12, the arrow's own flames too).
+                if !goku::cc_hold(CC_CARD, "sukunatest_shot_fuga", to, t.view, now) {
+                    if let Some(z) = ground_below(to[0], to[1], to[2] + 0.5).filter(|z| to[2] - z < 8.0) {
+                        let name = ["flame1", "flame2", "flame3", "flame4"][(now / 50 % 4) as usize];
+                        t.bits.push(SukunaBit { grow: 1.4, drift: [0.0, 0.0, 0.8], ..sbit(name, [to[0], to[1], z + 0.5], 0.8 + sukuna_random() * 0.5, [1.0, 0.75, 0.3], 3.0, now, 2_600) });
+                    }
+                    t.bits.push(SukunaBit { name: ["bfuga_1", "bfuga_2", "bfuga_3", "bfuga_4"][(now / 50 % 4) as usize], at: to, half: 0.9, colour: [1.0, 0.75, 0.3], strength: 6.0, axis: [0.0; 3], roll: 0.0, born: now, life: 240, solid: false, grow: 1.5, drift: [0.0; 3] });
                 }
-                if let Some(z) = ground_below(to[0], to[1], to[2] + 0.5).filter(|z| to[2] - z < 8.0) {
-                    let name = ["flame1", "flame2", "flame3", "flame4"][(now / 50 % 4) as usize];
-                    t.bits.push(SukunaBit { grow: 1.4, drift: [0.0, 0.0, 0.8], ..sbit(name, [to[0], to[1], z + 0.5], 0.8 + sukuna_random() * 0.5, [1.0, 0.75, 0.3], 3.0, now, 2_600) });
-                }
-                t.bits.push(SukunaBit { name: ["bfuga_1", "bfuga_2", "bfuga_3", "bfuga_4"][(now / 50 % 4) as usize], at: to, half: 0.9, colour: [1.0, 0.75, 0.3], strength: 6.0, axis: [0.0; 3], roll: 0.0, born: now, life: 240, solid: false, grow: 1.5, drift: [0.0; 3] });
                 gojo_light(to, (255, 190, 60), 14.0, 10.0);
                 t.shot = to;
                 let near = gojo_targets(c0, c1, to, 3.0, 4).into_iter().any(|x| !x.2);
                 if stopped.is_some() || near || age >= drawn + life {
+                    goku::cc_release(CC_CARD);
                     t.flying = false;
                     t.at = to;
                     t.done |= 2;
@@ -9385,123 +9597,6 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                 let mover = gojo_mover(c0, c1);
                 gojo_place(mover.0, mover.1, t.at);
                 burst(t, t.at);
-            }
-        }
-        // BLACK FLASH, as the video (its sound runs 22 s): he is at the one ahead in a blink, a cyan flame on his fist;
-        // three seconds on the victim's face, two on his; a white frame; the blow in black and red lightning, the picture
-        // red, held six seconds from close and low; then from behind and far while the lightning dies. The victim falls
-        // where it stood. With nobody ahead: the blow alone, as before.
-        F::SukunaBlackFlash => {
-            let up = [0.0, 0.0, 1.0];
-            const BLOW: u64 = 5_020;
-            if once(t, 1, 0) {
-                let ahead = add3(t.from, t.front, 3.0);
-                t.aim = gojo_targets(c0, c1, ahead, 9.0, 8).into_iter().find(|x| !x.2).map(|v| (v.0, v.1));
-                if let Some((h, p)) = t.aim {
-                    native(N_FREEZE_POSITION, &[h.0, h.1, 1]);
-                    let way = norm3([p[0] - t.from[0], p[1] - t.from[1], 0.0]);
-                    if way.iter().all(|v| v.is_finite()) && len3(way) > 0.5 {
-                        t.front = way;
-                        SUKUNA_FRONT.store((-way[0]).atan2(way[1]).to_degrees().to_bits(), Ordering::Relaxed);
-                    }
-                    for k in 0..4 {
-                        t.bits.push(SukunaBit { solid: true, drift: [0.0, 0.0, 1.5], ..sbit(["sukuna_tp", "tele", "blitz_fx3", "sukuna_tp"][k], add3(t.from, up, -0.6 + k as f32 * 0.4), 1.1, [0.02; 3], 1.0, now, 260) });
-                    }
-                    // Beside it, a pace short.
-                    let here = add3(p, t.front, -1.3);
-                    let mover = gojo_mover(c0, c1);
-                    gojo_place(mover.0, mover.1, [here[0], here[1], t.from[2].max(p[2])]);
-                    t.from = [here[0], here[1], t.from[2].max(p[2])];
-                    larp_modmenu::clips::play("sukuna_idlestance", now, 1.0, true);
-                    sukuna_sound("blekfles");
-                }
-            }
-            let right = [t.front[1], -t.front[0], 0.0];
-            match t.aim {
-                None => {
-                    end = 1_300;
-                    if once(t, 2, 420) {
-                        let at = add3(chest(t.from), t.front, 1.0);
-                        for k in 0..8 {
-                            let name = ["sukuna_flash111", "sukuna_flash112", "sukuna_flash113", "sukuna_flash114", "sukuna_flash121", "sukuna_flash122", "sukuna_flash123", "sukuna_flash124"][k];
-                            t.bits.push(SukunaBit { roll: sukuna_random() * 6.28, grow: 1.5, ..sbit(name, at, 1.6 + k as f32 * 0.25, [1.0, 0.15, 0.15], 6.0, now + k as u64 * 35, 140) });
-                        }
-                        t.bits.push(SukunaBit { grow: 2.0, ..sbit("sp_hit", at, 2.2, [1.0; 3], 6.0, now, 200) });
-                        gojo_light(at, (255, 40, 40), 12.0, 14.0);
-                        sukuna_sound("hit_06");
-                    }
-                }
-                Some((h, p)) => {
-                    end = 17_000;
-                    let fist = add3(add3(chest(t.from), t.front, 0.45), right, 0.3);
-                    let hit = add3(chest(p), up, 0.1);
-                    if let Some(g) = GOJO_UNGUARD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                        g.0 = now + GOJO_GRACE_MS;
-                    }
-                    if age < BLOW {
-                        // The flame on the fist.
-                        t.bits.push(SukunaBit { roll: (now / 60 % 4) as f32 * 0.4 - 0.6, ..sbit("sukuna_fx11", fist, 0.45 + 0.1 * (now / 90 % 3) as f32, [0.5, 1.0, 1.0], 3.0, now, 70) });
-                        gojo_light(fist, (60, 230, 255), 4.0, 6.0);
-                    }
-                    if age >= 500 && age < 2_700 {
-                        let face = add3(p, up, 0.62);
-                        gojo_shot_want(add3(add3(add3(face, t.front, -0.9), right, 0.45), up, 0.05), face, 40.0);
-                    } else if age >= 2_700 && age < 4_800 {
-                        let face = add3(t.from, up, 0.6);
-                        gojo_shot_want(add3(add3(add3(face, t.front, 1.0), right, -0.55), up, -0.1), face, 40.0);
-                    } else if age >= 4_800 && age < 11_000 {
-                        let k = ((age - 4_800) as f32 / 6_200.0).min(1.0);
-                        gojo_shot_want(add3(add3(add3(hit, right, 1.9 - 0.3 * k), t.front, -0.6), up, -0.55), hit, 50.0);
-                    } else if age >= 11_000 && age < 16_600 {
-                        gojo_shot_want(add3(add3(t.from, t.front, -7.5), up, 2.4), add3(t.from, up, 0.3), 50.0);
-                    }
-                    if once(t, 2, BLOW - 420) {
-                        larp_modmenu::clips::play("black_flash", now, 1.0, true);
-                    }
-                    if age >= BLOW - 130 && age < BLOW {
-                        // The white frame with its black spark.
-                        sukuna_veil(&mut t.bits, [1.0; 3], 1.6, false, now);
-                        t.bits.push(SukunaBit { solid: true, roll: sukuna_random() * 6.28, ..sbit("sukuna_e_f1", hit, 1.6, [0.0; 3], 1.0, now, 70) });
-                    }
-                    if once(t, 4, BLOW) {
-                        sukuna_burst(h, c0, c1);
-                        gojo_kill_throw(h, c0, c1, Some(add3([0.0, 0.0, 0.3], t.front, 1.2)));
-                        t.bits.push(SukunaBit { grow: 2.0, ..sbit("sp_hit", hit, 2.4, [1.0; 3], 6.0, now, 220) });
-                        for k in 0..6 {
-                            t.bits.push(SukunaBit { solid: true, roll: sukuna_random() * 6.28, grow: 1.8, drift: add3([0.0, 0.0, 0.5], t.front, 1.5 + k as f32 * 0.5), ..sbit("bgore", add3(hit, t.front, 0.4), 0.9 + k as f32 * 0.2, [0.8, 0.02, 0.02], 1.5, now + k as u64 * 90, 1_100) });
-                        }
-                        gojo_boom_shaking(add3(hit, up, -30.0), false, 0.8);
-                    }
-                    if age >= BLOW && age < 16_000 {
-                        // The lightning: thick and red for the six seconds held, thinning after.
-                        let held = age < 11_000;
-                        let every = if held { 70 } else { 200 };
-                        if now / every != before / every {
-                            const BOLTS: [&str; 12] = [
-                                "sukuna_flash111", "sukuna_flash112", "sukuna_flash113", "sukuna_flash114", "sukuna_flash121", "sukuna_flash122", "sukuna_flash123", "sukuna_flash124",
-                                "sukuna_flash21", "sukuna_flash22", "sukuna_flash23", "sukuna_flash24",
-                            ];
-                            for _ in 0..if held { 2 } else { 1 } {
-                                let name = BOLTS[(sukuna_random() * 12.0) as usize % 12];
-                                let reach = if held { 1.2 } else { 4.0 };
-                                let at = [hit[0] + (sukuna_random() - 0.5) * reach, hit[1] + (sukuna_random() - 0.5) * reach, hit[2] + (sukuna_random() - 0.5) * 1.6];
-                                t.bits.push(SukunaBit { roll: sukuna_random() * 6.28, grow: 1.3, ..sbit(name, at, 1.2 + sukuna_random() * 2.4, [1.0, 0.12, 0.12], 6.0, now, 130) });
-                            }
-                            if held {
-                                t.bits.push(SukunaBit { solid: true, roll: sukuna_random() * 6.28, ..sbit(["sukuna_e_f1", "sukuna_e_f2", "sukuna_e_f3", "sukuna_e_f4"][(now / every % 4) as usize], hit, 1.0 + sukuna_random() * 1.5, [0.0; 3], 1.0, now, 90) });
-                            }
-                        }
-                        if age < BLOW + 500 {
-                            sukuna_veil(&mut t.bits, [0.9, 0.03, 0.03], 0.6, false, now);
-                        } else if held {
-                            sukuna_veil(&mut t.bits, [0.9, 0.03, 0.03], 0.12, false, now);
-                        }
-                        gojo_light(hit, (255, 40, 40), 12.0, if held { 14.0 } else { 6.0 });
-                    }
-                    if once(t, 8, 16_400) {
-                        larp_modmenu::clips::stop(now);
-                    }
-                }
             }
         }
         // MALEVOLENT SHRINE and SHRINE, NO BARRIER, shot by shot as the mod's video.
@@ -9989,6 +10084,84 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                 }
             }
         }
+        // DASH (CURSED CLASH), L2 + RB on the pad (the player, 20/12: "le L2 croix pour courir, le dash, tu le mets dans Vice
+        // Souls"; then "juste L2 et après n'importe quelle touche"): SUKUNA (CURSED CLASH MOD)'s run as his moveset has it,
+        // dash_start (24 m a second from its fourth picture), dash_loop, dash_end, for as long as its button or key is held
+        // ("courir tout en maintenant X"), the way the left stick (or the moving keys) points from the camera, straight
+        // ahead without it; the camera stays the player's ("la caméra elle est lock ... je suis coincé dans une seule
+        // direction"). Over the ground, stopped a metre before what stands in the way; its key pressed again stops him too.
+        F::SukunaDashCc => {
+            const RUN: f32 = 24.0;
+            const GO: u64 = 67;
+            const LOOP: u64 = 300;
+            // At least the start, at most this long.
+            const LEAST: u64 = 250;
+            const MOST: u64 = 8_000;
+            const ENDS: u64 = 500;
+            const TURNS: f32 = 10.0;
+            let held = larp_modmenu::features::sukuna_dash_held();
+            if t.done & 8 == 0 && t.stop == 0 && age >= LEAST && (!held || age >= MOST) {
+                t.stop = now;
+            }
+            if t.done & 8 != 0 && t.stop == 0 {
+                t.stop = t.tick;
+            }
+            let stops = if t.stop != 0 { t.stop.saturating_sub(t.began).max(GO) } else { u64::MAX };
+            end = stops.saturating_add(ENDS);
+            let phase = |clip: &str, looped: bool| {
+                larp_modmenu::clips::play_phase(clip, now, now, larp_modmenu::clips::Phase { speed: 1.0, looped, fade: 0, out: 240, planted: true });
+            };
+            if age < stops && once(t, 2, LOOP) {
+                phase("gk_sukunatest_dash_loop", true);
+            }
+            if age >= GO && age < stops
+                && let Some(here) = position_of(c0, c1)
+            {
+                // Where he is sent: the stick from the camera's way, else on as he goes.
+                if let Some((_, (dx, dy, _))) = shown_view() {
+                    let ahead = norm3([dx, dy, 0.0]);
+                    let side = [ahead[1], -ahead[0], 0.0];
+                    let [sx, sy] = larp_modmenu::features::fight_stick();
+                    let want = add3(add3([0.0; 3], side, sx), ahead, sy);
+                    if len3(want) > 0.3 && len3(ahead) > 0.5 {
+                        let to = norm3(want);
+                        let k = (TURNS * dt).min(1.0);
+                        let turned = norm3(add3(t.front, sub3(to, t.front), k));
+                        if turned.iter().all(|v| v.is_finite()) && len3(turned) > 0.5 {
+                            t.front = turned;
+                        }
+                    }
+                }
+                SUKUNA_FRONT.store((-t.front[0]).atan2(t.front[1]).to_degrees().to_bits(), Ordering::Relaxed);
+                native(N_SET_HEADING, &[c0, c1, (-t.front[0]).atan2(t.front[1]).to_degrees().to_bits() as u64]);
+                let next = add3(here, t.front, RUN * dt);
+                // What stands in the way, at his chest, a metre further.
+                if gojo_probe(c0, c1, chest(here), chest(add3(next, t.front, 1.0))).is_some() {
+                    t.done |= 8;
+                    t.tick = now;
+                } else {
+                    // The title adds about a metre to the height it is asked (the player's session of 20/12: 3.84 m before
+                    // the run, 4.87 m in it, 1.027 m more, as `goku::ground` measured on 12/12): asked that much lower,
+                    // what it really adds read again at each pass from his height over the ground (`t.shot[2]`).
+                    const ADDED: f32 = 1.027;
+                    if t.done & 64 == 0 {
+                        t.done |= 64;
+                        t.shot[2] = ADDED;
+                    } else if let Some(g) = ground_below(here[0], here[1], here[2] + 0.5).filter(|g| (here[2] - g - t.at[2]).abs() < 1.5) {
+                        t.shot[2] = (t.shot[2] + 0.5 * (here[2] - g - t.at[2])).clamp(0.0, 1.5);
+                    }
+                    let z = ground_below(next[0], next[1], here[2] + 1.0).filter(|g| (here[2] - t.at[2] - g).abs() < 2.5).map_or(here[2] - t.at[2], |g| g) + t.at[2] - t.shot[2];
+                    let mover = gojo_mover(c0, c1);
+                    gojo_place(mover.0, mover.1, [next[0], next[1], z]);
+                }
+            }
+            if age >= stops && once(t, 16, 0) {
+                phase("gk_sukunatest_dash_end", false);
+            }
+            if age >= stops.saturating_add(ENDS - 20) && once(t, 32, 0) {
+                larp_modmenu::clips::stop_in(now, 240);
+            }
+        }
         // DASH CLEAVE: he crosses the way in 220 ms, a red slash behind him, whoever stood within 2.5 m of it cut.
         F::SukunaDashCleave => {
             let (go, arrive) = (150u64, 370u64);
@@ -10263,7 +10436,7 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
     }
     // The sprites alive, for the scene.
     t.bits.retain(|b| now < b.born + b.life);
-    let orbs: Vec<[f32; larp_modmenu::scene::ORB_FLOATS]> = t
+    let mut orbs: Vec<[f32; larp_modmenu::scene::ORB_FLOATS]> = t
         .bits
         .iter()
         .filter(|b| now >= b.born)
@@ -10278,13 +10451,15 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
         })
         .take(176)
         .collect();
+    orbs.extend(sukuna_left_orbs(now));
     *SUKUNA_ORBS.lock().unwrap_or_else(|e| e.into_inner()) = orbs;
-    if age >= end && t.bits.is_empty() && !t.flying {
+    // Done once its gesture is (what it lit goes on by itself: `sukuna_leave`).
+    if age >= end && !t.flying {
         // The protection given back after GOJO's grace.
         if let Some(g) = GOJO_UNGUARD.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             g.0 = now + GOJO_GRACE_MS;
         }
-        if matches!(t.kind, F::SukunaLaugh | F::SukunaFuga) {
+        if matches!(t.kind, F::SukunaLaugh | F::SukunaFuga | F::SukunaDismantleCc) {
             native(N_FREEZE_POSITION, &[c0, c1, 0]);
         }
         SUKUNA_DRAW_LIFT.store(0, Ordering::Relaxed);
@@ -10329,8 +10504,10 @@ fn sukuna_step(fun: u64, c0: u64, c1: u64) {
                 sukuna_sound_on(LINES[n], &SUKUNA_VOICE_NOW);
             }
         }
+        // FUGA's fire burns on where it fell, 8 s from then, as before.
+        let fire = (t.kind == F::SukunaFuga && t.done & 2 != 0).then_some((t.at, t.tick + 8_000));
+        sukuna_leave(std::mem::take(&mut t.bits), fire);
         *slot = None;
-        SUKUNA_ORBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
         SUKUNA_PROPS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 }
@@ -13153,6 +13330,10 @@ static CAM_NEAR_Z: AtomicU32 = AtomicU32::new(0);
 /// What was tried since the view went out (0 nothing, 1 the view mode switched, 2 the heading and pitch reset too):
 /// once each per spell out (gojo-joueur7: the switch given every 1.4 s, 7 times, the view held at 11.85 m all along).
 static CAM_JUMP_TRIES: AtomicU32 = AtomicU32::new(0);
+/// Still out this long after the view mode was switched (ms): the heading and pitch reset too. The player's game of 18/12 at
+/// 2 h 43: the view switched 133 ms out, 4.2 km off, flew back 1.4 s through the town; reset at 1.5 s, it was back 26 ms
+/// after. Every other time the switch alone had it back within 100 ms.
+const CAM_JUMP_RESET_MS: u64 = 450;
 
 /// Every pass with SKIN GOJO on: which camera the title shows, logged when it changes (gameplay, cinematic, idle,
 /// hint: 1 yes, 0 no, 9 unread; far: the view more than 15 m from the player), and, when the view stays far 300 ms,
@@ -13202,15 +13383,15 @@ fn cam_watch(c0: u64, c1: u64) {
             let near_at = CAM_NEAR_AT.load(Ordering::Relaxed);
             let sudden = near_at != 0 && out.saturating_sub(near_at) < 1_500;
             let tries = CAM_JUMP_TRIES.load(Ordering::Relaxed);
-            // The view mode switched once 120 ms out; still out 1.5 s later, the heading and pitch reset once; then
+            // The view mode switched once 120 ms out; still out a little later, the heading and pitch reset once; then
             // left alone till the view comes near again.
             let due = match tries {
                 0 => now.saturating_sub(out) >= 120,
-                1 => now.saturating_sub(out) >= 1_500,
+                1 => now.saturating_sub(out) >= CAM_JUMP_RESET_MS,
                 _ => false,
             };
             if all & CAM_JUMP_BACK != 0 && sudden && (g, c, idle, hint) == (1, 0, 0, 0) && !gojo_active() && due && now >= CAM_NEXT_FIX.load(Ordering::Relaxed) {
-                CAM_NEXT_FIX.store(now + 1_000, Ordering::Relaxed);
+                CAM_NEXT_FIX.store(now + if tries == 0 { CAM_JUMP_RESET_MS - 120 } else { 1_000 }, Ordering::Relaxed);
                 CAM_JUMP_TRIES.store(tries + 1, Ordering::Relaxed);
                 let mode = (0..5u32).find(|&m| native(N_CAM_IN_VIEW_MODE, &[u64::from(m)]).is_some_and(|r| r[0] & 0xFF != 0));
                 if tries == 0 {
@@ -13520,6 +13701,8 @@ struct ShotCam {
     at: [f32; 3],
     look: [f32; 3],
     fov: f32,
+    /// Its own turn (pitch, roll, yaw in radians), for a source's scene: then it is there at once, as a cut, and back sooner.
+    turn: Option<[f32; 3]>,
     /// Let go at (ms; 0 not letting go): destroyed once the way back to the gameplay camera is over.
     leaving: u64,
     /// The title would not make one this Domain: the gameplay camera's heading is used instead.
@@ -13530,20 +13713,65 @@ struct ShotCam {
     released: u64,
     /// Let go again from other scripts since the release (logged once).
     again: u32,
+    /// The way back to the gameplay camera chosen at the release (ms; 0 a cut).
+    out: u64,
+    /// Carried with someone: his handle and where he was when `at` and `look` were set. At each script's call his place is read
+    /// again and both moved as far: set only at our passes (every 15 ms at most), the giant's camera lagged him by a frame on some
+    /// pictures and not on others.
+    with: Option<(u64, u64, [f32; 3])>,
 }
 static GOJO_SHOT: std::sync::Mutex<ShotCam> =
-    std::sync::Mutex::new(ShotCam { handle: 0, until: 0, at: [0.0; 3], look: [0.0; 3], fov: 45.0, leaving: 0, failed: false, owner: 0, released: 0, again: 0 });
+    std::sync::Mutex::new(ShotCam { handle: 0, until: 0, at: [0.0; 3], look: [0.0; 3], fov: 45.0, turn: None, leaving: 0, failed: false, owner: 0, released: 0, again: 0, out: 0, with: None });
 /// Waited for the owner script's call before the camera is let go from another one (ms).
 const SHOT_OWNER_WAIT_MS: u64 = 3_000;
 /// The way into the shot and back out of it (ms).
 const SHOT_IN_MS: u64 = 700;
 const SHOT_OUT_MS: u64 = 900;
+/// Out of a source's scene.
+const SCENE_OUT_MS: u64 = 350;
+/// Out of a source's scene, eased only when the gameplay camera looks within this of its way (degrees); else a cut, as the
+/// source cuts back to its fight's camera. The player's games of 17 and 18/12: eased 350 ms, the view swung 90 to 168
+/// degrees at up to 1 890 degrees a second after every time stop and every scene of JOTARO and DIO.
+const SCENE_EASED_DEG: f32 = 45.0;
+
+/// The way back out of a source's scene whose camera looked along `scene_yaw` (radians), the gameplay camera along
+/// `gameplay_yaw` (degrees, unread: None): ms, 0 a cut.
+fn scene_out(scene_yaw: f32, gameplay_yaw: Option<f32>) -> u64 {
+    let off = gameplay_yaw.map(|g| ((g - scene_yaw.to_degrees() + 540.0).rem_euclid(360.0) - 180.0).abs());
+    if off.is_some_and(|o| o <= SCENE_EASED_DEG) { SCENE_OUT_MS } else { 0 }
+}
+
+/// RENDER_SCRIPT_CAMS's slots for a shot that begins: at once for a source's scene.
+fn shot_in(turn: Option<[f32; 3]>) -> [u64; 6] {
+    if turn.is_some() { [1, 0, 0, 1, 0, 0] } else { [1, 1, SHOT_IN_MS, 1, 0, 0] }
+}
 
 /// A shot wanted for the next 200 ms: the camera at `at` looking at `look`.
 fn gojo_shot_want(at: [f32; 3], look: [f32; 3], fov: f32) {
     let mut s = GOJO_SHOT.lock().unwrap_or_else(|e| e.into_inner());
     s.until = waypoint_clock() + 200;
-    (s.at, s.look, s.fov) = (at, look, fov);
+    (s.at, s.look, s.fov, s.turn, s.with) = (at, look, fov, None, None);
+}
+
+/// The same, carried with `c` (standing at `him` now) until the next pass.
+fn gojo_shot_with(at: [f32; 3], look: [f32; 3], fov: f32, c: (u64, u64), him: [f32; 3]) {
+    let mut s = GOJO_SHOT.lock().unwrap_or_else(|e| e.into_inner());
+    s.until = waypoint_clock() + 200;
+    (s.at, s.look, s.fov, s.turn, s.with) = (at, look, fov, None, Some((c.0, c.1, him)));
+}
+
+/// The same for a source's scene: looking along `ahead`, turned so (pitch, roll, yaw in radians), no way in.
+fn shot_turned(at: [f32; 3], ahead: [f32; 3], turn: [f32; 3], fov: f32) {
+    let mut s = GOJO_SHOT.lock().unwrap_or_else(|e| e.into_inner());
+    s.until = waypoint_clock() + 120;
+    (s.at, s.look, s.fov, s.turn, s.with) = (at, add3(at, ahead, 5.0), fov, Some(turn), None);
+}
+
+/// The scene's camera while one is asked for: where, its turn, its width (the films').
+#[cfg(test)]
+fn shot_now() -> Option<([f32; 3], [f32; 3], f32)> {
+    let s = GOJO_SHOT.lock().unwrap_or_else(|e| e.into_inner());
+    s.turn.filter(|_| waypoint_clock() < s.until).map(|t| (s.at, t, s.fov))
 }
 
 /// Whether the shot is on (else the caller turns the gameplay camera itself).
@@ -13613,7 +13841,7 @@ fn gojo_shot_step() {
                     s.owner = here;
                     s.released = 0;
                     native(N_CAM_ACTIVE, &[u64::from(c), 1]);
-                    native(N_CAM_RENDER, &[1, 1, SHOT_IN_MS, 1, 0, 0]);
+                    native(N_CAM_RENDER, &shot_in(s.turn));
                     tracing::info!(camera = c, script = here, "mod menu: GOJO shot, the scripted camera on");
                 }
                 _ => {
@@ -13627,11 +13855,21 @@ fn gojo_shot_step() {
                 // Wanted again while leaving: back on.
                 s.leaving = 0;
                 native(N_CAM_ACTIVE, &[u64::from(s.handle), 1]);
-                native(N_CAM_RENDER, &[1, 1, SHOT_IN_MS, 1, 0, 0]);
+                native(N_CAM_RENDER, &shot_in(s.turn));
             }
-            let ([a0, a1], [l0, l1]) = (v(s.at), v(s.look));
+            // Carried: as far as he went since our pass.
+            let moved = s.with.and_then(|(c0, c1, then)| position_of(c0, c1).map(|p| sub3(p, then))).filter(|d| d.iter().all(|v| v.is_finite()) && len3(*d) < 3.0);
+            let (at, look) = moved.map_or((s.at, s.look), |d| (add3(s.at, d, 1.0), add3(s.look, d, 1.0)));
+            let ([a0, a1], [l0, l1]) = (v(at), v(look));
             native(N_CAM_COORD, &[u64::from(s.handle), a0, a1, 0]);
-            native(N_CAM_POINT, &[u64::from(s.handle), l0, l1]);
+            // (A build without that native: it looks the same way, level.)
+            let turned = s.turn.is_some_and(|t| {
+                let [t0, t1] = v(t);
+                native(N_CAM_TURN, &[u64::from(s.handle), t0, t1, 2, 0]).is_some()
+            });
+            if !turned {
+                native(N_CAM_POINT, &[u64::from(s.handle), l0, l1]);
+            }
             native(N_CAM_FOV, &[u64::from(s.handle), s.fov.to_bits() as u64]);
         }
         return;
@@ -13639,11 +13877,16 @@ fn gojo_shot_step() {
     // No longer wanted since (ms).
     let gone = s.until;
     if s.handle != 0 && s.leaving == 0 && (own || now >= gone + SHOT_OWNER_WAIT_MS) {
-        native(N_CAM_RENDER, &[0, 1, SHOT_OUT_MS, 1, 0, 0]);
+        s.out = match s.turn {
+            Some(t) => scene_out(t[2], native(N_CAM_ROT, &[2]).map(|r| f32::from_bits(r[1] as u32)).filter(|y| y.is_finite())),
+            None => SHOT_OUT_MS,
+        };
+        native(N_CAM_RENDER, &[0, u64::from(s.out != 0), s.out, 1, 0, 0]);
         s.leaving = now.max(1);
-        tracing::info!(script = here, owner = s.owner, "mod menu: GOJO shot, back to the gameplay camera");
+        tracing::info!(script = here, owner = s.owner, ms = s.out, "mod menu: GOJO shot, back to the gameplay camera");
     }
-    if s.handle != 0 && s.leaving != 0 && now >= s.leaving + SHOT_OUT_MS + 100 && (own || now >= s.leaving + SHOT_OUT_MS + SHOT_OWNER_WAIT_MS) {
+    let out = s.out;
+    if s.handle != 0 && s.leaving != 0 && now >= s.leaving + out + 100 && (own || now >= s.leaving + out + SHOT_OWNER_WAIT_MS) {
         native(N_CAM_DESTROY, &[u64::from(s.handle), 0]);
         let left = native(N_CAM_EXISTS, &[u64::from(s.handle)]).is_some_and(|r| r[0] & 0xFF != 0);
         tracing::info!(camera = s.handle, script = here, owner = s.owner, still_there = left, "mod menu: GOJO shot, the scripted camera destroyed");
@@ -13833,6 +14076,11 @@ fn gojo_doom_step(now: u64) {
         due
     };
     for (h, _, v, (c0, c1)) in due {
+        // One the world took away while it waited (a passer-by goes as the game likes) is asked nothing more.
+        if position_of(h.0, h.1).is_none() {
+            tracing::info!(handle = h.1, "mod menu: GOJO doomed, gone already");
+            continue;
+        }
         let alive = native(N_DEAD, &[h.0, h.1]).is_some_and(|r| r[0] & 0xFF == 0);
         native(N_FREEZE_POSITION, &[h.0, h.1, 0]);
         if alive {
@@ -13855,23 +14103,35 @@ fn gojo_doom_step(now: u64) {
 /// TELEPORTATION's arrival: where the view points within 70 m, a little back from what it hits; on top of it when it
 /// is a wall looked up at (a building's roof), else on the ground there; 45 m along the view when nothing is hit
 /// (in the air, looking up). The character's centre, 1 m above where it stands.
+/// Where one stands (the pelvis, a metre over the ground) at what the view's ray from `cam` along `d` meets within `reach`
+/// metres: short of a wall, on the top of one looked up at; `None` when it meets nothing.
+fn reticle_stand(c0: u64, c1: u64, cam: [f32; 3], d: [f32; 3], reach: f32) -> Option<[f32; 3]> {
+    let stand = |p: [f32; 3], from: f32| ground_below(p[0], p[1], from).map(|g| [p[0], p[1], g + 1.0]);
+    let (end, normal) = gojo_probe(c0, c1, cam, add3(cam, d, reach))?;
+    let back = add3(end, d, -0.8);
+    let spot = if normal[2] < 0.5 && d[2] > 0.15 {
+        // A wall looked up at: its top, just past the edge.
+        let over = add3(end, norm3([d[0], d[1], 0.0]), 1.5);
+        stand(over, end[2] + 80.0).filter(|p| p[2] > end[2]).or_else(|| stand(back, back[2] + 3.0))
+    } else {
+        stand(back, back[2] + 3.0)
+    };
+    Some(spot.unwrap_or([back[0], back[1], back[2] + 1.0]))
+}
+
+/// Where the reticle points, to stand there: what the view's ray meets within `reach` metres, else `None`.
+fn reticle_spot(c0: u64, c1: u64, reach: f32) -> Option<[f32; 3]> {
+    let ((x, y, z), d) = shown_view()?;
+    reticle_stand(c0, c1, [x, y, z], norm3([d.0, d.1, d.2]), reach)
+}
+
 fn gojo_teleport_to(c0: u64, c1: u64, body: [f32; 3]) -> [f32; 3] {
     let Some(((x, y, z), d)) = shown_view() else { return body };
     let cam = [x, y, z];
     let d = norm3([d.0, d.1, d.2]);
     let stand = |p: [f32; 3], from: f32| ground_below(p[0], p[1], from).map(|g| [p[0], p[1], g + 1.0]);
-    let to = match gojo_probe(c0, c1, cam, add3(cam, d, 70.0)) {
-        Some((end, normal)) => {
-            let back = add3(end, d, -0.8);
-            let spot = if normal[2] < 0.5 && d[2] > 0.15 {
-                // A wall looked up at: its top, just past the edge.
-                let over = add3(end, norm3([d[0], d[1], 0.0]), 1.5);
-                stand(over, end[2] + 80.0).filter(|p| p[2] > end[2]).or_else(|| stand(back, back[2] + 3.0))
-            } else {
-                stand(back, back[2] + 3.0)
-            };
-            spot.unwrap_or([back[0], back[1], back[2] + 1.0])
-        }
+    let to = match reticle_stand(c0, c1, cam, d, 70.0) {
+        Some(spot) => spot,
         None => {
             let far = add3(cam, d, 45.0);
             if d[2] > 0.25 { far } else { stand(far, far[2] + 40.0).unwrap_or(far) }
@@ -17414,6 +17674,19 @@ rouge_fin=400").red_after, 600);
         run_natives();
         assert_eq!(SEEN_ARGS[0].load(Ordering::Relaxed), 0);
         NATIVE_AT[N_INVINCIBLE].store(0, Ordering::Relaxed);
+    }
+
+    /// Out of a source's scene: eased only when the gameplay camera already looks its way; a cut otherwise, or unread.
+    #[test]
+    fn a_scene_cuts_back_to_a_gameplay_camera_that_looks_elsewhere() {
+        assert_eq!(scene_out(0.0, Some(30.0)), SCENE_OUT_MS);
+        assert_eq!(scene_out(0.0, Some(-44.0)), SCENE_OUT_MS);
+        // JOTARO's time stop of 18/12: the scene before him, the gameplay camera behind (163 degrees round).
+        assert_eq!(scene_out(0.0, Some(163.0)), 0);
+        assert_eq!(scene_out(0.0, Some(60.0)), 0);
+        // Round the half turn: 177.6 degrees and -175 are 7.4 apart.
+        assert_eq!(scene_out(3.1, Some(-175.0)), SCENE_OUT_MS);
+        assert_eq!(scene_out(1.0, None), 0);
     }
 
     /// A native found by its code in a mapped block: its handler's start, before its identification branch.

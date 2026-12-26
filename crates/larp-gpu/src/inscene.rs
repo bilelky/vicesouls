@@ -24,7 +24,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{PCSTR, s};
 
 use crate::host::{Host, HostList};
-use crate::skinned::{GLOW_STRIDE, MODEL_STRIDE, Posed, Shared, VERTEX_BYTES, Vmdl, actor_rows, frames, shaded};
+use crate::skinned::{FIRE_BYTES, GLOW_STRIDE, MODEL_STRIDE, Posed, Shared, VERTEX_BYTES, Vmdl, actor_rows, fire_of, frames, shaded, views, with_frame};
 
 /// LOCAL (Vodka, 10/12/2026): the upscaling as `crate::dlss::dispatch` reads it from the title's FidelityFX dispatch
 /// (Darner had it from its Streamline path): its colour, depth and motion vectors, and the camera's figures used here.
@@ -115,8 +115,12 @@ struct I {
     float3 p : POSITION; float3 n : NORMAL; float4 c : COLOR; uint2 s : BLENDINDICES; float2 w : BLENDWEIGHT;
     float2 uv : TEXCOORD;
     // x: the picture; of a cel shaded model, y: its ramp + 1 (255: z is the picture it shows away from the light), z: the
-    // tile the ramps are in, w: 1 where four segments carry it.
+    // tile the ramps are in, w: 1 where four segments carry it, and above that bit the tile of its edge light + 1.
     uint4 tile : TILE;
+    // The second buffer (KURAMA's coat, 18/12): where the point falls on the picture of the flames that eat its edge (the
+    // first cell's units), and x: that picture's tile + 1 (0: none), y and z: its columns and rows of cells, w: how many
+    // of the title's frames each cell stays.
+    float2 uv1 : TEXCOORD1; uint4 fire : FIRE;
     uint copy : SV_InstanceID;     // 1: the outline of a cel shaded model
 };
 struct V {
@@ -124,6 +128,7 @@ struct V {
     float3 now : TEXCOORD1; float3 before : TEXCOORD2; float3 rel : TEXCOORD3;
     nointerpolation uint4 tile : TILE; nointerpolation float lum : LUMINANCE; nointerpolation float4 glow : GLOW;
     float3 obj : TEXCOORD4; nointerpolation uint line_ : LINE;
+    float2 uv1 : TEXCOORD5; nointerpolation uint4 fire : FIRE;
 };
 float3 place_now(uint s, float4 p) { s *= 8; return float3(dot(segments[s], p), dot(segments[s + 1], p), dot(segments[s + 2], p)); }
 float3 place_before(uint s, float4 p) { s *= 8; return float3(dot(segments[s + 3], p), dot(segments[s + 4], p), dot(segments[s + 5], p)); }
@@ -137,7 +142,7 @@ float3 bend(uint s, float3 p) {
     return p + axis.xyz * du;
 }
 float3 skin_now(I i, float4 p) {
-    if (i.tile.w == 1) {
+    if ((i.tile.w & 1) == 1) {
         // Four segments: the last two and their weights are in the colour's place (such a body has nodes of its own, never
         // stretched).
         uint4 more = (uint4)(i.c * 255 + 0.5);
@@ -147,7 +152,7 @@ float3 skin_now(I i, float4 p) {
     return place_now(i.s.x, float4(bend(i.s.x, p.xyz), 1)) * i.w.x + place_now(i.s.y, float4(bend(i.s.y, p.xyz), 1)) * i.w.y;
 }
 float3 skin_before(I i, float4 p) {
-    if (i.tile.w == 1) {
+    if ((i.tile.w & 1) == 1) {
         uint4 more = (uint4)(i.c * 255 + 0.5);
         return place_before(i.s.x, p) * i.w.x + place_before(i.s.y, p) * i.w.y + place_before(more.x, p) * i.c.z + place_before(more.y, p) * i.c.w;
     }
@@ -176,8 +181,10 @@ V vs(I i) {
     V v;
     v.at = now + float4(jitter.xy * now.w, 0, 0);
     v.n = skin_now(i, float4(i.n, 0));
-    v.c = i.tile.w == 1 ? float4(1, 1, 1, 1) : i.c;
+    v.c = (i.tile.w & 1) == 1 ? float4(1, 1, 1, 1) : i.c;
     v.uv = i.uv;
+    v.uv1 = i.uv1;
+    v.fire = i.fire;
     v.now = now.xyw;
     v.before = before.xyw;
     v.tile = i.tile;
@@ -187,7 +194,7 @@ V vs(I i) {
     v.obj = i.p;
     // A glow (not a ring): its whole shell at the depth of its centre, so that what stands behind its middle does not
     // cut its halo (the camera inside it: the shell's own depth).
-    if (i.tile.x == 254 && (ROW(4).x < 2.5 || ROW(4).x > 8.5)) {
+    if (i.tile.x == 254 && (ROW(4).x < 2.5 || (ROW(4).x > 8.5 && ROW(4).x < 12.5))) {
         float4 cc = mul(clip, float4(ROW(0).w, ROW(1).w, ROW(2).w, 1));
         if (cc.w > 0.2) v.at.z = saturate(cc.z / cc.w) * v.at.w;
     }
@@ -278,6 +285,23 @@ float4 sample_seen(float2 uv, uint tile, float2 dx, float2 dy) {
 struct O { float4 colour : SV_Target0; float4 motion : SV_Target1; };
 // How lit a cel shaded model is, all over: what the others are where the sun falls on them from the front.
 #define CEL_LIGHT 0.7
+// How much more a body of chakra shines (KURAMA in the player's video, 18/12: 245, 255, 204 where his picture is 232, 216,
+// 152, while GAI beside him shows 0.9 of his own). 1.6 took ours from 211, 204, 162 to 228, 223, 193 (film l33-kurama-b):
+// his red, the surest of the three (his forest greens the others), asked for 1.17 more.
+#define CHAKRA_GLOW 1.9
+// Where the falloff of a body of chakra is read down: its material's number (0.4 on 12 of KURAMA's 14 meshes, 0.45 on his
+// jacket; what the game does with it is not established). Read down by how lit the point is (our light stands by the
+// camera), the band covered most of him (film l33, 18/12); the game's has a few pixels, more on the side of its sun.
+#define RIM_ROW 0.4
+// How much of its falloff's orange a body of chakra's band is, against the lit body under it, and how much that orange
+// shines. The player's video (18/12, without the game's display): no pixel of KURAMA's band bluer than 40 goes under it,
+// its heart 227, 126, 68, where the picture's orange is 216, 102, 35; ours, laid whole and shining with the body,
+// 233, 142, 22 at its heart and 44 % of it under 40.
+#define RIM_MIX 0.85
+#define RIM_GLOW 1.3
+// How much the orange between the cells of the coat's flames darkens it (their picture: 222, 113, 49). Laid whole, its hem
+// was pure orange, blue under 40 (5.4 pixels for each hundred of his body); the game's is pale, none under 40.
+#define FLAME_MIX 0.5
 // Value noise and its sum over octaves, for the glows' torn edges and moving insides.
 float hash31(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float vnoise(float3 x) {
@@ -316,9 +340,81 @@ float sparks(float3 q, float cells, float share, float tm) {
 // angle round the centre as seen from the camera; `q`: the point of the ball's near face, turning with time), and
 // blended over the scene: light added (premultiplied: the alpha only darkens, the red's black ring).
 // Looks (ROW(4).x): 0 BLUE, 1 RED, 2 PURPLE, 3 RING, 4 VOID, 5 FLASH, 6 STREAKS, 7 SCORCH, 8 LINES, 9 BARRIER, 10 BOLTS,
-// 11 ARC;
+// 11 ARC, 13 STOP;
 // ROW(4).y the seconds, ROW(4).z the radius in metres, ROW(4).w a look's own value.
+// How deep the title's picture is there (its own depth, reversed). Here none is read: nothing nearer than the far plane.
+float seen_depth(float2 at) { return 0; }
+// The title's colour there, from its copy.
+float3 title_at(float2 p) {
+    int2 at = clamp(int2(p), 0, int2(copied.yz) - 1);
+    uint2 raw = scene.Load2((uint)at.y * (uint)copied.x + (uint)at.x * 8);
+    return max(float3(f16tof32(raw.x), f16tof32(raw.x >> 16), f16tof32(raw.y)), 0);
+}
+// A colour of a world where time stands still: drained, cold, a little harder, as bright as it was.
+float3 drained(float3 c, float mean) {
+    float grey = dot(c, float3(0.2126, 0.7152, 0.0722));
+    return pow(max(grey / mean, 1e-5), 1.12) * mean * float3(0.82, 0.96, 1.92);
+}
+// The same colour turned round about the middle brightness of the picture, as a negative has it.
+float3 turned_round(float3 c, float mean) {
+    float middle = mean * 1.4;
+    return min(middle * middle / max(c, middle * 0.06), middle * 8);
+}
+// STOP (15/12): time stopped. What it has reached (a ball about whom it leaves, told by how far each point of the picture is)
+// is drained of its colours, and nearer than another those are turned round; its bubble swells out of him and comes back, seen by its rim and by the
+// line it draws on the ground and the walls, what is behind its edge bent. The eye is always in the shell this is drawn on:
+// each point of the picture once.
+O stopped(V v) {
+    float3 centre = float3(ROW(0).w, ROW(1).w, ROW(2).w), dir = normalize(v.rel), ahead = clip[3].xyz;
+    float ball = v.glow.r, front = v.glow.g, inner = v.glow.b, still = saturate(v.glow.a);
+    float mean = max(v.lum, 1e-4), tm = ROW(4).y;
+    // How far the title's own surface is along the ray: its depth is clip[2] over the distance ahead.
+    float deep = clip[2].w / max(seen_depth(v.at.xy) - dot(clip[2].xyz, ahead), 1e-9);
+    float far_ = min(deep / max(dot(dir, ahead), 1e-3), 2e4);
+    float from = length(dir * far_ - centre);
+    float rim = 0;
+    float2 bend_ = 0;
+    if (ball > 0.05) {
+        float m = dot(centre, dir), near2 = dot(centre, centre) - m * m, h2 = ball * ball - near2;
+        if (h2 > 0) {
+            float h = sqrt(h2);
+            [unroll] for (int k = 0; k < 2; k++) {
+                float t = k == 0 ? m - h : m + h;
+                if (t <= 0 || t >= far_) continue;
+                float3 n = (dir * t - centre) / ball;
+                float edge = pow(1 - abs(dot(n, dir)), 3);
+                float torn = 0.55 + 0.9 * fbm(n * 5.0 + float3(0, 0, tm * 2.5));
+                rim += edge * torn * 1.5 + 0.05 * torn;
+                bend_ += float2(dot(n, normalize(clip[0].xyz)), -dot(n, normalize(clip[1].xyz))) * edge;
+            }
+        } else if (m > 0) {
+            rim += exp(-(sqrt(near2) - ball) / (0.02 * ball + 0.02)) * 0.8 * step(m, far_);
+        }
+        rim += exp(-pow((from - ball) / (0.10 + 0.014 * ball), 2)) * 1.6;
+    }
+    // (The sky is as far as the last houses: it goes with them.)
+    float there = min(from, 160.0);
+    float reached = front <= 0 ? 0 : smoothstep(front * 1.01 + 0.1, front * 0.97, there);
+    float turned = inner <= 0 ? 0 : smoothstep(inner * 1.01 + 0.1, inner * 0.97, there);
+    float3 light = float3(0.66, 0.52, 1.0) * rim * 5.0 * mean;
+    O g;
+    g.motion = 0;
+    if (copied.w == 0) {
+        // The title's picture cannot be read: what is there taken in part (past the whole: turned round), cold light added.
+        float part = reached * lerp(0.45 * still, 1.5, turned);
+        g.colour = float4(light + reached * mean * lerp(float3(0.05, 0.08, 0.3) * still, float3(1.7, 1.6, 1.9), turned), part);
+        return g;
+    }
+    float2 half_ = jitter.zw * 0.5, p = (v.at.xy - half_) / half_.y;
+    float swell = ROW(4).w * saturate(1 - dot(p, p) * 0.45);
+    float3 c = title_at(half_ + p * (1 - swell) * half_.y + bend_ * half_.y * 0.09);
+    c = lerp(c, drained(c, mean), 0.86 * still * reached);
+    c = exp(lerp(log(max(c, 1e-6)), log(turned_round(c, mean)), turned * reached));
+    g.colour = float4(c + light, 1);
+    return g;
+}
 O glow(V v) {
+    if (ROW(4).x > 12.5) return stopped(v);
     float kind = ROW(4).x, tm = ROW(4).y, radius = max(ROW(4).z, 1e-3);
     float3 centre = float3(ROW(0).w, ROW(1).w, ROW(2).w);
     float3 dir = normalize(v.rel);
@@ -736,15 +832,36 @@ O glow(V v) {
     g.motion = float4((gb - gn) * float2(0.5, -0.5) * jitter.zw, 0, saturate(cover * min(strength, 1)));
     return g;
 }
+// A character whom the stopped time holds has the world's colours (`copied.w` past 1: half of how far they are
+// drained, and twice the 63rds of how far they are turned round).
+float3 of_its_time(float3 c, float lum) {
+    if (copied.w <= 1) return c;
+    float mean = max(lum, 1e-4), both = (copied.w - 1) * 0.5, turned = floor(both) / 63;
+    c = lerp(c, drained(c, mean), 0.86 * saturate(frac(both) * 4));
+    return exp(lerp(log(max(c, mean * 0.02)), log(turned_round(c, mean)), saturate(turned)));
+}
 [RootSignature(RS)]
 O ps(V v) {
     float2 uv_dx = ddx(v.uv), uv_dy = ddy(v.uv);
+    float2 fire_dx = ddx(v.uv1), fire_dy = ddy(v.uv1);
     if (v.tile.x == 254) return glow(v);
     // A real branch (11/12, SUKUNA's kimono): `?:` reads both sides, and tile 255 (a material without a texture, on a
     // model that has an atlas) then read far past the atlas buffer: the device was removed.
     float4 base = float4(v.c.rgb, 1);
     if (look.w != 0 && v.tile.x != 255) base = sample_seen(v.uv, v.tile.x, uv_dx, uv_dy);
     if (base.a < 0.5) discard;
+    // The flames that eat the hem of KURAMA's coat (18/12, `3nrt_fire01`, the player's video): a picture of cells, one a
+    // title's frame (the frame in `segments[7].z`), each white where the coat is kept, clear where it is not and orange
+    // between. Where the cell is clear the coat is not drawn (its outline neither); elsewhere its colour darkens it.
+    float3 flame = 1;
+    if (v.fire.x != 0 && look.w != 0) {
+        uint across = max(v.fire.y, 1), cells = max(v.fire.y * v.fire.z, 1);
+        uint step = ((uint)segments[7].z / max(v.fire.w, 1)) % cells;
+        float2 cell = float2(step % across, step / across) / float2(across, max(v.fire.z, 1));
+        float4 f = sample_seen(v.uv1 + cell, v.fire.x - 1, fire_dx, fire_dy);
+        if (f.a < 0.5) discard;
+        flame = lerp(1, f.rgb, FLAME_MIX);
+    }
     if (look.w > 1.5 && v.tile.y != 0) {
         // Cel shaded as the source does: its ramp for this picture, read by how the point faces a light that stands by
         // the camera, to its right, is taken from the picture's own colour.
@@ -753,26 +870,42 @@ O ps(V v) {
         float turned_ = saturate(0.5 + 0.5 * dot(normalize(v.n), lamp));
         if (v.tile.y == 255) {
             // The Storm games and those made as them: one picture in the light, another out of it, a hard edge between.
-            base.rgb = lerp(sample_tile(v.uv, v.tile.z).rgb, base.rgb, smoothstep(0.47, 0.50, turned_));
+            base.rgb = lerp(sample_seen(v.uv, v.tile.z, uv_dx, uv_dy).rgb, base.rgb, smoothstep(0.47, 0.50, turned_));
         } else {
             uint columns = (uint)look.z & 4095;
             uint2 at = uint2(v.tile.z % columns, v.tile.z / columns) * tile_size() + uint2((uint)(turned_ * 255), v.tile.y - 1);
             base.rgb = saturate(base.rgb - texel(at).rgb);
         }
-        if (v.line_ == 1) base.rgb = saturate(base.rgb - 0.78);
+        // The chakra of the Storm games (KURAMA, SIX PATHS, the fox, KURAMA LINK; 18/12): a body whose edges its falloff
+        // picture lights (the tile `tile.w >> 1` less one), read across by how the point faces the eye (0: its edge) and
+        // down at RIM_ROW. Its orange is where the first is less than the second: a band along the edges, as the player's
+        // video shows KURAMA. His outline is that orange, no dark line; and such a body shines of itself (CHAKRA_GLOW).
+        base.rgb *= flame;
+        uint rim = v.tile.w >> 1;
+        float shine = 1;
+        // The band's orange and how much of it is laid over the lit body (RIM_MIX, RIM_GLOW).
+        float4 band = 0;
+        if (rim != 0) {
+            float2 at = v.line_ == 1 ? float2(0, 1) : float2(abs(dot(normalize(v.n), normalize(-v.rel))), RIM_ROW);
+            float4 f = sample_tile(clamp(at, 0.02, 0.98), rim - 1);
+            // His outline too: the game draws no line of a colour of its own round him.
+            band = float4(f.rgb, (v.line_ == 1 ? 1 : f.a) * RIM_MIX);
+            shine = CHAKRA_GLOW;
+        } else if (v.line_ == 1) base.rgb = saturate(base.rgb - 0.78);
+        float3 lit = lerp(pow(base.rgb, 2.2) * shine, pow(band.rgb, 2.2) * RIM_GLOW, band.a) * CEL_LIGHT;
         O c;
-        c.colour = float4(pow(base.rgb, 2.2) * CEL_LIGHT * v.lum * look.x, 1);
+        c.colour = float4(of_its_time(lit * v.lum * look.x, v.lum), 1);
         float2 here = v.now.xy / v.now.z, then_ = v.before.xy / v.before.z;
         c.motion = float4((then_ - here) * float2(0.5, -0.5) * jitter.zw, 0, 1);
         return c;
     }
-    float3 albedo = pow(saturate(base.rgb), 2.2);
+    float3 albedo = pow(saturate(base.rgb * flame), 2.2);
     float3 n = normalize(v.n);
     float sun = saturate(dot(n, normalize(float3(0.3, -0.25, 0.92))));
     float sky = 0.5 + 0.5 * n.z;
     float light = 0.25 + 0.2 * sky + 0.6 * sun;
     O o;
-    o.colour = float4(albedo * light * v.lum * look.x, 1);
+    o.colour = float4(of_its_time(albedo * light * v.lum * look.x, v.lum), 1);
     float2 now = v.now.xy / v.now.z, before = v.before.xy / v.before.z;
     o.motion = float4((before - now) * float2(0.5, -0.5) * jitter.zw, 0, 1);
     return o;
@@ -821,8 +954,12 @@ struct InScene {
     bind: Vec<([[f32; 3]; 3], [f32; 3])>,
     vertices: ID3D12Resource,
     indices: ID3D12Resource,
+    /// The look's flames, the second vertex buffer ([`Look::fire`]).
+    fire: ID3D12Resource,
     /// The glowing sphere (unit radius, [`GLOW_TILE`]): its vertices, indices and index count.
     orb: (ID3D12Resource, ID3D12Resource, u32, u32),
+    /// Its flames: none (zeros).
+    orb_fire: ID3D12Resource,
     /// The sprite sheet (`larp_modmenu::sprites`), bound in the atlas's place while the glows are drawn; none: no
     /// sprite is drawn.
     sprites: Option<ID3D12Resource>,
@@ -864,6 +1001,8 @@ struct Look {
     vertices: ID3D12Resource,
     indices: ID3D12Resource,
     atlas: ID3D12Resource,
+    /// Its vertices' flames ([`FIRE_BYTES`] each; zeros for a model without them), the second vertex buffer.
+    fire: ID3D12Resource,
 }
 
 /// A copy of `data` in a new upload buffer.
@@ -942,7 +1081,8 @@ impl Look {
         let index_bytes: Vec<u8> = model.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let indices = upload(host, &index_bytes)?;
         let atlas = upload(host, model.atlas.as_ref().map_or(&[255u8; 4][..], |a| &a.texels))?;
-        Ok(Look { model, bind, vertices, indices, atlas })
+        let fire = upload(host, &fire_of(&model))?;
+        Ok(Look { model, bind, vertices, indices, atlas, fire })
     }
 }
 
@@ -1050,12 +1190,13 @@ impl InScene {
                 Look::load(host, &first)?
             }
         };
-        let Look { model, bind, vertices, indices, atlas } = loaded;
+        let Look { model, bind, vertices, indices, atlas, fire } = loaded;
         let (vs, ps) = SHADERS.get().ok_or("the in-scene shaders not compiled yet")?.clone()?;
         let upload = |data: &[u8]| upload(host, data);
         let (orb_vertices, orb_indices) = sphere(16, 24);
         let orb_index_bytes: Vec<u8> = orb_indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let orb = (upload(&orb_vertices)?, upload(&orb_index_bytes)?, orb_vertices.len() as u32, orb_indices.len() as u32);
+        let orb_fire = upload(&vec![0u8; (orb_vertices.len() / VERTEX_BYTES).max(1) * FIRE_BYTES])?;
         let constants = host.upload_buffer(crate::hostmem::Pool::Upload, (SLOTS * SLOT_BYTES) as u64).ok_or("constant buffer not made")?;
         // SAFETY: the vertex shader's own bytes, alive through the call.
         let root: ID3D12RootSignature = unsafe {
@@ -1072,7 +1213,9 @@ impl InScene {
             bind,
             vertices,
             indices,
+            fire,
             orb,
+            orb_fire,
             sprites: larp_modmenu::sprites::sheet().and_then(|s| upload(&s.bytes).ok()),
             props: Default::default(),
             prev_puppets: Vec::new(),
@@ -1145,6 +1288,7 @@ impl InScene {
             vertices: std::mem::replace(&mut self.vertices, next.vertices),
             indices: std::mem::replace(&mut self.indices, next.indices),
             atlas: std::mem::replace(&mut self.atlas, next.atlas),
+            fire: std::mem::replace(&mut self.fire, next.fire),
         };
         self.others[at] = (self.look, Some(before));
         tracing::info!(from = self.look, to = want, "mod menu: VISAGE GOJO, look changed");
@@ -1172,6 +1316,9 @@ impl InScene {
             element(s!("BLENDWEIGHT"), DXGI_FORMAT_R8G8_UNORM, 30),
             element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 32),
             element(s!("TILE"), DXGI_FORMAT_R8G8B8A8_UINT, 40),
+            // The second buffer: the flames ([`FIRE_BYTES`] a vertex).
+            D3D12_INPUT_ELEMENT_DESC { InputSlot: 1, SemanticIndex: 1, ..element(s!("TEXCOORD"), DXGI_FORMAT_R16G16_FLOAT, 0) },
+            D3D12_INPUT_ELEMENT_DESC { InputSlot: 1, ..element(s!("FIRE"), DXGI_FORMAT_R8G8B8A8_UINT, 4) },
         ];
         // SAFETY: the blobs' own bytes and the layout, alive through the call.
         let make = |glowing: bool| -> Result<ID3D12PipelineState, String> { unsafe {
@@ -1278,7 +1425,7 @@ fn glow_scale() -> f32 {
 /// How far past its radius a glow's shell reaches (its halo, flames, rays, lightning), by its look.
 fn halo(look: f32) -> f32 {
     use larp_modmenu::scene::{ORB_FLASH, ORB_PURPLE, ORB_RED, ORB_RING, ORB_STREAKS, ORB_VOID};
-    if look == ORB_VOID || look == ORB_FLASH || look == ORB_STREAKS || look == larp_modmenu::scene::ORB_LINES || look == larp_modmenu::scene::ORB_BOLTS {
+    if look == larp_modmenu::scene::ORB_STOP || look == ORB_VOID || look == ORB_FLASH || look == ORB_STREAKS || look == larp_modmenu::scene::ORB_LINES || look == larp_modmenu::scene::ORB_BOLTS {
         1.0
     } else if look == larp_modmenu::scene::ORB_ARC {
         // Its bends (0.6 of its half length at most across) and its branch.
@@ -1336,7 +1483,7 @@ fn orb_rows(o: &[f32; larp_modmenu::scene::ORB_FLOATS], camera: [f32; 3], glow: 
     for k in 0..3 {
         out[k * 4..k * 4 + 4].copy_from_slice(&[u[k] * reach, v[k] * reach, axis[k] * reach * flat, centre[k]]);
     }
-    out[12..16].copy_from_slice(&[o[4], o[5], o[6], o[7] * glow]);
+    out[12..16].copy_from_slice(&[o[4], o[5], o[6], if o[8] == larp_modmenu::scene::ORB_STOP { o[7] } else { o[7] * glow }]);
     out[16..20].copy_from_slice(&[o[8], o[9], r, o[11]]);
     out
 }
@@ -1580,14 +1727,7 @@ impl InScene {
                 l.SetGraphicsRootSignature(&self.root);
                 l.SetPipelineState(&pso);
                 l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                l.IASetVertexBuffers(
-                    0,
-                    Some(&[D3D12_VERTEX_BUFFER_VIEW {
-                        BufferLocation: self.vertices.GetGPUVirtualAddress(),
-                        SizeInBytes: self.model.vertices.len() as u32,
-                        StrideInBytes: VERTEX_BYTES as u32,
-                    }]),
-                );
+                l.IASetVertexBuffers(0, Some(&views(&self.vertices, &self.fire, self.model.vertices.len())));
                 l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
                     BufferLocation: self.indices.GetGPUVirtualAddress(),
                     SizeInBytes: (self.model.indices.len() * 4) as u32,
@@ -1615,10 +1755,7 @@ impl InScene {
                     let (model, bind) = own.map_or((&self.model, &self.bind), |o: &Look| (&o.model, &o.bind));
                     let look_of = match own {
                         Some(o) => {
-                            l.IASetVertexBuffers(
-                                0,
-                                Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: o.vertices.GetGPUVirtualAddress(), SizeInBytes: o.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
-                            );
+                            l.IASetVertexBuffers(0, Some(&views(&o.vertices, &o.fire, o.model.vertices.len())));
                             l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                             l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
                             let a = o.model.atlas.as_ref();
@@ -1637,7 +1774,8 @@ impl InScene {
                     if let Some(source) = rows.source {
                         larp_modmenu::nodes::tell(if own.is_some() { 1 } else { who }, source);
                     }
-                    let c = shared.character(look_of, model, bind, &rows);
+                    let mut c = shared.character(look_of, model, bind, &rows);
+                    with_frame(&mut c, scene.frame);
                     let at = free;
                     free += MODEL_STRIDE;
                     std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
@@ -1655,10 +1793,7 @@ impl InScene {
                     let Some(Some(prop)) = self.props.get(id) else { continue };
                     let atlas = prop.model.atlas.as_ref();
                     let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.across()), if atlas.is_some() { 1.0 } else { 0.0 }];
-                    l.IASetVertexBuffers(
-                        0,
-                        Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: prop.vertices.GetGPUVirtualAddress(), SizeInBytes: prop.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
-                    );
+                    l.IASetVertexBuffers(0, Some(&views(&prop.vertices, &prop.fire, prop.model.vertices.len())));
                     l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: prop.indices.GetGPUVirtualAddress(), SizeInBytes: (prop.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                     l.SetGraphicsRootShaderResourceView(1, prop.atlas.GetGPUVirtualAddress());
                     let c = shared.prop(look, m, scene.camera, prev_camera);
@@ -1674,15 +1809,15 @@ impl InScene {
                 if !scene.orbs.is_empty() {
                     let glow = glow_scale();
                     l.SetPipelineState(&glow_pso);
-                    l.IASetVertexBuffers(
-                        0,
-                        Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: self.orb.0.GetGPUVirtualAddress(), SizeInBytes: self.orb.2, StrideInBytes: VERTEX_BYTES as u32 }]),
-                    );
+                    l.IASetVertexBuffers(0, Some(&views(&self.orb.0, &self.orb_fire, self.orb.2 as usize)));
                     l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: self.orb.1.GetGPUVirtualAddress(), SizeInBytes: self.orb.3 * 4, Format: DXGI_FORMAT_R32_UINT }));
                 if let Some(sprites) = &self.sprites {
                     l.SetGraphicsRootShaderResourceView(1, sprites.GetGPUVirtualAddress());
                 }
                     for (k, o) in scene.orbs.iter().take(MOST_ORBS).enumerate() {
+                        // Here nothing says how deep the title's picture is: time stopped is a cold wash over all of it.
+                        let wash = [scene.camera[0], scene.camera[1], scene.camera[2], 0.6, 0.02, 0.035, 0.16, 0.5 * o[7], larp_modmenu::scene::ORB_FLASH, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                        let o = if o[8] == larp_modmenu::scene::ORB_STOP { &wash } else { o };
                         if !o.iter().all(|f| f.is_finite()) || o[3] <= 0.0 || (o[8] == larp_modmenu::scene::ORB_SPRITE && self.sprites.is_none()) {
                             continue;
                         }

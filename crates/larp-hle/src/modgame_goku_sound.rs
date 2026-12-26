@@ -214,9 +214,141 @@ struct Desk {
 
 static DESK: std::sync::Mutex<Desk> = std::sync::Mutex::new(Desk { waiting: Vec::new(), running: false });
 
+/// The thread our sounds are given to Windows by, and until when (ms since the machine started) what any other gives it is
+/// silence; how many times one of those was, since it was last asked.
+static OUR_THREAD: AtomicU32 = AtomicU32::new(0);
+static QUIET_UNTIL: AtomicU64 = AtomicU64::new(0);
+static SILENCED: AtomicU32 = AtomicU32::new(0);
+/// Windows' own "these frames are yours", once ours stands before it.
+static GIVES: AtomicUsize = AtomicUsize::new(0);
+
+/// The title's own sound silent for `ms` at most (0: heard again): time stands still, and only those who move in it are heard.
+/// Never longer than asked, whatever becomes of the one who asked.
+pub(super) fn world_quiet(ms: u64) {
+    SILENCED.store(0, Ordering::Relaxed);
+    // SAFETY: the machine's own clock.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    QUIET_UNTIL.store(if ms == 0 { 0 } else { now + ms.min(30_000) }, Ordering::Relaxed);
+}
+
+/// How many of the title's blocks were silent since (0 over a whole stop: its sound goes out another way).
+pub(super) fn silenced() -> u32 {
+    SILENCED.load(Ordering::Relaxed)
+}
+
+/// What stands before IAudioRenderClient::ReleaseBuffer, for whoever in this process gives sound to Windows: while the world
+/// is quiet, all but our own thread's is marked silent (the interface's own flag for it), the title none the wiser.
+unsafe extern "system" fn gives(this: *mut std::ffi::c_void, frames: u32, flags: u32) -> i32 {
+    const SILENT: u32 = 2;
+    let until = QUIET_UNTIL.load(Ordering::Relaxed);
+    // SAFETY: clocks and this thread's number; then Windows' own function with what it was called with.
+    unsafe {
+        let ours = OUR_THREAD.load(Ordering::Relaxed);
+        let quiet = until != 0 && ours != 0 && windows_sys::Win32::System::Threading::GetCurrentThreadId() != ours && windows_sys::Win32::System::SystemInformation::GetTickCount64() < until;
+        if quiet && frames != 0 {
+            SILENCED.fetch_add(1, Ordering::Relaxed);
+        }
+        let own: unsafe extern "system" fn(*mut std::ffi::c_void, u32, u32) -> i32 = std::mem::transmute(GIVES.load(Ordering::Acquire));
+        own(this, frames, if quiet { flags | SILENT } else { flags })
+    }
+}
+
+/// [`gives`] put before Windows' own, in the one table every client of its mixer has (checked on this machine on 15/12: the one
+/// of XAudio2, by which the title plays, has the same as ours). Once.
+#[cfg(windows)]
+fn stands_before(client: &windows::Win32::Media::Audio::IAudioRenderClient) {
+    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+    if GIVES.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    // SAFETY: a live interface: its first word is its table, whose fifth entry is ReleaseBuffer (three of IUnknown's, then
+    // GetBuffer); one aligned word written in one store, its page's rights given back.
+    unsafe {
+        let table = *(windows::core::Interface::as_raw(client) as *const *mut usize);
+        let slot = table.add(4);
+        GIVES.store(*slot, Ordering::Release);
+        let mut was = 0u32;
+        if VirtualProtect(slot.cast(), 8, PAGE_READWRITE, &mut was) == 0 {
+            tracing::warn!("mod menu: the title's sound cannot be silenced");
+            return;
+        }
+        (*slot.cast::<AtomicUsize>()).store(gives as *const () as usize, Ordering::Release);
+        VirtualProtect(slot.cast(), 8, was, &mut was);
+        tracing::info!("mod menu: the title's sound can be silenced while time stands still");
+    }
+}
+
+/// The mixer's sounds given straight to Windows' own mixer, until nothing has played for ten seconds.
+#[cfg(windows)]
+fn straight(mixer: &mut Mixer) -> windows::core::Result<()> {
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+    const RING: u32 = (BLOCK * WAITING) as u32;
+    let format = WAVEFORMATEX { wFormatTag: 1, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
+    // SAFETY: COM calls with parameters built here; the buffer is written only between GetBuffer and ReleaseBuffer, for the
+    // frames asked.
+    unsafe {
+        let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let client: IAudioClient = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 1_000_000, 0, &format, None)?;
+        let room = client.GetBufferSize()?.min(RING);
+        let render: IAudioRenderClient = client.GetService()?;
+        stands_before(&render);
+        client.Start()?;
+        let mut quiet = 0usize;
+        loop {
+            while client.GetCurrentPadding()? + BLOCK as u32 <= room {
+                {
+                    let mut d = DESK.lock().unwrap_or_else(|e| e.into_inner());
+                    d.waiting.drain(..).for_each(|v| mixer.add(v));
+                    quiet = if mixer.voices.is_empty() { quiet + 1 } else { 0 };
+                    if quiet > 1_000 {
+                        d.running = false;
+                        let _ = client.Stop();
+                        return Ok(());
+                    }
+                }
+                let mut block = [0i16; BLOCK * 2];
+                mixer.mix(&mut block, prefs::gain);
+                let to = render.GetBuffer(BLOCK as u32)?;
+                std::ptr::copy_nonoverlapping(block.as_ptr(), to.cast(), block.len());
+                render.ReleaseBuffer(BLOCK as u32, 0)?;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    }
+}
+
 /// The mixer's thread: there while something plays and ten seconds after (opening an output takes a while).
 #[cfg(windows)]
 fn run() {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let mut mixer = Mixer { voices: Vec::new(), held: 1.0 };
+    // SAFETY: this thread's own number and its own part in COM, left with it.
+    unsafe {
+        OUR_THREAD.store(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Ordering::Relaxed);
+        let part = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let mut went = straight(&mut mixer);
+        if let Err(e) = &went {
+            // Another device has become the one that plays: that one, once.
+            tracing::info!(%e, "mod menu: GOKU, the sound output again");
+            went = straight(&mut mixer);
+        }
+        if part {
+            CoUninitialize();
+        }
+        if let Err(e) = went {
+            tracing::warn!(%e, "mod menu: GOKU, no sound straight to Windows: by its older way");
+            // Its sounds leave by a thread of Windows' own there: never silenced with the title's.
+            OUR_THREAD.store(0, Ordering::Relaxed);
+            waves(mixer);
+        }
+    }
+}
+
+/// The same by Windows' older way, if the other cannot be opened.
+#[cfg(windows)]
+fn waves(mut mixer: Mixer) {
     use windows_sys::Win32::Media::Audio::*;
     let format = WAVEFORMATEX { wFormatTag: 1, nChannels: 2, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * 4, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
     let desk = || DESK.lock().unwrap_or_else(|e| e.into_inner());
@@ -244,7 +376,6 @@ fn run() {
             (*head.add(i)).dwFlags |= WHDR_DONE;
         }
     }
-    let mut mixer = Mixer { voices: Vec::new(), held: 1.0 };
     let mut quiet = 0usize;
     'runs: loop {
         for i in 0..WAITING {
@@ -382,6 +513,60 @@ pub(super) fn its_moment(role: &str, form: usize) -> bool {
     heard
 }
 
+/// A technique's lasting sound, his (0) and the other fighter's (1): round and round while what each plays is still that
+/// technique's (SASUKE's Chidori, the birds' song of the source, `S_PT_adv_chidoriLP`: the player, 18/12, "tout le long de
+/// l'attaque, ça fait un bruit d'oiseau, d'électricité").
+static HUM: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+/// What the names of the movements it lasts through begin with, each side's.
+static HUM_WHILE: std::sync::Mutex<[String; 2]> = std::sync::Mutex::new([String::new(), String::new()]);
+/// When each side was last seen playing one of them (ms).
+static HUM_SEEN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+/// How long a lasting sound waits through nothing played (between two of its movements) before it is quiet (ms).
+const HUM_GRACE: u64 = 250;
+
+/// `role`'s sound of `form` round and round, while the movements played begin with `during`; once, whatever asks again.
+pub(super) fn hum(role: &str, form: usize, during: &str) {
+    let side = usize::from(OTHER.get());
+    let mut what = HUM_WHILE.lock().unwrap_or_else(|e| e.into_inner());
+    if HUM[side].load(Ordering::Relaxed) != 0 && what[side] == during {
+        return;
+    }
+    if answered(role, form, Some(&HUM[side])) {
+        what[side] = during.to_owned();
+        HUM_SEEN[side].store(waypoint_clock(), Ordering::Relaxed);
+    }
+}
+
+/// [`hum`] of the one he fights.
+pub(super) fn its_hum(role: &str, form: usize, during: &str) {
+    OTHER.set(true);
+    hum(role, form, during);
+    OTHER.set(false);
+}
+
+/// Each side's lasting sound quiet once it plays something else (hurt, another blow, the technique over), or nothing for
+/// longer than [`HUM_GRACE`].
+pub(super) fn hum_step(now: u64) {
+    let what = HUM_WHILE.lock().unwrap_or_else(|e| e.into_inner());
+    for (side, player) in [&larp_modmenu::clips::HIS, &larp_modmenu::clips::RIVAL].into_iter().enumerate() {
+        if HUM[side].load(Ordering::Relaxed) == 0 {
+            continue;
+        }
+        let playing = player.name();
+        if hums_through(playing.as_deref(), &what[side]) {
+            HUM_SEEN[side].store(now, Ordering::Relaxed);
+        } else if playing.is_some() || now.saturating_sub(HUM_SEEN[side].load(Ordering::Relaxed)) > HUM_GRACE {
+            HUM[side].store(0, Ordering::Relaxed);
+            tracing::info!(who = larp_modmenu::vfx::ledger::WHO[side], during = %what[side], now = %playing.as_deref().unwrap_or("nothing"), "mod menu: MEASURE, lasting sound quiet");
+        }
+    }
+}
+
+/// Whether a lasting sound goes on through the movement `playing`, begun for those named `during...`.
+fn hums_through(playing: Option<&str>, during: &str) -> bool {
+    !during.is_empty() && playing.is_some_and(|p| p.starts_with(during))
+}
+
 fn answered(role: &str, form: usize, round: Option<&'static AtomicU32>) -> bool {
     let style = style_of(form);
     let language = larp_modmenu::features::VOICE_NAMES[larp_modmenu::features::voices()];
@@ -403,13 +588,65 @@ fn answered(role: &str, form: usize, round: Option<&'static AtomicU32>) -> bool 
     }
     let Some(w) = wav_at(&found.path.to_string_lossy(), || Some(found.path.clone())) else { return speaks };
     if speaks && w.rate > 0 {
+        let (now, held) = (waypoint_clock(), &HELD_UNTIL[usize::from(OTHER.get())]);
+        if left_out(role, now, held.load(Ordering::Relaxed)) {
+            tracing::info!(who = larp_modmenu::vfx::ledger::WHO[usize::from(OTHER.get())], role, "mod menu: MEASURE, sound left out: a line not to cut is said");
+            return true;
+        }
+        if HELD.contains(&role) {
+            held.store(now + w.samples.len() as u64 * 1000 / u64::from(w.rate), Ordering::Relaxed);
+        }
+    }
+    if speaks && w.rate > 0 {
         let until = waypoint_clock() + w.samples.len() as u64 * 1000 / u64::from(w.rate);
         if OTHER.get() { &larp_modmenu::clips::RIVAL } else { &larp_modmenu::clips::HIS }.speaks(until);
     }
+    // The same effect started again within [`ECHO_MS`] is one: struck several at once (the Rinnegan's ultimate on five passers-by,
+    // the player's game of 19/12: its great explosion twice and its heavy blow four times on the same millisecond, 3.5 s long
+    // each, heard over and over, "l'explosion en boucle").
+    if !speaks && echoes(&RECENT, &found.path.to_string_lossy(), waypoint_clock()) {
+        tracing::info!(who = larp_modmenu::vfx::ledger::WHO[usize::from(OTHER.get())], role, "mod menu: MEASURE, sound left out: the same one just started");
+        return true;
+    }
     let its = OTHER.get();
     let gain = found.gain * even(w.loud, found.family, 1.5) * if its { heard_from(f32::from_bits(ITS_FAR.load(Ordering::Relaxed))) } else { 1.0 };
+    // Each time one is heard, what for and how loud (its name alone: never the folders it is in).
+    let doing = if its { &larp_modmenu::clips::RIVAL } else { &larp_modmenu::clips::HIS }.name().unwrap_or_default();
+    tracing::info!(who = larp_modmenu::vfx::ledger::WHO[usize::from(its)], role, file = %found.path.file_name().unwrap_or_default().to_string_lossy(), family = ?found.family, gain = (f64::from(gain) * 100.0).round() / 100.0, seconds = (w.samples.len() as f64 / f64::from(w.rate.max(1)) * 100.0).round() / 100.0, clip = %doing, "mod menu: MEASURE, sound");
     start(w, found.family, gain, round.or(speaks.then_some(if its { &ITS_VOICE } else { &GOJO_SOUND_NOW })), round.is_some());
     true
+}
+
+/// How near (ms) the same effect started again is the same one.
+const ECHO_MS: u64 = 150;
+/// The effects last started: a hash of each one's file, when.
+static RECENT: std::sync::Mutex<[(u64, u64); 8]> = std::sync::Mutex::new([(0, 0); 8]);
+
+/// Whether `file` started less than [`ECHO_MS`] before `now`; otherwise it is kept as started now, in place of the oldest.
+fn echoes(recent: &std::sync::Mutex<[(u64, u64); 8]>, file: &str, now: u64) -> bool {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    file.hash(&mut h);
+    let key = h.finish() | 1;
+    let mut all = recent.lock().unwrap_or_else(|e| e.into_inner());
+    if all.iter().any(|&(k, at)| k == key && now.saturating_sub(at) < ECHO_MS) {
+        return true;
+    }
+    let oldest = (0..all.len()).min_by_key(|&i| all[i].1).unwrap_or(0);
+    all[oldest] = (key, now);
+    false
+}
+
+/// Lines an ordinary voice does not cut while they are said: time stopping and going on, the scenes' (the player's games of
+/// 17 and 18/12: 9 of 21 lines of time going on again cut by the next blow's cry, 4 within a tenth of a second). The other
+/// voice is left out while they last.
+const HELD: [&str; 9] = ["stop", "resume", "world", "world_lifts", "world_blows", "through", "roller", "ultimate", "secret"];
+/// Until when a line of [`HELD`] is said (ms): his, the one he fights'.
+static HELD_UNTIL: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Whether a voice for `role` is left out at `now`, a held line said until `until`.
+fn left_out(role: &str, now: u64, until: u64) -> bool {
+    !HELD.contains(&role) && now < until
 }
 
 /// Whether `what` is said for the first time.
@@ -462,6 +699,24 @@ pub(super) fn goku_sfx(name: &str) {
     own(name, None);
 }
 
+/// The fighters' teleport to the reticle: the player's own file (19/12, `timestop_teleport.wav` among the plugin's sounds),
+/// heard whatever sounds are chosen, his game's or the plugin's.
+pub(super) fn blink_heard() {
+    let Some(w) = own_wav("timestop_teleport") else {
+        if told("blink none".to_owned()) {
+            tracing::warn!("mod menu: TELEPORT, its sound timestop_teleport.wav is not among the plugin's");
+        }
+        return;
+    };
+    // At 60 % of its family's level (the player, 19/12: "baisse le son de l'audio téléportation à 60%"); a quieter file
+    // would be brought back up to that level, so it is lowered here.
+    let gain = even(w.loud, Family::Effects, 1.0) * BLINK_GAIN;
+    start(w, Family::Effects, gain, None, false);
+}
+
+/// How loud the teleport's sound is, beside the others of its family.
+const BLINK_GAIN: f32 = 0.6;
+
 /// The recharge's sound, round and round until [`charge_quiet`]: one at a time, whatever asks for it again (its channel).
 static CHARGE_SOUND: AtomicU32 = AtomicU32::new(0);
 
@@ -510,6 +765,42 @@ pub(super) fn loop_step(now: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Five struck at once: one explosion heard, not five; the same again later, and another at once, heard.
+    #[test]
+    fn the_same_effect_on_the_same_moment_is_heard_once() {
+        let recent = std::sync::Mutex::new([(0, 0); 8]);
+        assert!(!echoes(&recent, "exp2_explosions.wav", 10_000));
+        assert!(echoes(&recent, "exp2_explosions.wav", 10_000));
+        assert!(echoes(&recent, "exp2_explosions.wav", 10_149));
+        assert!(!echoes(&recent, "dmgeff_p_l_impacts.wav", 10_000));
+        assert!(!echoes(&recent, "exp2_explosions.wav", 10_400));
+    }
+
+    /// The Chidori's song lasts through his gathering, his run and his blow, and stops at anything else.
+    #[test]
+    fn a_lasting_sound_goes_on_through_its_technique_alone() {
+        let during = "gk_sasuke_chidori";
+        for name in ["gk_sasuke_chidori_start", "gk_sasuke_chidori_start1", "gk_sasuke_chidori_run", "gk_sasuke_chidori"] {
+            assert!(hums_through(Some(name), during), "{name}");
+        }
+        for name in ["gk_sasuke_hurt_left", "gk_sasuke_guard", "gk_sasukewings_chidori_run"] {
+            assert!(!hums_through(Some(name), during), "{name}");
+        }
+        assert!(!hums_through(None, during), "nothing played");
+        assert!(!hums_through(Some("gk_sasuke_chidori"), ""), "none asked");
+    }
+
+    /// A cry while time is said to go on again is left out; the line itself, or another held one, never.
+    #[test]
+    fn a_line_of_time_stopping_is_not_cut_by_a_cry() {
+        assert!(left_out("barrage_last", 1_000, 1_500), "JOTARO's of 18/12, 0.59 s into it");
+        assert!(left_out("hurt_cry", 1_000, 1_500));
+        assert!(!left_out("barrage_last", 1_500, 1_500), "said whole");
+        assert!(!left_out("resume", 1_000, 1_500));
+        assert!(!left_out("ultimate", 1_000, 1_500));
+        assert!(!left_out("hurt_cry", 1_000, 0));
+    }
 
     fn wav_bytes(tag: u8, channels: u16, samples: &[i16]) -> Vec<u8> {
         let mut b = b"RIFF\0\0\0\0WAVEfmt ".to_vec();

@@ -49,7 +49,7 @@ pub struct Form {
 const FORM: Form = Form { key: "", name: "", file: "", colour: [0.0; 3], light: Light::Base, beam: [0.35, 0.75, 1.0], aura: 0, sparks: false, always: false, long: false, modded: false };
 
 #[rustfmt::skip]
-pub const FORMS: [Form; 41] = [
+pub const FORMS: [Form; 56] = [
     // GOKU. The auras are what the game's own table says of the first five, of BLUE and of UI SIGN (the modded copy's: blue).
     // GOD's is gold there and MUI's blue: ours are the red and gold flame and the silver one, as in DRAGON BALL SUPER.
     Form { key: "base", name: "BASE", file: "goku.vmdl", aura: 5, ..FORM },
@@ -98,6 +98,32 @@ pub const FORMS: [Form; 41] = [
     Form { key: "sukuna", name: "MEGUMI, BLACK", file: "sukuna-megumi-black.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
     Form { key: "sukuna", name: "MEGUMI, WHITE", file: "sukuna-megumi-white.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
     Form { key: "sukuna", name: "KIMONO", file: "sukuna-kimono.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
+    // NARUTO, as in SHIPPUDEN (17/12): a chakra of the blue everyone begins with.
+    Form { key: "naruto", name: "SHIPPUDEN", file: "naruto.vmdl", modded: true, ..FORM },
+    // Then the forms he takes in the source as he grows (the player, 17/12: the five that are his own, not those of an
+    // episode). The Sage's eyes have no flame of their own; KURAMA's cloak burns, and the Six Paths' is gold and black.
+    Form { key: "narutosage", name: "SAGE MODE", file: "narutosage.vmdl", colour: [1.0, 0.55, 0.15], light: Light::Gold, beam: [0.45, 0.8, 1.0], modded: true, ..FORM },
+    Form { key: "narutokurama", name: "KURAMA MODE", file: "narutokurama.vmdl", colour: [1.0, 0.8, 0.2], light: Light::Gold, beam: [1.0, 0.75, 0.25], modded: true, ..FORM },
+    Form { key: "narutosix", name: "SIX PATHS SAGE MODE", file: "narutosix.vmdl", colour: [1.0, 0.86, 0.35], light: Light::Gold, beam: [1.0, 0.8, 0.35], long: true, modded: true, ..FORM },
+    // SIX's awakening (the player, 18/12): KURAMA whole, the golden fox, as large as the source has him (3.8 m).
+    Form { key: "narutofox", name: "SIX PATHS KURAMA", file: "narutofox.vmdl", colour: [1.0, 0.7, 0.2], light: Light::Gold, beam: [1.0, 0.6, 0.2], long: true, modded: true, ..FORM },
+    // NARUTO grown up, a fighter of his own (the player, 17/12): the HOKAGE, then KURAMA's cloak over his, then BARYON.
+    Form { key: "hokage", name: "HOKAGE", file: "hokage.vmdl", modded: true, ..FORM },
+    Form { key: "hokagekurama", name: "KURAMA LINK MODE", file: "hokagekurama.vmdl", colour: [1.0, 0.8, 0.2], light: Light::Gold, beam: [1.0, 0.75, 0.25], modded: true, ..FORM },
+    Form { key: "hokagebaryon", name: "BARYON MODE", file: "hokagebaryon.vmdl", colour: [1.0, 0.3, 0.25], light: Light::God, beam: [1.0, 0.35, 0.45], long: true, modded: true, ..FORM },
+    // SASUKE, a fighter of his own (the player, 18/12), in the order he chose: SHIPPUDEN, his white shirt open (in place of
+    // the Eternal Mangekyo since 19/12: "le 49 et le 51, ils ont les mêmes movesets, quasiment"), the wings of SHIPPUDEN, the
+    // Rinnegan, grown up with his cape, then his perfect Susanoo, as NARUTO's fox (the poncho of the film left, 18/12:
+    // "Enlève Sasuke The Last").
+    Form { key: "sasuke", name: "SHIPPUDEN, WHITE SHIRT", file: "sasuke.vmdl", beam: [0.55, 0.45, 1.0], modded: true, ..FORM },
+    Form { key: "sasukewings", name: "CURSED SEAL, WINGS", file: "sasukewings.vmdl", colour: [0.55, 0.35, 0.75], light: Light::Violet, beam: [0.6, 0.4, 0.9], modded: true, ..FORM },
+    Form { key: "sasukerinnegan", name: "RINNEGAN", file: "sasukerinnegan.vmdl", colour: [0.65, 0.35, 1.0], light: Light::Violet, beam: [0.7, 0.4, 1.0], modded: true, ..FORM },
+    Form { key: "sasukeadult", name: "THE CAPE", file: "sasukeadult.vmdl", colour: [0.65, 0.35, 1.0], light: Light::Violet, beam: [0.7, 0.4, 1.0], modded: true, ..FORM },
+    Form { key: "sasukesusanoo", name: "PERFECT SUSANOO", file: "sasukesusanoo.vmdl", colour: [0.7, 0.3, 1.0], light: Light::Violet, beam: [0.75, 0.35, 1.0], long: true, modded: true, ..FORM },
+    // SUKUNA TEST (the player, 19/12): SUKUNA as Jujutsu Kaisen Cursed Clash moves him, his story mode's moveset, in the two
+    // looks of that game kept for SUKUNA (lot 48). One key: costumes.
+    Form { key: "sukunatest", name: "BASE KIMONO (CURSED CLASH)", file: "sukuna-jjk.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
+    Form { key: "sukunatest", name: "HEIAN (CURSED CLASH)", file: "sukuna-jjk-heian.vmdl", beam: [1.0, 0.45, 0.1], aura: 1, ..FORM },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -122,19 +148,38 @@ pub struct Fighter {
     pub draft: bool,
 }
 
-pub const FIGHTERS: [Fighter; 6] = [
+// (JOTARO and DIO given to all since 20/12, in the player version 1.8.0: the player, "on va faire une version ... les 4 plus
+// Jotaro et Dio".)
+pub const FIGHTERS: [Fighter; 10] = [
     Fighter { name: "GOKU", folder: "goku", anims: "LARP_GOKU_ANIMS", fx: "LARP_MOD_VFX", first: 0, forms: 9, ours: true, stand: None, skin: None, draft: false },
     Fighter { name: "VEGETA", folder: "vegeta", anims: "LARP_VEGETA_ANIMS", fx: "LARP_VEGETA_VFX", first: 9, forms: 7, ours: false, stand: None, skin: None, draft: false },
-    Fighter { name: "JOTARO", folder: "jotaro", anims: "LARP_JOTARO_ANIMS", fx: "LARP_JOTARO_VFX", first: 16, forms: 7, ours: false, stand: Some("starplatinum"), skin: None, draft: true },
-    Fighter { name: "DIO", folder: "dio", anims: "LARP_DIO_ANIMS", fx: "LARP_DIO_VFX", first: 23, forms: 9, ours: false, stand: Some("theworld"), skin: None, draft: true },
+    Fighter { name: "JOTARO", folder: "jotaro", anims: "LARP_JOTARO_ANIMS", fx: "LARP_JOTARO_VFX", first: 16, forms: 7, ours: false, stand: Some("starplatinum"), skin: None, draft: false },
+    Fighter { name: "DIO", folder: "dio", anims: "LARP_DIO_ANIMS", fx: "LARP_DIO_VFX", first: 23, forms: 9, ours: false, stand: Some("theworld"), skin: None, draft: false },
     Fighter { name: "GOJO", folder: "gojo", anims: "LARP_GOJO_ANIMS", fx: "LARP_GOJO_VFX", first: 32, forms: 4, ours: true, stand: None, skin: Some(Feature::GojoSkin), draft: false },
     Fighter { name: "SUKUNA", folder: "sukuna", anims: "LARP_MOD_ANIMS", fx: "LARP_SUKUNA_VFX", first: 36, forms: 5, ours: true, stand: None, skin: Some(Feature::SukunaSkin), draft: false },
+    Fighter { name: "NARUTO", folder: "naruto", anims: "LARP_NARUTO_ANIMS", fx: "LARP_NARUTO_VFX", first: 41, forms: 5, ours: false, stand: None, skin: None, draft: true },
+    Fighter { name: "NARUTO HOKAGE", folder: "hokage", anims: "LARP_HOKAGE_ANIMS", fx: "LARP_HOKAGE_VFX", first: 46, forms: 3, ours: false, stand: None, skin: None, draft: true },
+    Fighter { name: "SASUKE", folder: "sasuke", anims: "LARP_SASUKE_ANIMS", fx: "LARP_SASUKE_VFX", first: 49, forms: 5, ours: false, stand: None, skin: None, draft: true },
+    Fighter { name: "SUKUNA (CURSED CLASH MOD)", folder: "sukunatest", anims: "LARP_SUKUNATEST_ANIMS", fx: "LARP_SUKUNATEST_VFX", first: 54, forms: 2, ours: true, stand: None, skin: None, draft: true },
 ];
 
 impl Fighter {
     /// His forms are costumes: nothing but his looks changes from one to another, and nobody turns into the next as he loses.
+    /// Who has one alone turns into nothing either, nor who has several under one key (SUKUNA TEST's two looks).
     pub fn costumes(&self) -> bool {
-        self.stand.is_some() || self.skin.is_some()
+        self.stand.is_some() || self.skin.is_some() || self.range().all(|i| FORMS[i].key == FORMS[self.first].key)
+    }
+
+    /// He is DRAGON BALL's: what he is heard and seen as when he strikes and turns into another is BT3's (GOKU, VEGETA). The
+    /// others' are their own sources', whether they turn into another (NARUTO) or not.
+    pub fn saiyan(&self) -> bool {
+        matches!(self.folder, "goku" | "vegeta")
+    }
+
+    /// All he shows is his own source's, nothing of the Dragon Ball mods over it: no aura, no dust nor stones of theirs, no
+    /// INSTANT TRANSMISSION (NARUTO, the player, 18/12). JOTARO and DIO keep what they were validated with.
+    pub fn unmixed(&self) -> bool {
+        matches!(self.folder, "naruto" | "hokage" | "sasuke" | "sukunatest")
     }
 
     /// His place in [`FIGHTERS`].

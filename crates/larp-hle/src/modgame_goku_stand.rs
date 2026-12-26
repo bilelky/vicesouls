@@ -32,12 +32,14 @@ struct Out {
     clip: String,
     model: Option<u32>,
     last: u64,
+    /// How far into its movement (ms) time stopped for it.
+    still: Option<f32>,
 }
 
 static OUT: std::sync::Mutex<[Out; 2]> = std::sync::Mutex::new([Out::NEW, Out::NEW]);
 
 impl Out {
-    const NEW: Out = Out { here: None, goes: None, called: false, until: 0, off: [0.0; 3], at: [0.0; 3], front: [0.0, 1.0, 0.0], clip: String::new(), model: None, last: 0 };
+    const NEW: Out = Out { here: None, goes: None, called: false, until: 0, off: [0.0; 3], at: [0.0; 3], front: [0.0, 1.0, 0.0], clip: String::new(), model: None, last: 0, still: None };
 
     fn plays(&mut self, who: usize, stand: &Stand, what: &str, looped: bool, fade: u64, now: u64) {
         let name = format!("gk_{}_{what}", stand.style);
@@ -114,7 +116,27 @@ pub(super) fn step(u: User, now: u64) -> Option<Seen> {
     };
     let mut out = OUT.lock().unwrap_or_else(|e| e.into_inner());
     let o = &mut out[u.who];
-    let dt = now.saturating_sub(std::mem::replace(&mut o.last, now)).min(100) as f32 / 1000.0;
+    let passed = now.saturating_sub(std::mem::replace(&mut o.last, now)).min(100);
+    let dt = passed as f32 / 1000.0;
+    match stop::holds() {
+        // Time stands still for its user: for it too, where it is, in the middle of what it does, whatever time it had left.
+        Some(who) if who == u.who && o.here.is_some() => {
+            for t in [&mut o.here, &mut o.goes].into_iter().flatten().chain([&mut o.until]) {
+                *t += passed;
+            }
+            let ms = o.still.or_else(|| STANDS[u.who].moment(now).map(|m| m.1)).unwrap_or_default();
+            o.still = Some(ms);
+            STANDS[u.who].seek(ms);
+            return None;
+        }
+        // It stays beside who stops it.
+        Some(_) if o.here.is_some() && o.goes.is_none() => o.until = o.until.max(now + STAYS_MS),
+        _ => {}
+    }
+    if o.still.take().is_some() {
+        // Its movement goes on by itself again.
+        o.clip.clear();
+    }
     let what = u.what.filter(|w| stand.plays(w));
     let acts = what.is_some_and(|w| stand.acts(w));
     if acts {
@@ -148,14 +170,16 @@ pub(super) fn step(u: User, now: u64) -> Option<Seen> {
         STANDS[u.who].clear();
         return seen;
     }
+    // In a scene it is where that has it, at once: what moves there, its own movement moves.
+    let placed = what.is_some_and(|w| stand.placed(w));
     let pace = if acts { 45.0 } else { 9.0 };
-    let k = 1.0 - (-dt * pace).exp();
+    let k = if placed { 1.0 } else { 1.0 - (-dt * pace).exp() };
     o.off = std::array::from_fn(|i| o.off[i] + (to[i] - o.off[i]) * k);
     o.at = add3(add3([u.at[0], u.at[1], u.at[2] + o.off[2]], side, o.off[0]), u.front, o.off[1]);
     // At someone, it looks at him; else as its user.
-    let way = u.foe.filter(|_| acts && o.off[1] > 0.0).map(|f| norm3([f[0] - o.at[0], f[1] - o.at[1], 0.0]));
+    let way = u.foe.filter(|_| acts && !placed && o.off[1] > 0.0).map(|f| norm3([f[0] - o.at[0], f[1] - o.at[1], 0.0]));
     let way = way.filter(|w| w.iter().all(|v| v.is_finite()) && w[0] * u.front[0] + w[1] * u.front[1] > 0.5).unwrap_or(u.front);
-    let flat = norm3(std::array::from_fn(|i| o.front[i] + (way[i] - o.front[i]) * if first { 1.0 } else { (dt * 18.0).min(1.0) }));
+    let flat = norm3(std::array::from_fn(|i| o.front[i] + (way[i] - o.front[i]) * if first || placed { 1.0 } else { (dt * 18.0).min(1.0) }));
     o.front = if flat.iter().all(|v| v.is_finite()) { flat } else { u.front };
     if first {
         seen = Some(Seen::Comes(o.at));
@@ -164,7 +188,7 @@ pub(super) fn step(u: User, now: u64) -> Option<Seen> {
         let coming = o.clip.ends_with("_in") && o.here.is_some_and(|h| now.saturating_sub(h) < 500);
         match what {
             Some(w) => {
-                o.plays(u.who, stand, w, false, if first { 0 } else { 60 }, now);
+                o.plays(u.who, stand, w, false, if first || placed { 0 } else { 60 }, now);
                 STANDS[u.who].seek(u.ms);
             }
             None if !coming => o.plays(u.who, stand, "guard", true, 160, now),
@@ -174,19 +198,36 @@ pub(super) fn step(u: User, now: u64) -> Option<Seen> {
     seen
 }
 
-/// Their bodies for the drawing of this pass.
-pub(in crate::modgame) fn puppets() -> Vec<(u32, Skeleton, Option<larp_modmenu::scene::Turned>)> {
+/// What each does now and how it stands, for what its movements let out.
+pub(super) fn bearers() -> Vec<(usize, String, f32, bool, Skeleton, [f32; 2])> {
     let now = waypoint_clock();
     let out = OUT.lock().unwrap_or_else(|e| e.into_inner());
     let one = |who: usize| {
         let o = &out[who];
-        o.here?;
+        o.here.filter(|_| who == 0 || !shots::on(now))?;
+        let (clip, ms, ended) = STANDS[who].moment(now)?;
+        let drawn = STANDS[who].drawn(now)?;
+        let way = [o.front[0], o.front[1]];
+        let mut joints: Skeleton = [o.at; larp_modmenu::scene::JOINTS.len()];
+        larp_modmenu::clips::place(&mut joints, &drawn.pose, way, 1.0);
+        Some((who, clip, ms, ended, joints, way))
+    };
+    (0..2).filter_map(one).collect()
+}
+
+/// Their bodies for the drawing of this pass.
+pub(in crate::modgame) fn puppets() -> Vec<(u32, Skeleton, Option<larp_modmenu::scene::Turned>, usize)> {
+    let now = waypoint_clock();
+    let out = OUT.lock().unwrap_or_else(|e| e.into_inner());
+    let one = |who: usize| {
+        let o = &out[who];
+        o.here.filter(|_| who == 0 || !shots::on(now))?;
         let drawn = STANDS[who].drawn(now)?;
         let way = [o.front[0], o.front[1]];
         let mut joints: Skeleton = [o.at; larp_modmenu::scene::JOINTS.len()];
         larp_modmenu::clips::place(&mut joints, &drawn.pose, way, 1.0);
         let turned = drawn.world.as_ref().map(|(w, share)| larp_modmenu::clips::turned(w, way, [o.at[0], o.at[1], o.at[2] + drawn.pose[0][2]], *share));
-        Some((o.model?, joints, turned))
+        Some((o.model?, joints, turned, who))
     };
     (0..2).filter_map(one).collect()
 }

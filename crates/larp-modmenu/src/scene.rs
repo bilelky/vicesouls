@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 pub const FRESH: Duration = Duration::from_millis(250);
 
 /// The most bodies of ours in a picture besides the characters' own: the one he fights, two Stands, those the two call (14/12).
-pub const PUPPETS: usize = 12;
+pub const PUPPETS: usize = 3 + 2 * crate::clips::CALLED_EACH;
 
 /// The floats of one of [`Scene::orbs`].
 pub const ORB_FLOATS: usize = 16;
@@ -54,6 +54,12 @@ pub const ORB_ARC: f32 = 11.0;
 /// value is the sprite's index, its seconds 1 when it is blended over the scene (0: its light added), its axis the
 /// square's normal (zero: facing the camera) and its sixteenth float a turn in its plane (radians).
 pub const ORB_SPRITE: f32 = 12.0;
+/// Time stopped (15/12/2026): the world seen through it, drawn before our characters, who keep their colours. Its centre is
+/// whom it leaves; its colour is the bubble's radius, the radius of what it has reached (metres, 0: none) and the radius
+/// within which the colours are turned round; its strength how far they are drained; its own value how much the picture swells from its
+/// middle. A sphere of [`STOP_REACH`] about its centre, whatever its radius says: no eye is out of it.
+pub const ORB_STOP: f32 = 13.0;
+pub const STOP_REACH: f32 = 2_000.0;
 
 /// A hand of our model put somewhere by a technique (GOJO SATORU's gestures, 04/12): where the hand bone goes, where
 /// its fingers point and which way its palm faces (world, unit).
@@ -565,6 +571,9 @@ pub struct Scene {
     pub puppets: Vec<(u32, [[f32; 3]; JOINTS.len()])>,
     /// For each of `puppets`, as [`Scene::turned`] (the list short: none).
     pub puppets_turned: Vec<Option<Turned>>,
+    /// Those whom a stopped time holds, who take the world's colours (15/12): the first of `skeletons` (bit 0), then
+    /// each of `puppets` (bit 1 and on).
+    pub held: u32,
     /// Models playing a recorded motion of their own (12/12, DRAGON FIST's dragon).
     pub morphs: Vec<crate::morphs::Morph>,
     /// GET_FRAME_COUNT when the scene was read (04/12: which of the title's frames it is; 0 unknown).
@@ -1480,23 +1489,28 @@ fn pick(newest: u64, kept: usize, delay: usize, drawn: u64) -> usize {
 impl Scene {
     /// What the effects' squares turn to.
     pub fn view(&self) -> crate::vfx::View {
-        let (pitch, yaw) = (self.rotation[0], self.rotation[2]);
-        crate::vfx::View { eye: self.camera, right: [yaw.cos(), yaw.sin(), 0.0], up: [yaw.sin() * pitch.sin(), -yaw.cos() * pitch.sin(), pitch.cos()] }
+        let [right, up, _] = axes(self.rotation);
+        crate::vfx::View { eye: self.camera, right, up }
     }
 }
 
+/// A camera's right, up and forward for the title's angles (pitch, roll, yaw in radians, order 2: yaw first, then pitch, then
+/// roll about the way it looks, its head leaning to its right when it grows). The roll is part of it: left out, our characters
+/// stayed upright on the screen while the world leaned, so that they leaned with the camera (the player, 15/12/2026).
+pub fn axes(rotation: [f32; 3]) -> [[f32; 3]; 3] {
+    let ([pitch, roll, yaw], cross) = (rotation, |a: [f32; 3], b: [f32; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]);
+    let forward = [-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()];
+    let level = [yaw.cos(), yaw.sin(), 0.0];
+    let above = cross(level, forward);
+    let (s, c) = roll.sin_cos();
+    [[0, 1, 2].map(|i| level[i] * c - above[i] * s), [0, 1, 2].map(|i| above[i] * c + level[i] * s), forward]
+}
+
 /// The matrix taking a point relative to the camera (world axes, metres) to clip space, rows first, for a picture of
-/// `aspect` (width / height). View axes: right, up, forward from the title's angles (roll left out); the projection
+/// `aspect` (width / height). View axes: [`axes`]; the projection
 /// keeps the near plane at depth 1 and puts far points towards 0 (reversed depth: no far plane).
 pub fn clip_matrix(scene: &Scene, aspect: f32) -> [[f32; 4]; 4] {
-    let (pitch, yaw) = (scene.rotation[0], scene.rotation[2]);
-    let forward = [-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()];
-    let right = [yaw.cos(), yaw.sin(), 0.0];
-    let up = [
-        right[1] * forward[2] - right[2] * forward[1],
-        right[2] * forward[0] - right[0] * forward[2],
-        right[0] * forward[1] - right[1] * forward[0],
-    ];
+    let [right, up, forward] = axes(scene.rotation);
     let sy = 1.0 / (scene.fov.to_radians() * 0.5).tan();
     let sx = sy / aspect.max(0.1);
     let near = scene.near.clamp(0.01, 10.0);
@@ -1524,6 +1538,25 @@ pub fn clip_matrix_range(scene: &Scene, aspect: f32, near: f32, far: f32) -> [[f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camera_that_leans_leaves_the_world_where_it_is() {
+        // A scene's own camera, its head over by so much, as the title is given it and as we draw with it: the same three ways.
+        for roll in [-2.9f32, -1.31, -0.4, 0.0, 0.7, 1.57, 3.0] {
+            for (pitch, yaw) in [(0.0f32, 0.0f32), (0.5, 1.2), (-1.1, -2.6)] {
+                let [right, up, ahead] = axes([pitch, roll, yaw]);
+                let eye = crate::shots::Eye { at: [0.0; 3], ahead, up, fov: 40.0 };
+                let back = axes(eye.rotation());
+                let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 1.0e-4);
+                assert!(near(back[0], right) && near(back[1], up) && near(back[2], ahead), "{pitch} {roll} {yaw}: {back:?}");
+                let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                assert!(dot(right, up).abs() < 1.0e-5 && dot(right, ahead).abs() < 1.0e-5 && (dot(up, up) - 1.0).abs() < 1.0e-5);
+            }
+        }
+        // Its head to its right by a quarter turn: what stands up in the world lies across the picture, to the left.
+        let [right, up, _] = axes([0.0, std::f32::consts::FRAC_PI_2, 0.0]);
+        assert!(right[2] < -0.999 && up[2].abs() < 1.0e-5, "{right:?} {up:?}");
+    }
 
     #[test]
     fn the_frame_a_picture_shows_is_told_by_its_jitter() {

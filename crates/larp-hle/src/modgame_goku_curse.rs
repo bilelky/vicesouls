@@ -14,8 +14,12 @@ const PURPLE: [f32; 3] = [0.5, 0.1, 1.0];
 const CUT: [f32; 3] = [1.0, 0.1, 0.1];
 const FIRE: [f32; 3] = [1.0, 0.72, 0.3];
 
-/// Their shots (`Ball::kind`), by their names in the movesets.
-const SHOTS: [(&str, u8); 9] = [("bluespark", 20), ("redspark", 21), ("blue", 22), ("red", 23), ("purple", 24), ("kai", 25), ("kaisweep", 26), ("kaicross", 27), ("fuga", 28)];
+/// Their shots (`Ball::kind`), by their names in the movesets. SUKUNA TEST's DISMANTLE throws the line and the cross under names
+/// of its own (they cost nothing: the technique has paid).
+const SHOTS: [(&str, u8); 11] = [
+    ("bluespark", 20), ("redspark", 21), ("blue", 22), ("red", 23), ("purple", 24), ("kai", 25), ("kaisweep", 26), ("kaicross", 27), ("fuga", 28),
+    ("dismantle", 26), ("dismantle_last", 27),
+];
 
 /// A shape that opens and goes out by itself.
 struct Flash {
@@ -47,7 +51,18 @@ fn with<T>(f: impl FnOnce(&mut Seen) -> T) -> T {
 
 /// Whether he is one of the two.
 pub(super) fn is(form: usize) -> bool {
-    matches!(fighters::form(form).key, "gojo" | "sukuna")
+    matches!(fighters::form(form).key, "gojo" | "sukuna" | "sukunatest")
+}
+
+/// Whether he is SUKUNA TEST: Cursed Clash's own movements, whose moments come later than those of the San Andreas mod's.
+fn test(form: usize) -> bool {
+    fighters::form(form).key == "sukunatest"
+}
+
+/// SUKUNA TEST shows the game's own effects (his `fx/bt3.toml`, tools/providers/jjk_effects.py) where he has them: then the cuts
+/// of the SA mod's sprites are not drawn over them.
+fn game_fx(form: usize) -> bool {
+    test(form) && super::cards::has(form, "hit1")
 }
 
 /// What that shot of his is (0: none of theirs).
@@ -57,6 +72,11 @@ pub(super) fn kind(form: usize, shot: &str) -> u8 {
 
 pub(super) fn theirs(kind: u8) -> bool {
     SHOTS.iter().any(|s| s.1 == kind)
+}
+
+/// Whether it is OPEN's arrow of fire (whose end is the curse's own blaze, whatever draws its flight).
+pub(super) fn is_fire(kind: u8) -> bool {
+    kind == 28
 }
 
 fn shape(at: [f32; 3], radius: f32, c: [f32; 3], strength: f32, look: f32, secs: f32, flat: Option<[f32; 3]>, own: f32) -> [f32; ORB_FLOATS] {
@@ -207,10 +227,10 @@ pub(super) fn struck(form: usize, clip: &str, react: React, at: [f32; 3], way: [
         return false;
     }
     let his = fight::moves_of(clip).unwrap_or(clip);
-    let sukuna = fighters::form(form).key == "sukuna";
+    let sukuna = fighters::form(form).key != "gojo";
     with(|s| match his {
-        // BLACK FLASH: the bolts thrown out of the fist.
-        "finish" | "heavy" | "air_heavy" | "trade_win" => {
+        // BLACK FLASH: the bolts thrown out of the fist (not in Cursed Clash's moveset of SUKUNA TEST).
+        "finish" | "heavy" | "air_heavy" | "trade_win" if !test(form) => {
             s.flashes.push(Flash { at, look: ORB_BOLTS, size: [1.5, 2.4], colour: [1.0, 0.06, 1.0], strength: 1.3, flat: None, born: now, life: 420 });
             s.flashes.push(Flash { at, look: ORB_RING, size: [0.3, 4.0], colour: RED, strength: 1.0, flat: Some(way), born: now, life: 320 });
             gojo_boom_shaking(at, true, 0.15);
@@ -288,6 +308,7 @@ pub(super) fn step(d: &Doing, now: u64, orbs: &mut Orbs) {
     let feet = [d.at[0], d.at[1], d.at[2] - 0.93];
     let ahead = |hand: [f32; 3], far: f32| add3(hand, d.front, far);
     let gojo = fighters::form(d.form).key == "gojo";
+    let sukuna_test = test(d.form);
     match what {
         "charge_start" | "charge_loop" | "jojo_start" => {
             let k = if what == "charge_start" { ramp(d.ms, 0.0, 350.0) } else { 1.0 };
@@ -354,9 +375,10 @@ pub(super) fn step(d: &Doing, now: u64, orbs: &mut Orbs) {
                 orbs.push(shape(centre, radius, [1.0; 3], ramp(d.ms, 1_900.0, 1_960.0) * (1.0 - ramp(d.ms, 1_960.0, 2_350.0)), ORB_FLASH, secs, None, 0.0));
             }
         }
-        // The line he cuts, at his hand, as it leaves.
-        "far" | "overhead" | "dismantle" if comes(match what { "far" => 180.0, "overhead" => 200.0, _ => 780.0 }) => {
-            let kind = match what { "far" => 25, "overhead" => 26, _ => 27 };
+        // The line he cuts, at his hand, as it leaves. SUKUNA TEST's (pictures of 60 a second, his cast's `fires`): far 22, DISMANTLE
+        // 22 then 83 (the game's G_02_01 then G_03_01), the line level then crossed.
+        "far" | "overhead" | "dismantle" if !game_fx(d.form) && comes(match (what, sukuna_test) { ("far", false) => 180.0, ("far", true) => 367.0, ("overhead", _) => 200.0, (_, false) => 780.0, _ => 367.0 }) => {
+            let kind = match what { "far" => 25, "overhead" => 26, _ if sukuna_test => 26, _ => 27 };
             let (name, half, roll) = cut(kind);
             with(|s| {
                 s.bits.push(SukunaBit { roll, grow: 1.4, ..sbit(name, ahead(add3(d.at, UP, 0.3), 1.6), half * 1.3, CUT, 6.0, now, 190) });
@@ -364,7 +386,7 @@ pub(super) fn step(d: &Doing, now: u64, orbs: &mut Orbs) {
             });
         }
         // The cuts fall on whom he holds whether each is felt or not.
-        "cleave" if (300.0..1_450.0).contains(&d.ms) && d.foe.is_some() => {
+        "cleave" if !sukuna_test && (300.0..1_450.0).contains(&d.ms) && d.foe.is_some() => {
             let foe = d.foe.unwrap_or(d.at);
             for _ in 0..2 {
                 let name = ["hachi_fx1", "hachi_fx2", "hachi_fx3"][(sukuna_random() * 3.0) as usize % 3];
@@ -373,9 +395,34 @@ pub(super) fn step(d: &Doing, now: u64, orbs: &mut Orbs) {
                 with(|s| s.bits.push(SukunaBit { roll: turn(), grow: 1.15, ..sbit(name, p, 0.9 + sukuna_random(), if white { [1.0; 3] } else { CUT }, 5.0, now, 150) }));
             }
         }
-        // The fire as a bow in his hands, until it leaves them.
-        "fuga" if d.ms < 2_300.0 => {
-            let k = ramp(d.ms, 150.0, 2_100.0);
+        "dismantle" if sukuna_test && !game_fx(d.form) && comes(1_383.0) => {
+            let (name, half, roll) = cut(27);
+            with(|s| {
+                s.bits.push(SukunaBit { roll, grow: 1.4, ..sbit(name, ahead(add3(d.at, UP, 0.3), 1.6), half * 1.4, CUT, 6.0, now, 220) });
+                s.bits.push(SukunaBit { grow: 1.6, ..sbit("imp_fx10", add3(d.at, UP, 0.3), 0.6 * half, [1.0; 3], 2.0, now, 150) });
+            });
+        }
+        // CLEAVE, then his Domain as the game's cinematic has it (his cast: the Cleave 101 pictures, the hands joined from 1683 ms,
+        // the sign held from 2950 ms, the last cut at 4700 ms): its edge spreads on the ground round them both as his hands join.
+        "cleave" if sukuna_test && d.ms < 5_000.0 => {
+            let k = ramp(d.ms, 1_683.0, 2_950.0) * (1.0 - ramp(d.ms, 4_800.0, 5_000.0));
+            let mid = d.foe.map_or(d.at, |f| add3(d.at, sub3(f, d.at), 0.5));
+            orbs.push(shape([mid[0], mid[1], feet[2] + 0.05], 1.0 + 8.0 * k + 0.3 * (secs * 3.0).sin(), RED, 0.9 * k, ORB_RING, secs, Some(UP), 0.0));
+            orbs.push(shape(add3(d.at, UP, 0.1), 1.1 * pulse, RED, 0.4 * k, ORB_RED, secs * 0.6, None, 0.0));
+            gojo_light(d.at, (255, 35, 25), 8.0, 2.0 + 8.0 * k);
+            if d.foe.is_some() && (200.0..4_700.0).contains(&d.ms) && !game_fx(d.form) {
+                let foe = d.foe.unwrap_or(d.at);
+                for _ in 0..2 {
+                    let name = ["hachi_fx1", "hachi_fx2", "hachi_fx3"][(sukuna_random() * 3.0) as usize % 3];
+                    let p = [foe[0] + (sukuna_random() - 0.5) * 2.4, foe[1] + (sukuna_random() - 0.5) * 2.4, foe[2] + (sukuna_random() - 0.4) * 2.0];
+                    let white = sukuna_random() < 0.35;
+                    with(|s| s.bits.push(SukunaBit { roll: turn(), grow: 1.15, ..sbit(name, p, 0.9 + sukuna_random(), if white { [1.0; 3] } else { CUT }, 5.0, now, 150) }));
+                }
+            }
+        }
+        // The fire as a bow in his hands, until it leaves them (SUKUNA TEST's leaves at the 140th picture).
+        "fuga" if d.ms < if sukuna_test { 2_333.0 } else { 2_300.0 } => {
+            let k = ramp(d.ms, 150.0, if sukuna_test { 2_150.0 } else { 2_100.0 });
             let frame = ["fuga_1", "fuga_2", "fuga_3", "fuga_4", "fuga_5", "fuga_6", "fuga_7", "fuga_8"][(d.ms as u64 / 60 % 8) as usize];
             let bow = ahead(d.hands[1], 0.1);
             with(|s| s.bits.push(sbit(frame, bow, 0.3 + 0.8 * k, FIRE, 4.0, now, 70)));
@@ -384,15 +431,19 @@ pub(super) fn step(d: &Doing, now: u64, orbs: &mut Orbs) {
         "dashcleave" if comes(250.0) => with(|s| {
             s.bits.push(SukunaBit { roll: 1.5708, grow: 1.3, ..sbit("kai_fx1", ahead(add3(d.at, UP, 0.2), 0.8), 3.2, CUT, 6.0, now, 240) });
         }),
-        "stomp" if comes(600.0) => {
+        // The STAMP's wave: SUKUNA TEST's at the start of D_01_02 in his AXE KICK, STAMP (179 pictures in).
+        "stomp" | "chain" if comes(if what == "chain" { 2_983.0 } else { 600.0 }) && (what == "stomp" || sukuna_test) => {
             gojo_scorch(feet, 3.0);
             gojo_boom_shaking(feet, true, 0.4);
             fx::play("g_crack_fx", fx_at(feet, 0.9, 0.0), now);
             fx::play("goku_stone", fx_at(feet, 0.5, 0.3), now);
-            with(|s| {
-                s.flashes.push(Flash { at: add3(feet, UP, 0.1), look: ORB_RING, size: [0.5, 8.0], colour: RED, strength: 1.2, flat: Some(UP), born: now, life: 480 });
-                s.bits.push(SukunaBit { roll: turn(), grow: 1.6, ..sflat("imp_fx10", add3(feet, UP, 0.1), 2.4, [1.0; 3], 4.0, now, 220, false) });
-            });
+            // His game's own wave is there instead (FX_CP_020_00111, his `fx/bt3.toml`).
+            if !game_fx(d.form) {
+                with(|s| {
+                    s.flashes.push(Flash { at: add3(feet, UP, 0.1), look: ORB_RING, size: [0.5, 8.0], colour: RED, strength: 1.2, flat: Some(UP), born: now, life: 480 });
+                    s.bits.push(SukunaBit { roll: turn(), grow: 1.6, ..sflat("imp_fx10", add3(feet, UP, 0.1), 2.4, [1.0; 3], 4.0, now, 220, false) });
+                });
+            }
         }
         _ => {}
     }

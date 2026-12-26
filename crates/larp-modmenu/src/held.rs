@@ -138,6 +138,12 @@ pub fn flying(form: usize, file: u32, at: [f32; 3], way: [f32; 3]) -> Option<Pla
     Some((index(form, file)?, std::array::from_fn(|i| [side[i], on[i], up[i], at[i]])))
 }
 
+/// A thing put down at `at` (on the ground), its front the way `front` (flat) goes.
+pub fn put(form: usize, file: u32, at: [f32; 3], front: [f32; 3]) -> Option<Placed> {
+    let heading = (-front[0]).atan2(front[1]).to_degrees();
+    heading.is_finite().then_some(crate::props::placed(index(form, file)?, at, heading, 1.0))
+}
+
 /// The things of form `i`'s fighter, if he has any.
 pub fn of(form: usize) -> Option<&'static Things> {
     static READ: [OnceLock<Option<Things>>; FIGHTERS.len()] = [const { OnceLock::new() }; FIGHTERS.len()];

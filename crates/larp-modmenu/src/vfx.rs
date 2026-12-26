@@ -15,12 +15,20 @@ use std::sync::{Arc, OnceLock};
 
 use crate::sprites::Sheet;
 
+mod flock;
+pub mod ledger;
+mod wake;
+pub use wake::{Bearer, Wakes};
+
 pub type V3 = [f32; 3];
 
 /// Steps a second of what changes in steps (flicker, jitter, the pictures of a sheet).
 const RATE: f32 = 30.0;
-/// The squares of one picture at most, and the particles of one part.
-pub const MOST_QUADS: usize = 3000;
+/// The squares of one picture at most, and the particles of one part. Two fighters with their Stands let out nearly nine
+/// thousand together (`the_heaviest_movements_together`); at three thousand, what was drawn last was not there (NARUTO's
+/// ball in a battle, the player's session of 17/12). The Rasengan whole, as its source has it, is nearly seven thousand, and
+/// the RASEN RENGAN has two (18/12): 24 000, 2.7 MB a recording.
+pub const MOST_QUADS: usize = 24_000;
 const MOST_PARTICLES: usize = 140;
 const MOST_CHAINS: usize = 10;
 
@@ -198,6 +206,8 @@ enum Kind {
     Burst,
     /// A ball of lightning: shells of one round picture, each turned its own way, coming and going.
     Ball,
+    /// An emitter of a Storm file ([`flock`]).
+    Flock,
 }
 
 /// What happens to an effect, in the order of the file's own words.
@@ -288,6 +298,7 @@ struct Part {
     cards: Vec<Card>,
     loops: bool,
     rays: Vec<Vec<f32>>,
+    flock: Option<flock::Flock>,
 }
 
 impl Part {
@@ -328,6 +339,7 @@ impl Part {
 
 #[derive(Debug)]
 pub struct Effect {
+    name: String,
     parts: Vec<Part>,
 }
 
@@ -360,6 +372,8 @@ pub struct AuraKit {
 /// What the file and its pictures hold.
 pub struct Library {
     effects: HashMap<String, Arc<Effect>>,
+    /// What a clip lets out of the body that plays it.
+    wakes: HashMap<String, Vec<wake::Wake>>,
     pub aura: Arc<AuraKit>,
     pub sheet: Sheet,
 }
@@ -400,14 +414,20 @@ impl Library {
             return Err("not version 1".into());
         }
         let most = sheet.count();
+        let mut meshes = HashMap::new();
+        for m in root.get("mesh").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_table()) {
+            let Some(name) = m.get("name").and_then(|v| v.as_str()) else { continue };
+            let facets: Vec<flock::Facet> = m.get("facets").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|f| numbers(f).try_into().ok()).collect();
+            meshes.insert(name.to_owned(), Arc::new(facets));
+        }
         let mut effects = HashMap::new();
         for e in root.get("effect").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_table()) {
             let Some(name) = e.get("name").and_then(|v| v.as_str()) else { continue };
             let mut parts = Vec::new();
             for p in e.get("part").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_table()) {
-                parts.push(part(p, most).map_err(|err| format!("{name}: {err}"))?);
+                parts.push(part(p, most, &meshes).map_err(|err| format!("{name}: {err}"))?);
             }
-            effects.insert(name.to_string(), Arc::new(Effect { parts }));
+            effects.insert(name.to_string(), Arc::new(Effect { name: name.to_owned(), parts }));
         }
         let mut aura = AuraKit::default();
         if let Some(t) = root.get("aura").and_then(|v| v.as_table()) {
@@ -420,12 +440,14 @@ impl Library {
             aura.dash = rows("dash").iter().map(|r| pictures(r)).collect();
             aura.bolt = t.get("bolt").map(|v| pictures(&numbers(v))).unwrap_or_default();
         }
-        Ok(Library { effects, aura: Arc::new(aura), sheet })
+        Ok(Library { effects, wakes: wake::parse(&root, most)?, aura: Arc::new(aura), sheet })
     }
 
     /// Another fighter's effects with these. What both have (the impacts, the aura's kit) is the same: this one's.
-    fn join(&mut self, other: Library) {
+    fn join(&mut self, mut other: Library) {
         let first = self.sheet.join(&other.sheet);
+        wake::shift(&mut other.wakes, first);
+        self.wakes.extend(other.wakes);
         for (name, mut effect) in other.effects {
             if self.effects.contains_key(&name) {
                 continue;
@@ -440,12 +462,16 @@ impl Library {
     pub fn effect(&self, name: &str) -> Option<Arc<Effect>> {
         self.effects.get(name).cloned()
     }
+    /// What `clip` lets out, under its own name or that of the clip it is another name of.
+    fn wakes_of(&self, clip: &str) -> &[wake::Wake] {
+        self.wakes.get(clip).or_else(|| self.wakes.get(crate::clips::alias(clip)?)).map_or(&[], |v| v)
+    }
     pub fn names(&self) -> impl Iterator<Item = &String> {
         self.effects.keys()
     }
 }
 
-fn part(p: &toml::Table, most: u32) -> Result<Part, String> {
+fn part(p: &toml::Table, most: u32, meshes: &HashMap<String, Arc<Vec<flock::Facet>>>) -> Result<Part, String> {
     let text = |k: &str| p.get(k).and_then(|v| v.as_str());
     let float = |k: &str| p.get(k).and_then(number).unwrap_or(0.0);
     let kind = match text("kind") {
@@ -458,6 +484,7 @@ fn part(p: &toml::Table, most: u32) -> Result<Part, String> {
         Some("fan") => Kind::Fan,
         Some("burst") => Kind::Burst,
         Some("ball") => Kind::Ball,
+        Some("flock") => Kind::Flock,
         other => return Err(format!("a part of kind {other:?}")),
     };
     let picture: Vec<u32> = p.get("picture").map(numbers).unwrap_or_default().iter().map(|n| *n as u32).collect();
@@ -559,6 +586,7 @@ fn part(p: &toml::Table, most: u32) -> Result<Part, String> {
         cards,
         loops: p.get("loop").and_then(|v| v.as_bool()).unwrap_or(false),
         rays: p.get("rays").and_then(|v| v.as_array()).into_iter().flatten().map(numbers).filter(|r| r.len() == RAY).collect(),
+        flock: if kind == Kind::Flock { Some(flock::Flock::parse(p, meshes)?) } else { None },
     })
 }
 
@@ -648,6 +676,7 @@ struct Running {
     slots: [[f32; 2]; 4],
     bits: Vec<Bit>,
     chains: Vec<Chain>,
+    motes: Vec<flock::Mote>,
     trail: VecDeque<V3>,
     flick: u32,
     glow_turn: [f32; 2],
@@ -659,6 +688,8 @@ struct Running {
 /// An effect being played.
 #[derive(Clone, Debug)]
 pub struct Play {
+    /// Which it is among all those there have been, for the log.
+    id: u64,
     effect: Arc<Effect>,
     parts: Vec<Running>,
     dice: Dice,
@@ -697,7 +728,9 @@ impl Play {
     }
 
     fn still(effect: &Arc<Effect>, seed: u32) -> Play {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Play {
+            id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             effect: effect.clone(),
             parts: vec![Running::default(); effect.parts.len()],
             dice: Dice::new(seed ^ 0x5bd1),
@@ -754,6 +787,25 @@ impl Play {
                 run.stop = Some(run.age);
             }
         }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// The effect's own name in the file.
+    pub fn name(&self) -> &str {
+        &self.effect.name
+    }
+
+    /// Where it hangs.
+    pub fn at(&self) -> Option<V3> {
+        self.places.map(|p| p.at[0])
+    }
+
+    /// The particles there are of it now.
+    pub fn motes(&self) -> usize {
+        self.parts.iter().map(|r| r.motes.len()).sum()
     }
 
     pub fn finishing(&self) -> bool {
@@ -829,6 +881,7 @@ impl Play {
                     ended || (!live && gone >= part.linger)
                 }
                 Kind::Fan | Kind::Burst | Kind::Ball => !live && gone >= part.linger,
+                Kind::Flock => part.flock.as_ref().is_none_or(|f| f.step(&mut run.motes, &mut self.dice, t, dt, live, &mut run.due, at, aim, places.scale)),
             };
             run.last = at;
         }
@@ -878,6 +931,11 @@ impl Play {
                 Kind::Fan => d.fan(out),
                 Kind::Burst => d.burst(out),
                 Kind::Ball => d.ball(out),
+                Kind::Flock => {
+                    if let Some(f) = &part.flock {
+                        f.draw(&d, &run.motes, places.scale, out);
+                    }
+                }
             }
         }
         out.truncate(MOST_QUADS);
@@ -2176,7 +2234,11 @@ pub fn sort(quads: &mut [Quad], eye: V3) {
         let d = sub(c, eye);
         dot(d, d)
     };
-    quads.sort_by(|a, b| far(b).total_cmp(&far(a)));
+    // Each one's distance reckoned once: at every comparison, it was most of what the effects cost.
+    let mut order: Vec<(f32, u32)> = quads.iter().zip(0..).map(|(q, i)| (far(q), i)).collect();
+    order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let was = quads.to_vec();
+    quads.iter_mut().zip(&order).for_each(|(q, o)| *q = was[o.1 as usize]);
 }
 
 
@@ -2239,7 +2301,7 @@ pub fn library() -> Option<&'static Library> {
 mod tests {
     use super::*;
 
-    fn sheet() -> Sheet {
+    pub(super) fn sheet() -> Sheet {
         let mut b = b"VSPR".to_vec();
         let count = 3u32;
         b.extend_from_slice(&1u32.to_le_bytes());

@@ -1,7 +1,9 @@
 //! LOCAL (VICE SOULS, 14/12/2026, docs/custom/MENU.md): the one character its user picked in the launcher
 //! (`LARP_MOD_CHARACTER`, his folder's name). The menu is then made for him alone: his forms or his looks, his commands,
 //! his keys; nobody else's. Only CUSTOM BATTLE still offers every character as the opponent. Without the variable the whole
-//! menu shows (the one of those who make the mod).
+//! menu shows (the one of those who make the mod). Two names joined by `+` (`sukuna+sukunatest`, the player, 20/12: both
+//! SUKUNA in one game, to try every attack of each) make it his and the second's: one PLAY line more, the second offered in
+//! CUSTOM BATTLE as he would be in his own menu.
 //!
 //! He is played by himself a few seconds after the game has its character, once: the menu's first line gives the game's own
 //! back, and takes him again.
@@ -14,15 +16,36 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 const UNREAD: usize = usize::MAX;
 const NOBODY: usize = usize::MAX - 1;
 static WHO: AtomicUsize = AtomicUsize::new(UNREAD);
+static SECOND: AtomicUsize = AtomicUsize::new(NOBODY);
 
 /// The one chosen; none: the whole menu.
 pub fn who() -> Option<&'static Fighter> {
     let mut at = WHO.load(Ordering::Relaxed);
     if at == UNREAD {
-        at = std::env::var("LARP_MOD_CHARACTER").ok().and_then(|v| named(&v)).unwrap_or(NOBODY);
+        let names = std::env::var("LARP_MOD_CHARACTER").unwrap_or_default();
+        let mut each = names.split('+');
+        at = each.next().and_then(named).unwrap_or(NOBODY);
+        let second = each.next().and_then(named).filter(|s| *s != at && at != NOBODY).unwrap_or(NOBODY);
+        SECOND.store(second, Ordering::Relaxed);
         WHO.store(at, Ordering::Relaxed);
     }
     FIGHTERS.get(at)
+}
+
+/// The second one named with him, when two are.
+pub fn second() -> Option<&'static Fighter> {
+    who()?;
+    FIGHTERS.get(SECOND.load(Ordering::Relaxed))
+}
+
+/// The menu's title: his name, or both names.
+pub(crate) fn title() -> Option<&'static str> {
+    static BOTH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let f = who()?;
+    Some(match second() {
+        Some(g) => BOTH.get_or_init(|| format!("{} + {}", f.name, g.name)).as_str(),
+        None => f.name,
+    })
 }
 
 fn named(folder: &str) -> Option<usize> {
@@ -31,7 +54,15 @@ fn named(folder: &str) -> Option<usize> {
 
 /// Chosen by his folder's name, or nobody (the films, the tests).
 pub fn choose(folder: Option<&str>) {
+    SECOND.store(NOBODY, Ordering::Relaxed);
     WHO.store(folder.and_then(named).unwrap_or(NOBODY), Ordering::Relaxed);
+}
+
+/// Two chosen (the tests).
+#[cfg(test)]
+pub(crate) fn choose_two(first: &str, other: &str) {
+    choose(Some(first));
+    SECOND.store(named(other).unwrap_or(NOBODY), Ordering::Relaxed);
 }
 
 /// What plays him in the menu, and what says whether he is.
@@ -91,6 +122,10 @@ pub(crate) fn plays(f: &Fighter, on: bool) {
 /// The main page made for him.
 pub(crate) fn main(f: &Fighter) -> Vec<Row> {
     let mut rows = vec![Row { label: format!("PLAY {}", f.name), kind: Kind::Toggle(toggle(f)) }];
+    // The second named with him: played in his place from here (one is played at a time, `features::one_skin`).
+    if let Some(g) = second() {
+        rows.push(Row { label: format!("PLAY {}", g.name), kind: Kind::Toggle(toggle(g)) });
+    }
     let mut add = |items: &[Item]| rows.extend(items.iter().map(|i| Row { label: i.label.to_owned(), kind: i.kind }));
     match f.skin {
         Some(skin) => {
@@ -137,6 +172,8 @@ pub(crate) fn concerns(f: &Fighter, on: PageId, kind: Kind) -> bool {
         (PageId::Appearance, Kind::Setting(SettingId::GokuAura)) => f.stand.is_none(),
         (PageId::Gameplay, Kind::Toggle(ToggleId::GodMode | ToggleId::Feature(_)) | Kind::Action(ActionId::ResetAll)) => true,
         (PageId::Gameplay, Kind::Setting(SettingId::GokuStrict)) => f.at() == 0,
+        // Their files alone have them.
+        (PageId::Gameplay, Kind::Setting(SettingId::SceneCameras)) => f.stand.is_some(),
         (PageId::Gameplay, _) => engine,
         (PageId::Gojo | PageId::Sukuna, Kind::Toggle(ToggleId::GodMode | ToggleId::Feature(Feature::GojoSkin | Feature::SukunaSkin | Feature::NoRagdoll))) => false,
         (PageId::Gojo | PageId::Sukuna, Kind::Setting(_) | Kind::Page(_) | Kind::Action(ActionId::ResetAll)) => false,
@@ -185,7 +222,8 @@ pub(crate) mod tests {
             for other in FIGHTERS.iter().filter(|x| x.at() != f.at()) {
                 for p in &pages {
                     for r in rows(*p) {
-                        assert!(!r.label.contains(other.name), "{} in the menu of {}: {p:?}", r.label, f.name);
+                        // (NARUTO HOKAGE's own name says NARUTO.)
+                        assert!(!r.label.replace(f.name, "").contains(other.name), "{} in the menu of {}: {p:?}", r.label, f.name);
                         assert!(r.kind != Kind::Toggle(toggle(other)) && !matches!(r.kind, Kind::Toggle(ToggleId::Form(i)) if !f.range().contains(&(i as usize))), "{:?} in the menu of {}", r.kind, f.name);
                     }
                 }
@@ -203,8 +241,24 @@ pub(crate) mod tests {
                 who.push(label);
                 crate::battle::step(crate::battle::WHO, 1);
             }
-            assert_eq!(who, if f.draft { vec!["GOKU", "VEGETA", "JOTARO", "DIO", "GOJO", "SUKUNA"] } else { vec!["GOKU", "VEGETA", "GOJO", "SUKUNA"] }, "{}", f.name);
+            assert_eq!(who, if f.draft { vec!["GOKU", "VEGETA", "JOTARO", "DIO", "GOJO", "SUKUNA", "NARUTO", "NARUTO HOKAGE", "SASUKE", "SUKUNA (CURSED CLASH MOD)"] } else { vec!["GOKU", "VEGETA", "JOTARO", "DIO", "GOJO", "SUKUNA"] }, "{}", f.name);
         }
+        // Both SUKUNA (`sukuna+sukunatest`): each may be played from the first page, the second may be fought too.
+        choose_two("sukuna", "sukunatest");
+        assert_eq!(title(PageId::Main), "SUKUNA + SUKUNA (CURSED CLASH MOD)");
+        assert_eq!(&listed(PageId::Main)[..2], ["PLAY SUKUNA", "PLAY SUKUNA (CURSED CLASH MOD)"]);
+        let pages = reached();
+        assert!(pages.contains(&PageId::Sukuna) && pages.contains(&PageId::Commands) && pages.contains(&PageId::Battle), "{pages:?}");
+        let mut who = Vec::new();
+        for _ in 0..FIGHTERS.len() {
+            let label = crate::battle::label(crate::battle::WHO);
+            if who.contains(&label) {
+                break;
+            }
+            who.push(label);
+            crate::battle::step(crate::battle::WHO, 1);
+        }
+        assert!(who.iter().any(|w| w == "SUKUNA (CURSED CLASH MOD)") && who.iter().any(|w| w == "SUKUNA"), "{who:?}");
         choose(None);
         assert_eq!((title(PageId::Main), listed(PageId::Main)[0].as_str()), ("MENU", "CHARACTERS"));
     }

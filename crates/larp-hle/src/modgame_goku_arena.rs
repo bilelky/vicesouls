@@ -197,6 +197,11 @@ pub(crate) fn hidden() -> bool {
     fight::gone()
 }
 
+/// The camera of the source's scene, while one is asked for: where, its turn, its width.
+pub(crate) fn scene_view() -> Option<([f32; 3], [f32; 3], f32)> {
+    shot_now()
+}
+
 /// Where the two are.
 pub(crate) fn places() -> ([f32; 3], Option<[f32; 3]>) {
     (TITLE.lock().unwrap().0, rival::there())
@@ -223,15 +228,90 @@ pub(crate) fn picture(camera: [f32; 3], rotation: [f32; 3], fov: f32) -> Scene {
         scene.skeletons.push(joints);
     }
     let its = puppet();
+    let mut whose = Vec::new();
     if let Some((model, joints, turned)) = &its {
         scene.puppets.push((*model, *joints));
         scene.puppets_turned.push(turned.clone());
+        whose.push(1);
     }
-    for (model, joints, turned) in stands() {
+    for (model, joints, turned, who) in stands() {
+        whose.push(who);
         scene.puppets.push((model, joints));
         scene.puppets_turned.push(turned);
     }
+    scene.held = held(0, &whose);
     scene.props = things_now();
     scene.cards = cards_now(&scene.view(), [scene.skeletons.first(), its.as_ref().map(|r| &r.1)]);
     scene
+}
+
+/// `LARP_TEST_RUNNER=1`, with `LARP_MOD_CHARACTERS`: a folder where GOKU has a run of his own (`gk_base_run`) or none. He
+/// stands, the title walks him, runs him, has him jump as he runs, then stops him; each pass as the title's script runs it.
+#[test]
+fn one_who_has_a_run_of_his_own_is_drawn_with_it_when_the_title_runs_him() {
+    use larp_modmenu::remote;
+    /// A runtime that has nothing to say: nobody fights.
+    struct Nobody;
+    impl remote::Runtime for Nobody {
+        fn load(&self, _: u32, _: &str) -> bool {
+            true
+        }
+        fn step(&self, _: u64, bodies: &[remote::Body], _: &[remote::Target], _: &[(u32, [f32; 3])]) -> Option<Vec<remote::Answer>> {
+            Some(vec![remote::Answer::default(); bodies.len()])
+        }
+        fn spend(&self, _: remote::Cost, _: bool) -> Option<bool> {
+            None
+        }
+    }
+    static RUNS: AtomicBool = AtomicBool::new(false);
+    static JUMPS: AtomicBool = AtomicBool::new(false);
+    extern "C" fn jumping(c: *mut NativeCall) {
+        // SAFETY: the result's room is the caller's.
+        unsafe { *(*c).result = u64::from(JUMPS.load(Ordering::Relaxed)) };
+    }
+    extern "C" fn running(c: *mut NativeCall) {
+        // SAFETY: the result's room is the caller's.
+        unsafe { *(*c).result = u64::from(RUNS.load(Ordering::Relaxed)) };
+    }
+    if std::env::var_os("LARP_TEST_RUNNER").is_none() {
+        return;
+    }
+    remote::install(&Nobody);
+    enter(0, &[], None, |_, _| 0.0);
+    battle::set_on(false);
+    NATIVE_AT[N_RUNNING].store(running as *const () as usize, Ordering::Relaxed);
+    NATIVE_AT[N_IS_JUMPING].store(jumping as *const () as usize, Ordering::Relaxed);
+    // His nodes are read on a thread of their own.
+    (0..200).take_while(|_| features::goku_nodes().is_none()).for_each(|_| std::thread::sleep(std::time::Duration::from_millis(20)));
+    assert!(features::goku_nodes().is_some() && larp_modmenu::forms::form(0).is_some(), "his files are not in that folder");
+    let has = clips::there("gk_base_run");
+    let mut now = 1_000;
+    // So many passes at this speed, jumping at `up` from the first: what was drawn at each.
+    let mut go = |passes: u32, speed: f32, up: f32| -> Vec<String> {
+        RUNS.store(speed > 2.0, Ordering::Relaxed);
+        (0..passes)
+            .map(|i| {
+                now += 16;
+                let t = i as f32 * 0.016;
+                let mut at = TITLE.lock().unwrap();
+                (at.0[1], at.0[2]) = (at.0[1] + speed * 0.016, 1.0 + (up * t - 4.9 * t * t).max(0.0));
+                drop(at);
+                JUMPS.store(up > 0.0 && t < 0.4, Ordering::Relaxed);
+                pass(now);
+                clips::HIS.name().unwrap_or_default()
+            })
+            .collect()
+    };
+    let last = |v: &[String]| v.last().unwrap().clone();
+    assert_eq!(last(&go(60, 0.0, 0.0)), "gk_base_guard");
+    let walk = go(60, 1.5, 0.0);
+    assert_eq!(last(&walk), "", "the title's own walk");
+    let run = go(120, 5.0, 0.0);
+    let (its, leap, again, stop) = (if has { "gk_base_run" } else { "" }, go(50, 5.0, 4.0), go(60, 5.0, 0.0), go(60, 0.0, 0.0));
+    eprintln!("run {has}: drawn {} passes of 120; then {:?}", run.iter().filter(|n| n.ends_with("_run")).count(), leap.iter().fold(Vec::<&String>::new(), |mut v, n| { if v.last() != Some(&n) { v.push(n) } v }));
+    assert!(run[30..].iter().all(|n| n == its), "{run:?}");
+    assert!(leap.iter().any(|n| n == "gk_base_jump_loop"), "{leap:?}");
+    assert!(last(&again) == its && last(&stop) == "gk_base_guard" && !walk.iter().any(|n| n.ends_with("_run")), "{again:?} {stop:?}");
+    [N_RUNNING, N_IS_JUMPING].iter().for_each(|n| NATIVE_AT[*n].store(0, Ordering::Relaxed));
+    leave(now + 16);
 }

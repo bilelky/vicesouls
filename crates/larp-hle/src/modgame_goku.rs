@@ -50,6 +50,28 @@ const FLIGHT_LEAST: f32 = 0.15;
 const TAKE_OFF: (f32, f32) = (3.0, 11.0);
 const LANDS: f32 = 20.0;
 
+/// The teleport to the reticle (L2 + left, the player, 19/12): gone where he is, there at once where the white mark in the
+/// middle of the screen points, with the player's sound; nothing met within reach, where the view points (GOJO's TELEPORT).
+/// The vanish and the coming back are his form's own, as INSTANT TRANSMISSION's.
+fn blink(c0: u64, c1: u64, form: usize, now: u64) {
+    let Some(from) = position_of(c0, c1) else { return };
+    let aimed = reticle_spot(c0, c1, 150.0);
+    let to = aimed.unwrap_or_else(|| gojo_teleport_to(c0, c1, from));
+    let way = norm3([to[0] - from[0], to[1] - from[1], 0.0]);
+    let front = if way.iter().all(|c| c.is_finite()) { way } else { [0.0, 1.0, 0.0] };
+    fight::leaves(from, front, form, now);
+    {
+        let mut flight = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        if flight.on {
+            flight.at = to;
+        }
+    }
+    put_mover(c0, c1, to);
+    fight::comes(form, to, front, now);
+    blink_heard();
+    tracing::info!(?from, ?to, aimed = aimed.is_some(), far_m = len3(sub3(to, from)), "mod menu: GOKU, TELEPORT to the reticle");
+}
+
 /// What moves for him put at `p`: himself exactly there, a vehicle as the title does.
 fn put_mover(c0: u64, c1: u64, p: [f32; 3]) {
     let mover = gojo_mover(c0, c1);
@@ -79,6 +101,9 @@ struct Ball {
     burst: &'static str,
     /// A thing of his (`larp_modmenu::held`) in its place, with nothing that glows.
     thing: Option<u32>,
+    /// What his character's own source shows of it while it flies (`<style>_shot_<shot>`, `cards::shot`), in place of a
+    /// ball of ki; its burst is `<style>_burst_<shot>`.
+    look: Option<&'static str>,
 }
 
 /// GOJO's and SUKUNA's looks in a fight of the runtime's.
@@ -88,6 +113,29 @@ mod curse;
 #[path = "modgame_goku_cards.rs"]
 mod cards;
 pub(super) use cards::now as cards_now;
+
+/// The ultimate SUKUNA (the player, 20/12): those of his own techniques (modgame.rs) that are SUKUNA (CURSED CLASH MOD)'s say
+/// that fighter's lines and show his game's effects, from his files (`characters\sukunatest`): his first form, when there.
+fn cc_form() -> Option<usize> {
+    fighters::FORMS.iter().position(|f| f.key == "sukunatest").filter(|i| larp_modmenu::features::form_there(*i))
+}
+
+/// One of his sounds (`sounds.toml`), heard now.
+pub(super) fn cc_sound(role: &str) {
+    if let Some(form) = cc_form() {
+        moment(role, form);
+    }
+}
+
+/// One of his effects held at `at` as long as it is asked for at each pass; whether it is one of his.
+pub(super) fn cc_hold(key: u64, name: &str, at: [f32; 3], aim: [f32; 3], now: u64) -> bool {
+    cc_form().is_some() && cards::hold(key, name, cards::Hold::Point, at, None, aim, 1.0, now)
+}
+
+/// That effect let go: it ends as its file has it.
+pub(super) fn cc_release(key: u64) {
+    cards::release(key);
+}
 pub(super) use fight::{gone, morphs_now};
 use larp_modmenu::remote::React;
 use larp_modmenu::vfx::Event;
@@ -95,6 +143,8 @@ use larp_modmenu::vfx::Event;
 /// The fight the combat runtime runs (blows, ki shots), in a file of its own.
 #[path = "modgame_goku_fight.rs"]
 mod fight;
+#[path = "modgame_goku_measure.rs"]
+mod measure;
 /// Where he is put: on the ground he stands on, or where he flies.
 #[path = "modgame_goku_ground.rs"]
 mod ground;
@@ -108,14 +158,30 @@ pub(super) use rival::puppet;
 /// Their Stands, and time stopped.
 #[path = "modgame_goku_stand.rs"]
 mod stand;
-/// The bodies the two who fight are followed by: their Stands, those they have called.
-pub(super) fn stands() -> Vec<(u32, larp_modmenu::clips::Skeleton, Option<larp_modmenu::scene::Turned>)> {
+#[path = "modgame_goku_shots.rs"]
+mod shots;
+/// NARUTO's doubles beside his own movements.
+#[path = "modgame_goku_doubles.rs"]
+mod doubles;
+/// The bodies the two who fight are followed by: their Stands, those they have called, their doubles.
+pub(super) fn stands() -> Vec<(u32, larp_modmenu::clips::Skeleton, Option<larp_modmenu::scene::Turned>, usize)> {
     let mut all = stand::puppets();
     all.extend(called::puppets());
+    all.extend(doubles::puppets());
     all
+}
+/// Those of the two fighters' that a scene draws, the one he fights first if it is there: which of them time holds
+/// ([`Scene::held`](larp_modmenu::scene::Scene)), `first` of its puppets being the first of these.
+pub(super) fn held(first: usize, whose: &[usize]) -> u32 {
+    let Some(who) = stop::holds() else { return 0 };
+    let its = whose.iter().enumerate().filter(|x| *x.1 == who).map(|(i, _)| 1u32.checked_shl((first + i + 1) as u32).unwrap_or(0)).sum::<u32>();
+    its | u32::from(who == 0)
 }
 #[path = "modgame_goku_called.rs"]
 mod called;
+/// What a blow leaves on somebody for a while.
+#[path = "modgame_goku_marks.rs"]
+mod marks;
 /// What they hold and throw.
 #[path = "modgame_goku_things.rs"]
 mod things;
@@ -143,11 +209,11 @@ mod lock;
 /// What he is heard by.
 #[path = "modgame_goku_sound.rs"]
 mod sound;
-use sound::{charge_heard, charge_quiet, due, goku_loop, goku_loop_stop, goku_sfx, goku_sound, loop_step, moment, sound_or};
+use sound::{blink_heard, charge_heard, charge_quiet, due, goku_loop, goku_loop_stop, goku_sfx, goku_sound, hum, hum_step, loop_step, moment, sound_or};
 
 /// The KI BLAST's ball, its burst at the hand and its sound.
 fn ki_blast_leaves(t: &mut Goku, from: [f32; 3], way: [f32; 3], now: u64, colour: [f32; 3], looks: &FormFx) {
-    t.balls.push(Ball { at: from, way, speed: 55.0, radius: 0.32, colour, born: now, life: 2_500, kind: 0, fx: looks.ball, fx_scale: 0.9, key: ball_key(), burst: looks.burst, thing: None });
+    t.balls.push(Ball { at: from, way, speed: 55.0, radius: 0.32, colour, born: now, life: 2_500, kind: 0, fx: looks.ball, fx_scale: 0.9, key: ball_key(), burst: looks.burst, thing: None, look: None });
     fx::play(looks.burst, Place::facing(from, way).scaled(0.18).slowed(0.04), now);
     sound_or("ki_shot", larp_modmenu::features::goku_form(), || goku_sfx("dz_enrgb"));
 }
@@ -560,8 +626,8 @@ fn kick_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64, was: u64) ->
                 continue;
             }
             t.hit.push(h);
-            if cards::own(form).is_some() {
-                cards::struck(remote::React::Launch, 1.0, true, [p[0], p[1], p[2] + 0.3], t.front);
+            if cards::own(form).is_some() || cards::has(form, "hit1") {
+                cards::struck(form, remote::React::Launch, 1.0, true, [p[0], p[1], p[2] + 0.3], t.front);
             } else {
                 fx::play(looks.punch_end, Place::facing([p[0], p[1], p[2] + 0.3], t.front).scaled(0.5).slowed(0.1), now);
             }
@@ -867,6 +933,10 @@ pub(super) fn layer_ready(c0: u64, c1: u64, now: u64) {
 
 /// FLIGHT asked: off the ground, or down to it; asked again on the way down, he stays up there.
 fn flight_asked(c0: u64, c1: u64, now: u64) {
+    if !larp_modmenu::forms::can(larp_modmenu::features::goku_form()).flight && flight_at().is_none() {
+        tracing::info!("mod menu: FLIGHT asked by one who does not fly");
+        return;
+    }
     larp_modmenu::controls::stop_fast("the flight asked");
     let on = {
         let mut f = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
@@ -1038,8 +1108,10 @@ fn flight_switch(on: bool, c0: u64, c1: u64, now: u64) {
         });
         // Off the ground: the dust and the stones thrown up where he stood.
         let ground = [p[0], p[1], p[2] - 0.95];
-        fx::play("goku_crush", fx_at(ground, 0.24, 0.25).strong(0.45), now);
-        fx::play("S_GR1", fx_at(ground, 0.25, 0.1), now);
+        if !fighters::of(form).unmixed() {
+            fx::play("goku_crush", fx_at(ground, 0.24, 0.25).strong(0.45), now);
+            fx::play("S_GR1", fx_at(ground, 0.25, 0.1), now);
+        }
         tracing::info!(at = ?f.at, "mod menu: GOKU, FLIGHT on");
     } else {
         lock::frozen((c0, c1), false);
@@ -1051,9 +1123,11 @@ fn flight_switch(on: bool, c0: u64, c1: u64, now: u64) {
             ground::set_down(c0, c1, "landed");
             // The landing: the ground cracked, stones and dust (the mod's G_CRACK_FX, GOKU_STONE, GOKU_CRUSH).
             let ground = [p[0], p[1], g + 0.05];
-            fx::play("g_crack_fx", Place { axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], ..fx_at(ground, 0.5, 0.0) }, now);
-            fx::play("goku_stone", fx_at(ground, 0.35, 0.3), now);
-            fx::play("goku_crush", fx_at(ground, 0.24, 0.25).strong(0.45), now);
+            if !fighters::of(form).unmixed() {
+                fx::play("g_crack_fx", Place { axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], ..fx_at(ground, 0.5, 0.0) }, now);
+                fx::play("goku_stone", fx_at(ground, 0.35, 0.3), now);
+                fx::play("goku_crush", fx_at(ground, 0.24, 0.25).strong(0.45), now);
+            }
             sound_or("landing", form, || goku_sfx("dz_groundsmash"));
         }
         let own = larp_modmenu::forms::form(form).map(|f| format!("gk_{}_land", f.style)).filter(|n| larp_modmenu::clips::clip(n).is_some());
@@ -1125,7 +1199,11 @@ fn flight_step(c0: u64, c1: u64, now: u64, technique: bool) {
     f.last = now;
     let (lx, ly, up) = larp_modmenu::features::noclip_sticks();
     let (kx, ky, kz) = larp_modmenu::features::move_keys();
-    let (mx, my, mz) = ((lx + kx).clamp(-2.5, 2.5), (ly + ky).clamp(-2.5, 2.5), (up + kz).clamp(-2.5, 2.5));
+    let (mx, my, mut mz) = ((lx + kx).clamp(-2.5, 2.5), (ly + ky).clamp(-2.5, 2.5), (up + kz).clamp(-2.5, 2.5));
+    // One who does not fly was left up there by a scene or a dash: he comes down.
+    if !larp_modmenu::forms::can(larp_modmenu::features::goku_form()).flight {
+        (f.down, f.rise, mz) = (true, 0.0, mz.min(0.0));
+    }
     // The camera shown (the player, 12/12: the game's own gameplay camera, read before, stayed where the flight began
     // while he turned his view; he kept flying the first way).
     let (dx, dy, dz) = shown_view().map_or_else(
@@ -1262,6 +1340,13 @@ fn flight_step(c0: u64, c1: u64, now: u64, technique: bool) {
 /// the form lasts, grown while he charges (`strong` 0 to 1.8); the base form shows one only while charging, white.
 /// SUPER SAIYAN 2 and 3 keep their lightning.
 fn aura_step(bits: &mut Vec<SukunaBit>, at: [f32; 3], form: usize, now: u64, strong: f32) {
+    // The Dragon Ball mod's aura is GOKU's and VEGETA's alone (the player, 18/12: NARUTO had it while he charged and
+    // changed form, lime green in BARYON MODE). The others show what their own files have, nothing over it.
+    if fighters::of(form).unmixed() {
+        fx::release(FX_AURA);
+        fx::release(FX_FLAMES);
+        return;
+    }
     if cards::own(form).is_some() {
         fx::release(FX_AURA);
         fx::release(FX_FLAMES);
@@ -1357,7 +1442,7 @@ fn ball_lands(t: &mut Goku, b: &Ball, at: [f32; 3], c0: u64, c1: u64, now: u64) 
         t.done |= 1 << 20;
         t.tick = now;
         fx::release(b.key);
-        t.balls.push(Ball { at, way: [0.0; 3], speed: 0.0, radius: b.radius, colour: b.colour, born: now, life: 1_600, kind: 2, fx: "big_bang1", fx_scale: 2.5, key: ball_key(), burst: "", thing: None });
+        t.balls.push(Ball { at, way: [0.0; 3], speed: 0.0, radius: b.radius, colour: b.colour, born: now, life: 1_600, kind: 2, fx: "big_bang1", fx_scale: 2.5, key: ball_key(), burst: "", thing: None, look: None });
         // The mod's BIG BANG blast: its white light swelling, its sphere, the fire and smoke, the ground torn up.
         fx::play("big_bang", fx_at(at, 0.3, 0.06), now);
         fx::play("KIKEYEXPLOSE1", fx_at(at, 7.0, 0.5), now);
@@ -1631,7 +1716,9 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
         tracing::info!(costs, "mod menu: GOKU, costs");
     }
     loop_step(now);
+    hum_step(now);
     if !skin {
+        shots::giant((c0, c1), 1.0, now);
         if WAS_ON.swap(false, Ordering::Relaxed) {
             flight_switch(false, c0, c1, now);
             fight::end(c0, c1, now);
@@ -1651,6 +1738,7 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
     }
     WAS_ON.store(true, Ordering::Relaxed);
     layer_ready(c0, c1, now);
+    shots::giant((c0, c1), larp_modmenu::features::goku_nodes().map_or(1.0, |n| n.size), now);
     let form = larp_modmenu::features::goku_form();
     let mut slot = GOKU.lock().unwrap_or_else(|e| e.into_inner());
     // FLIGHT asked during a technique is kept for its end (it was dropped: he thought he was stuck in the air).
@@ -1679,6 +1767,13 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
             }
         }
         tracing::info!("mod menu: GOKU, POWER DOWN");
+    }
+    if fun & 1u64 << F::GokuBlink as u32 != 0 {
+        if slot.is_none() {
+            blink(c0, c1, form, now);
+        } else {
+            tracing::info!(during = ?slot.as_ref().map(|t| t.kind), "mod menu: GOKU, TELEPORT refused: a technique of his runs");
+        }
     }
     const KINDS: [F; 10] = [
         F::GokuKiBlast, F::GokuKiBarrage, F::GokuKiai, F::GokuKamehameha, F::GokuSuperKamehameha, F::GokuInstantKamehameha, F::GokuSpiritBomb, F::GokuTransform,
@@ -1766,9 +1861,9 @@ pub(super) fn goku_step(fun: u64, c0: u64, c1: u64) {
     }
     all.append(&mut orbs);
     if let Some((eye, _)) = shown_view() {
-        stop::shapes([eye.0, eye.1, eye.2], now, &mut all);
         great::shapes([eye.0, eye.1, eye.2], now, &mut all);
     }
+    stop::shapes(now, &mut all);
     *GOKU_ORBS.lock().unwrap_or_else(|e| e.into_inner()) = all;
 }
 
@@ -2039,7 +2134,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 let from = hand_point(t, right);
                 let spread = [(sukuna_random() - 0.5) * 0.08, (sukuna_random() - 0.5) * 0.08, (sukuna_random() - 0.5) * 0.05];
                 let way = norm3(add3(aim_way(c0, c1, from, t.view), spread, 1.0));
-                t.balls.push(Ball { at: from, way, speed: 60.0, radius: 0.28, colour: ki, born: now, life: 2_500, kind: 0, fx: looks.ball, fx_scale: 0.75, key: ball_key(), burst: looks.burst, thing: None });
+                t.balls.push(Ball { at: from, way, speed: 60.0, radius: 0.28, colour: ki, born: now, life: 2_500, kind: 0, fx: looks.ball, fx_scale: 0.75, key: ball_key(), burst: looks.burst, thing: None, look: None });
                 if k % 2 == 0 {
                     fx::play(looks.burst, Place::facing(from, way).scaled(0.09).slowed(0.04), now);
                 }
@@ -2232,7 +2327,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 let target = gojo_aim_point(c0, c1, 200.0).unwrap_or_else(|| add3(t.from, t.view, 60.0));
                 let way = norm3(sub3(target, centre));
                 let way = if way.iter().all(|c| c.is_finite()) { way } else { t.view };
-                t.balls.push(Ball { at: centre, way, speed: 22.0, radius: 12.0, colour, born: now, life: 8_000, kind: 1, fx: "Spiritbomb", fx_scale: 0.26, key: ball_key(), burst: "", thing: None });
+                t.balls.push(Ball { at: centre, way, speed: 22.0, radius: 12.0, colour, born: now, life: 8_000, kind: 1, fx: "Spiritbomb", fx_scale: 0.26, key: ball_key(), burst: "", thing: None, look: None });
                 fx::release(FX_GATHER);
                 fx::release(FX_CHARGE);
                 // The throw: on the ground the arms brought down and forward, the legs still.
@@ -2245,7 +2340,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 let radius = 0.5 + 11.5 * k;
                 // The mod's SPIRIT BOMB sprite (a hundred metres in its file) at the ball's size.
                 fx::hold(FX_CHARGE, "Spiritbomb", fx_at(over(t, k), radius * 0.022, 0.0), now);
-                t.balls.push(Ball { at: over(t, k), way: [0.0; 3], speed: 0.0, radius, colour, born: now, life: 10_000, kind: 3, fx: "", fx_scale: 0.0, key: 0, burst: "", thing: None });
+                t.balls.push(Ball { at: over(t, k), way: [0.0; 3], speed: 0.0, radius, colour, born: now, life: 10_000, kind: 3, fx: "", fx_scale: 0.0, key: 0, burst: "", thing: None, look: None });
             } else {
                 t.balls.retain(|b| b.kind != 3);
             }
@@ -2257,6 +2352,9 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
             let to = t.to_form;
             let new = fighters::form(to);
             let long = new.long;
+            // The Dragon Ball mod's show (aura, stones, lightning, flash, torn ground) is GOKU's and VEGETA's alone: the
+            // others change form with their own movement, its effects and their own voice (the player, 18/12).
+            let dbz = !fighters::of(to).unmixed();
             let change = if long { 3_200u64 } else { 1_700u64 };
             let colour = new.colour;
             if once(t, 8, TURN_START_MS) && age < change {
@@ -2267,7 +2365,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 // god forms, MIGATTE's theme for Ultra Instinct (on the loop channel, it goes on after).
                 if moment("transform_start", form) {
                     moment("transform_cry", form);
-                } else {
+                } else if dbz {
                     match new.light {
                         _ if long && !new.always => goku_sound("dz_gttrans"),
                         Light::Gold => goku_sound("dz_ssjtransf"),
@@ -2281,7 +2379,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 let mut a = std::mem::take(&mut t.bits);
                 aura_step(&mut a, t.from, to, now, 0.6 + 1.2 * k);
                 t.bits = a;
-                if now / 450 != now.saturating_sub(34) / 450 {
+                if dbz && now / 450 != now.saturating_sub(34) / 450 {
                     // The ground breaking under the power: stones and dust rising.
                     let ground = [t.from[0], t.from[1], t.from[2] - 0.95];
                     fx::play("goku_stone", fx_at(ground, 0.35 + 0.3 * k, 0.2), now);
@@ -2291,12 +2389,12 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 if turn {
                     cards::hold(cards::TURN, if matches!(new.key, "ssj" | "vssj") { "turn_ssj" } else { "turn" }, cards::Hold::Body, t.from, None, [0.0, 1.0, 0.0], 1.0, now);
                 }
-                if !turn && sukuna_random() < 0.35 {
+                if dbz && !turn && sukuna_random() < 0.35 {
                     let a = sukuna_random() * std::f32::consts::TAU;
                     let p = [t.from[0] + a.cos() * 0.6, t.from[1] + a.sin() * 0.6, t.from[2] + (sukuna_random() - 0.3) * 1.5];
                     t.bits.push(SukunaBit { roll: sukuna_random() * std::f32::consts::TAU, ..sbit("lightning6", p, 0.8, [1.0; 3], 4.0, now, 90) });
                 }
-                if !turn && sukuna_random() < 0.5 {
+                if dbz && !turn && sukuna_random() < 0.5 {
                     let a = sukuna_random() * std::f32::consts::TAU;
                     let r = 1.0 + sukuna_random() * 4.0;
                     let p = [t.from[0] + a.cos() * r, t.from[1] + a.sin() * r, t.from[2] - 0.9];
@@ -2309,15 +2407,17 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 turns(to, "transform_end", now, false, 100);
                 let c = t.from;
                 let turn = cards::own(to).is_some();
-                sukuna_veil(&mut t.bits, [1.0, 1.0, 0.95], if turn { 0.4 } else { 1.4 }, false, now);
+                if dbz {
+                    sukuna_veil(&mut t.bits, [1.0, 1.0, 0.95], if turn { 0.4 } else { 1.4 }, false, now);
+                }
                 // The burst of the new form: the mod's white flash (S_S), its ring on the ground, the ground torn up.
                 if turn {
                     cards::signal(cards::TURN, Event::Fire);
                     cards::signal(cards::TURN, Event::Stop);
-                } else {
+                } else if dbz {
                     fx::play("S_S", fx_at(c, 0.24, 0.05).strong(0.5).tinted([colour[0].max(0.6), colour[1].max(0.6), colour[2].max(0.6)]), now);
                 }
-                if let Some(g) = ground_below(c[0], c[1], c[2] + 1.0) {
+                if let Some(g) = ground_below(c[0], c[1], c[2] + 1.0).filter(|_| dbz) {
                     let ground = [c[0], c[1], g + 0.05];
                     fx::play("S_GR1", fx_at(ground, 0.6, 0.1), now);
                     fx::play("goku_crush", fx_at(ground, 0.42, 0.3).strong(0.45), now);
@@ -2326,7 +2426,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 }
                 if moment("transform_done", to) {
                     moment("transform_line", to);
-                } else {
+                } else if dbz {
                     goku_sfx("dz_groundsmash");
                 }
                 for (h, p, vehicle) in gojo_targets(c0, c1, c, 9.0, 16) {
@@ -2338,7 +2438,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                     }
                 }
                 // The aura's hum after (Ultra Instinct's theme already plays).
-                if !new.always && !larp_modmenu::sounds::wanted() {
+                if dbz && !new.always && !larp_modmenu::sounds::wanted() {
                     goku_loop("dz_ssjaura", 4_300, now);
                 }
                 tracing::info!(form = to, name = new.name, "mod menu: GOKU, transformed");
@@ -2379,7 +2479,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 };
                 if bt3 {
                     fight::out_of_sight(0);
-                    fight::lines(to, t.front, now);
+                    fight::comes(form, to, t.front, now);
                 } else {
                     // The mod's GOKU_TELE flicker where he leaves and where he comes.
                     for p in [from, to] {
@@ -2479,7 +2579,7 @@ fn technique_step(t: &mut Goku, form: usize, c0: u64, c1: u64, now: u64) -> bool
                 let from = hand_point(t, true);
                 let way = norm3(sub3([p[0], p[1], p[2] + 0.2], from));
                 if way.iter().all(|c| c.is_finite()) {
-                    t.balls.push(Ball { at: from, way, speed: 55.0, radius: 0.32, colour: ki, born: now, life: 2_000, kind: 0, fx: looks.ball, fx_scale: 0.8, key: ball_key(), burst: looks.burst, thing: None });
+                    t.balls.push(Ball { at: from, way, speed: 55.0, radius: 0.32, colour: ki, born: now, life: 2_000, kind: 0, fx: looks.ball, fx_scale: 0.8, key: ball_key(), burst: looks.burst, thing: None, look: None });
                     sound_or("ki_shot", form, || goku_sfx("dz_enrgb"));
                 }
             }

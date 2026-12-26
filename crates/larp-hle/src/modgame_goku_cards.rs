@@ -5,6 +5,7 @@
 use super::*;
 use larp_modmenu::clips::{self, Skeleton};
 use larp_modmenu::fighters::{self, FORMS};
+use larp_modmenu::vfx::ledger::{Ledger, Of, TRAILS};
 use larp_modmenu::vfx::{self, Arcs, Aura, Body, Event, Places, Play, View};
 use std::sync::OnceLock;
 
@@ -80,6 +81,11 @@ struct Stage {
     /// The most squares, for the log.
     most: usize,
     said: u64,
+    /// What the movements themselves let out (docs/custom/STORM_EFFECTS.md).
+    wakes: vfx::Wakes,
+    /// What each of them was seen to be, for the log; when they were last written together.
+    ledger: Ledger,
+    summed: u64,
 }
 
 static STAGE: std::sync::Mutex<Option<Stage>> = std::sync::Mutex::new(None);
@@ -209,6 +215,45 @@ pub(super) fn there(name: &str) -> bool {
     larp_modmenu::features::bt3_effects() && vfx::library().is_some_and(|l| l.effect(name).is_some())
 }
 
+/// The name of `what` among the effects of `form`'s own character (a Storm fighter's: docs/custom/STORM_EFFECTS.md).
+fn named(form: usize, what: &str) -> Option<String> {
+    let name = format!("{}_{what}", larp_modmenu::forms::form(form)?.style);
+    there(&name).then_some(name)
+}
+
+/// What `shot` of `form` is while it flies, where its character has its own (`<style>_shot_<shot>`): asked as it leaves.
+pub(super) fn shot(form: usize, shot: &str) -> Option<&'static str> {
+    // Each name made once: a few, those of the shots of the movesets.
+    static MADE: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let name = named(form, &format!("shot_{shot}"))?;
+    let mut made = MADE.lock().ok()?;
+    if let Some(n) = made.iter().find(|n| **n == name) {
+        return Some(n);
+    }
+    let n: &'static str = Box::leak(name.into_boxed_str());
+    made.push(n);
+    Some(n)
+}
+
+/// Whether that character has `what` of its own.
+pub(super) fn has(form: usize, what: &str) -> bool {
+    named(form, what).is_some()
+}
+
+/// `what` of `form`'s own character, once, whole, at `at`; whether it has one.
+pub(super) fn its(form: usize, what: &str, at: [f32; 3], aim: [f32; 3], seconds: f32) -> bool {
+    sized(form, what, at, aim, 1.0, seconds)
+}
+
+/// `what` of `form`'s own character, once, whole, `scale` times as large, at `at`; whether it has one.
+pub(super) fn sized(form: usize, what: &str, at: [f32; 3], aim: [f32; 3], scale: f32, seconds: f32) -> bool {
+    let name = named(form, what);
+    if let Some(name) = &name {
+        burst(name, Event::Start, at, aim, scale, seconds);
+    }
+    name.is_some()
+}
+
 /// What `event` begins in `name`, once, at `at`.
 pub(super) fn burst(name: &str, event: Event, at: [f32; 3], aim: [f32; 3], scale: f32, seconds: f32) {
     stage(|s| {
@@ -232,7 +277,17 @@ pub(super) fn on_body(name: &str, who: usize, at: [f32; 3], seconds: f32) {
 
 /// A blow that met someone: which of the file's impacts, after the numbers of his blows there (docs/custom/BT3_EFFETS.md).
 /// `level`: how charged the blow was (0 to 1); `last`: the one that ends a chain.
-pub(super) fn struck(react: remote::React, level: f32, last: bool, at: [f32; 3], way: [f32; 3]) {
+pub(super) fn struck(form: usize, react: remote::React, level: f32, last: bool, at: [f32; 3], way: [f32; 3]) {
+    // A Storm fighter's: the blows of a chain have one, those that send away the other, whatever the charge.
+    let own = match react {
+        remote::React::Stagger => "hit1",
+        remote::React::Launch => "hit2",
+        remote::React::Lift | remote::React::Slam => "hit3",
+        remote::React::Bind | remote::React::None => return,
+    };
+    if its(form, own, at, way, 0.6) {
+        return;
+    }
     let (name, event) = impact(react, level, last);
     burst(name, event, at, way, 1.0, 0.5);
 }
@@ -244,7 +299,7 @@ fn impact(react: remote::React, level: f32, last: bool) -> (&'static str, Event)
         remote::React::Lift => ("hit3", Event::Fire),
         remote::React::Slam => ("hit3", Event::Stop),
         // A bond strikes nobody: the light of the hand that holds him is the technique's own.
-        remote::React::Bind => ("", Event::Start),
+        remote::React::Bind | remote::React::None => ("", Event::Start),
     }
 }
 
@@ -274,8 +329,22 @@ pub(super) fn aura(who: usize, form: usize, lit: bool, level: f32, peak: bool, d
 
 /// All of it gone at once.
 pub(super) fn clear() {
+    summed("put away");
     *STAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
+
+/// Every effect there has been since the last time, written together.
+pub(super) fn summed(why: &str) {
+    let now = waypoint_clock();
+    if let Some(s) = STAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        s.ledger.close(now, why == "put away");
+        s.ledger.sums(why);
+        s.summed = now;
+    }
+}
+
+/// How often the effects are written together when no battle ends.
+const SUMMED_MS: u64 = 120_000;
 
 /// Between his two palms.
 fn palms(joints: &Skeleton) -> Option<[f32; 3]> {
@@ -288,6 +357,11 @@ fn palms(joints: &Skeleton) -> Option<[f32; 3]> {
 /// other fighter).
 pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Vec<vfx::Quad> {
     let mut slot = STAGE.lock().unwrap_or_else(|e| e.into_inner());
+    // What a movement lets out asks for nothing: without this, nothing of it was seen before the first blow landed, of
+    // whoever has no aura of his own (NARUTO, his ball, 17/12; JOTARO and DIO too).
+    if slot.is_none() && larp_modmenu::features::bt3_effects() && joints.iter().any(|j| j.is_some()) {
+        *slot = Some(Stage::default());
+    }
     let Some(s) = slot.as_mut() else { return Vec::new() };
     let _timed = perf::time(perf::Part::Effects);
     let now = waypoint_clock();
@@ -296,8 +370,15 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
     let pelvis = joints.map(|j| j.map(|j| j[0]).filter(|p| p.iter().all(|v| v.is_finite())));
     let hands = joints.map(|j| j.and_then(palms));
     let Some(library) = vfx::library() else { return quads };
+    let does = [clips::HIS.moment(now), clips::RIVAL.moment(now)];
+    let stands = stand::bearers();
+    let sent = doubles::sent_bearers();
+    // For the log: whose it is, what he does, the middle of each body.
+    let doing = |who: usize| does[who].as_ref().map_or(("", 0.0), |(clip, ms, _)| (&**clip, *ms));
+    let middle = |body: usize| if body < 2 { pelvis[body] } else { stands.iter().find(|s| 2 + s.0 == body).map(|s| s.4[0]) };
+    let full = |q: &Vec<vfx::Quad>| q.len() >= vfx::MOST_QUADS;
 
-    for (lit, b) in s.lit.iter_mut().zip(joints.map(|j| j.and_then(Body::of))) {
+    for (who, (lit, b)) in s.lit.iter_mut().zip(joints.map(|j| j.and_then(Body::of))).enumerate() {
         let w = &lit.wish;
         let alive = now.saturating_sub(w.seen) < FORGOTTEN_MS && larp_modmenu::features::bt3_effects();
         let Some(b) = &b else { continue };
@@ -312,6 +393,8 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
                 let before = quads.len();
                 a.draw(view, 1.0, 1.0, &mut quads);
                 vfx::dim(&mut quads[before..], larp_modmenu::prefs::aura());
+                let of = Of { id: TRAILS >> 1 | who as u64, name: "aura", body: who, clip: "", ms: 0.0, on: "body", at: pelvis[who], motes: 0, full: full(&quads) };
+                s.ledger.note(&of, &quads[before..], pelvis[who], view.eye, now);
             }
         }
         if lit.arcs.is_none() && alive && w.bolts {
@@ -346,6 +429,13 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
         if h.key & !RIVAL == RECHARGE {
             vfx::dim(&mut quads[before..], larp_modmenu::prefs::aura().powf(vfx::GATHERED));
         }
+        let (clip, ms) = doing(who);
+        let on = match h.hold {
+            Hold::Body => "body",
+            Hold::Hands => "hands",
+            Hold::Point => "point",
+        };
+        s.ledger.note(&Of { id: h.play.id(), name: h.play.name(), body: who, clip, ms, on, at: h.play.at(), motes: h.play.motes(), full: full(&quads) }, &quads[before..], pelvis[who], view.eye, now);
     }
     s.held.retain(|h| !h.play.done());
     for (play, hold, places, who) in &mut s.loose {
@@ -355,16 +445,45 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
             places.at = [p; vfx::NODES];
         }
         play.step(dt, places);
+        let before = quads.len();
         play.draw(view, &mut quads);
+        let (clip, ms) = doing(*who);
+        s.ledger.note(&Of { id: play.id(), name: play.name(), body: *who, clip, ms, on: if *hold == Hold::Body { "body" } else { "burst" }, at: play.at(), motes: play.motes(), full: full(&quads) }, &quads[before..], pelvis[*who], view.eye, now);
     }
     s.loose.retain(|l| !l.0.done());
+    if larp_modmenu::features::bt3_effects() {
+        let heading = f32::from_bits(SUKUNA_FRONT.load(Ordering::Relaxed)).to_radians();
+        let fronts = [heading.is_finite().then(|| [-heading.sin(), heading.cos()]), rival::front()];
+        let mut all: Vec<vfx::Bearer> = Vec::with_capacity(4);
+        for (id, ((joints, front), does)) in joints.iter().zip(fronts).zip(&does).enumerate() {
+            if let (Some(joints), Some(front), Some((clip, ms, ended))) = (joints, front, does) {
+                all.push(vfx::Bearer { id, clip, ms: *ms, ended: *ended, joints, front });
+            }
+        }
+        all.extend(stands.iter().map(|(who, clip, ms, ended, joints, front)| vfx::Bearer { id: 2 + who, clip, ms: *ms, ended: *ended, joints, front: *front }));
+        // The doubles sent off: what their movements let out (the Rasengan they carry), on them.
+        all.extend(sent.iter().map(|(id, clip, ms, ended, joints, front)| vfx::Bearer { id: *id, clip, ms: *ms, ended: *ended, joints, front: *front }));
+        s.wakes.step(library, &all, dt);
+        let ledger = &mut s.ledger;
+        s.wakes.draw_told(view, &mut quads, &mut |of, its| ledger.note(of, its, middle(of.body), view.eye, now));
+    }
+    s.ledger.close(now, false);
     quads.truncate(vfx::MOST_QUADS);
     vfx::temper(&mut quads, view.eye);
     vfx::sort(&mut quads, view.eye);
     s.most = s.most.max(quads.len());
     if s.most > 0 && now.saturating_sub(s.said) > 5_000 {
-        tracing::info!(squares = s.most, held = s.held.len(), loose = s.loose.len(), "mod menu: GOKU, layered effects");
+        tracing::info!(squares = s.most, room = vfx::MOST_QUADS, held = s.held.len(), loose = s.loose.len(), "mod menu: GOKU, layered effects");
+        if s.most >= vfx::MOST_QUADS {
+            tracing::warn!(squares = s.most, "mod menu: MEASURE, no room for every square: what was drawn last is cut");
+        }
         (s.most, s.said) = (0, now);
+    }
+    if s.summed == 0 {
+        s.summed = now;
+    } else if now.saturating_sub(s.summed) > SUMMED_MS {
+        s.ledger.sums("two minutes");
+        s.summed = now;
     }
     quads
 }
@@ -383,11 +502,13 @@ mod tests {
         }
     }
 
-    /// ULTRA INSTINCT is lit with no ki at all and standing still, at one height; the others as the first game has it.
+    /// ULTRA INSTINCT is lit with no ki at all and standing still, at one height, and so are the cloaks that burn of NARUTO's
+    /// (KURAMA's, BARYON's); the others as the first game has it.
     #[test]
     fn ultra_instinct_always_has_its_aura() {
+        assert!(FORMS[7].always && FORMS[8].always);
         for form in 0..FORMS.len() {
-            let always = form == 7 || form == 8;
+            let always = FORMS[form].always;
             assert_eq!(aura_of(form, 0.0, false).0, always, "{form}");
             assert_eq!(aura_of(form, 0.0, false) == aura_of(form, 1.0, false), always, "{form}");
             assert!(aura_of(form, 0.0, true).0 && aura_of(form, 0.0, true).1 >= 0.6);

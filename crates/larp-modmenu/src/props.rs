@@ -24,6 +24,9 @@ pub fn path(index: u32) -> Option<std::path::PathBuf> {
     if let Some(look) = index.checked_sub(LOOKS) {
         return crate::features::gojo_look_path(look as usize).map(Into::into);
     }
+    if index >= crate::bodies::FIRST {
+        return crate::bodies::path(index);
+    }
     if index >= crate::held::FIRST {
         return crate::held::path(index);
     }

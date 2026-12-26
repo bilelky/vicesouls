@@ -17,6 +17,17 @@ pub fn root() -> Option<PathBuf> {
     Some(gojo.parent()?.parent()?.parent()?.to_owned())
 }
 
+/// Those not ready yet (a fighter's `draft`) are offered: in the development install alone, which its package marks
+/// (`builds\universal\DEV-ONLY-NEVER-PUBLISH.txt` beside `characters`). The players' whole menu has the finished ones only
+/// (the player, 19/12: 1.8.0, "tous les persos disponibles dans le menu comme ma version dev mais pour les users").
+pub fn drafts() -> bool {
+    if cfg!(test) {
+        return true;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| root().and_then(|r| Some(r.parent()?.join("builds").join("universal").join("DEV-ONLY-NEVER-PUBLISH.txt"))).is_some_and(|m| m.is_file()))
+}
+
 /// `characters\<name>\<kind>` (there or not), or what `var` says instead.
 pub fn folder(name: &str, kind: &str, var: &str) -> Option<PathBuf> {
     match std::env::var_os(var).filter(|v| !v.is_empty()) {
@@ -46,7 +57,7 @@ pub fn first_model() -> Option<OsString> {
 }
 
 fn first_under(root: &std::path::Path) -> Option<OsString> {
-    ["gojo", "goku", "sukuna", "vegeta", "jotaro", "dio"].iter().find_map(|name| model(root, name))
+    ["gojo", "goku", "sukuna", "vegeta", "jotaro", "dio", "naruto", "hokage", "sasuke", "sukunatest"].iter().find_map(|name| model(root, name))
 }
 
 /// A character's first model: ours, else the one made from the player's own game.

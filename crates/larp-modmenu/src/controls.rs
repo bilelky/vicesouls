@@ -203,8 +203,12 @@ pub fn skin_layer(bits: &PadBits, skin: Skin, strong: bool) -> Vec<(u32, Ask)> {
     let mut all: Vec<_> = table.into_iter().map(|(b, f)| (b, Ask::Fun(f))).collect();
     if skin == Skin::Gojo {
         all.push((bits.lb, Ask::Switch(Feature::GojoInfinity)));
+        all.push((bits.rb, Ask::Switch(Feature::GojoWaterWalk)));
+    } else {
+        // SUKUNA's RB is his DASH (CURSED CLASH) since 20/12, in WALK ON WATER's place (the player: "juste L2 et après
+        // n'importe quelle touche ... walk on water, ça tu peux enlever").
+        all.push((bits.rb, Ask::Fun(crate::features::FunAction::SukunaDashCc)));
     }
-    all.push((bits.rb, Ask::Switch(Feature::GojoWaterWalk)));
     all
 }
 
@@ -253,7 +257,9 @@ pub fn layer_step_of(l: &mut Layer, buttons: u32, pressed: u32, triggers: [f32; 
             (bits.b, Ask::Slot(SUPPORT_1), Ask::Slot(SUPPORT_1)),
             (bits.a, Ask::Fight(remote::DODGE), Ask::Fight(remote::DODGE)),
             (bits.rb, Ask::Fight(remote::LOCK), Ask::Fight(remote::LOCK)),
-            (bits.left, Ask::Fight(remote::LOCK_LEFT), Ask::Fight(remote::LOCK_LEFT)),
+            // Left is the teleport to the reticle (the player, 19/12: "une des 4 flèches... la moins nécessaire"): right
+            // alone goes round every target, the runtime turning the same way from one to the next.
+            (bits.left, Ask::Fun(FunAction::GokuBlink), Ask::Fun(FunAction::GokuBlink)),
             (bits.right, Ask::Fight(remote::LOCK_RIGHT), Ask::Fight(remote::LOCK_RIGHT)),
             (bits.up, Ask::Fun(FunAction::GokuTransform), Ask::Fun(FunAction::GokuTransform)),
             (bits.down, Ask::Fun(FunAction::GokuPowerDown), Ask::Fun(FunAction::GokuPowerDown)),
@@ -824,7 +830,7 @@ pub fn fighter_parts(signs: Signs, transforms: bool, ten: bool, flying: bool, ha
         // Once he fights, the blow's key alone (and the left click) strikes too.
         let alone = |f| crate::keys::of(GOKU_AT, Power::Fun(f)).map(|k| key(k as u8));
         let k = keys();
-        let mut moves: Vec<Command> = [(DASH, "DASH / DODGE"), (GUARD, "GUARD"), (LOCK_KEY, "LOCK ON"), (NEXT_KEY, "OTHER TARGET"), (RECHARGE, "RECHARGE KI")].iter().filter(|c| k[c.0] != 0).map(|c| command(vec![key(k[c.0])], c.1)).collect();
+        let mut moves: Vec<Command> = [(DASH, "DASH / DODGE"), (GUARD, "GUARD"), (LOCK_KEY, "LOCK ON"), (NEXT_KEY, "OTHER TARGET"), (RECHARGE, if ten { "RECHARGE KI" } else { "RECHARGE" })].iter().filter(|c| k[c.0] != 0).map(|c| command(vec![key(k[c.0])], c.1)).collect();
         if let (true, Some(blow)) = (k[GUARD] != 0, alone(F::GokuCombo)) {
             moves.push(command(vec![key(k[GUARD]), blow], "GRAB"));
         }
@@ -833,6 +839,7 @@ pub fn fighter_parts(signs: Signs, transforms: bool, ten: bool, flying: bool, ha
         if transforms {
             more.extend([(F::GokuTransform, "TRANSFORM"), (F::GokuPowerDown, "POWER DOWN")]);
         }
+        more.push((F::GokuBlink, "TELEPORT"));
         moves.extend(more.into_iter().filter_map(|(f, name)| Some(command(fun(f)?, name))));
         if flying && k[FAST_KEY] != 0 {
             moves.push(command(vec![key(k[FAST_KEY])], "FAST FLIGHT"));
@@ -847,11 +854,11 @@ pub fn fighter_parts(signs: Signs, transforms: bool, ten: bool, flying: bool, ha
     let p = Buttons { playstation: signs == Signs::PlayStation };
     let b = &PLACES;
     let layer = layer_sign(signs);
-    let mut held = vec![command(p.all([b.a]), "DASH / DODGE"), command(p.all([b.lb]), "GUARD"), command(p.all([b.lb, b.x]), "GRAB"), command(p.all([b.rb]), "LOCK ON"), command(vec![way("LEFT / RIGHT")], "TARGET")];
+    let mut held = vec![command(p.all([b.a]), "DASH / DODGE"), command(p.all([b.lb]), "GUARD"), command(p.all([b.lb, b.x]), "GRAB"), command(p.all([b.rb]), "LOCK ON"), command(vec![way("RIGHT")], "TARGET"), command(vec![way("LEFT")], "TELEPORT")];
     if transforms {
         held.extend([command(vec![way("UP")], "TRANSFORM"), command(vec![way("DOWN")], "POWER DOWN")]);
     }
-    let mut free = vec![command(p.all([b.rb, b.x]), shot), command([p.all([b.lb, b.rb]), vec![Sign::Word("HOLD")]].concat(), "RECHARGE KI")];
+    let mut free = vec![command(p.all([b.rb, b.x]), shot), command([p.all([b.lb, b.rb]), vec![Sign::Word("HOLD")]].concat(), if ten { "RECHARGE KI" } else { "RECHARGE" })];
     for (strong, with) in [(false, p.all([b.rb])), (true, p.all([b.lb, b.rb]))] {
         for (bit, f) in crate::goku_pad_layout(b, strong) {
             if let Some(o) = OWN.iter().find(|o| o.0 == f && has(f)) {
@@ -950,7 +957,8 @@ mod tests {
         assert_eq!(ask(Skin::Gojo, BITS.lb, 0.0), [Ask::Switch(Feature::GojoInfinity)]);
         assert_eq!(ask(Skin::Sukuna, BITS.x, 0.0), [Ask::Fun(F::SukunaDismantle)]);
         assert_eq!(ask(Skin::Sukuna, BITS.y, 1.0), [Ask::Fun(F::SukunaDomain)]);
-        assert_eq!(ask(Skin::Sukuna, BITS.rb, 0.0), [Ask::Switch(Feature::GojoWaterWalk)]);
+        assert_eq!(ask(Skin::Sukuna, BITS.rb, 0.0), [Ask::Fun(F::SukunaDashCc)]);
+        assert_eq!(ask(Skin::Gojo, BITS.rb, 0.0), [Ask::Switch(Feature::GojoWaterWalk)]);
     }
 
     /// What he plays with is seen by itself (14/12): walking with the keys shows the keys, a stick pushed the pad's buttons.
@@ -1052,7 +1060,7 @@ mod tests {
             (BITS.x, both, Ask::Slot(SUPPORT_2)),
             (BITS.a, lt, Ask::Fight(remote::DODGE)),
             (BITS.rb, lt, Ask::Fight(remote::LOCK)),
-            (BITS.left, lt, Ask::Fight(remote::LOCK_LEFT)),
+            (BITS.left, lt, Ask::Fun(FunAction::GokuBlink)),
             (BITS.right, lt, Ask::Fight(remote::LOCK_RIGHT)),
             (BITS.up, lt, Ask::Fun(FunAction::GokuTransform)),
             (BITS.down, lt, Ask::Fun(FunAction::GokuPowerDown)),

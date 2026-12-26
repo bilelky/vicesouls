@@ -6,6 +6,24 @@ use larp_modmenu::props::Placed;
 
 /// Of the player, of the one he fights: when said, and what.
 static THINGS: std::sync::Mutex<[(u64, Vec<Placed>); 2]> = std::sync::Mutex::new([(0, Vec::new()), (0, Vec::new())]);
+/// What was left where one of them was, since when.
+static LEFT: std::sync::Mutex<Vec<(u64, Placed)>> = std::sync::Mutex::new(Vec::new());
+/// How long it stays (ms), and how many at once.
+const LEFT_MS: u64 = 1_400;
+const LEFT_MOST: usize = 4;
+
+/// `name`, one of his things, is where he was (`at`, his middle): what takes his place when he is not there any more.
+pub(super) fn leaves(form: usize, name: &str, at: [f32; 3], front: [f32; 3], now: u64) -> bool {
+    let put = shot(form, name).and_then(|file| held::put(form, file, [at[0], at[1], at[2] - ground::stand()], front));
+    let mut left = LEFT.lock().unwrap_or_else(|e| e.into_inner());
+    left.retain(|l| now.saturating_sub(l.0) < LEFT_MS);
+    if left.len() >= LEFT_MOST {
+        left.remove(0);
+    }
+    left.extend(put.map(|p| (now, p)));
+    put.is_some()
+}
+
 /// Not told again for so long (ms), they are gone.
 const LASTS_MS: u64 = 200;
 
@@ -35,5 +53,6 @@ pub(super) fn clear(who: usize) {
 /// For the drawing of this pass.
 pub(in crate::modgame) fn placed() -> Vec<Placed> {
     let now = waypoint_clock();
-    THINGS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|t| now.saturating_sub(t.0) < LASTS_MS).flat_map(|t| t.1.iter().copied()).collect()
+    let left: Vec<Placed> = LEFT.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| now.saturating_sub(l.0) < LEFT_MS).map(|l| l.1).collect();
+    THINGS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|t| now.saturating_sub(t.0) < LASTS_MS).flat_map(|t| t.1.iter().copied()).chain(left).collect()
 }

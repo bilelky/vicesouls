@@ -62,6 +62,42 @@ pub struct Form {
     /// Which place of his panel (0 to 6) answers the commands GOKU has outside it (`spirit_bomb`, `instant`...), for another
     /// fighter: he has not the ones that are not there.
     pub commands: Vec<(String, u32)>,
+    /// The shots of its techniques that end in its ultimate's blast, in rings (`great = ["sageshuriken"]`), and those that end in
+    /// one explosion of their size (`booms = { shuriken = 1.75 }`).
+    pub great: Vec<String>,
+    pub booms: Vec<(String, f32)>,
+    pub can: Can,
+}
+
+/// What a form is able to do besides its moveset, as its file declares it (`can = ["flight", "power"]`). A file that does not
+/// say: the two that fighters have always had here. One that says `can = []` has neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Can {
+    /// It flies, and stays in the air.
+    pub flight: bool,
+    /// The powered-up mode, once its energy is whole.
+    pub power: bool,
+    /// It runs on walls.
+    pub walls: bool,
+}
+
+/// What form `i` can do.
+pub fn can(i: usize) -> Can {
+    form(i).map_or(Can { flight: true, power: true, walls: false }, |f| f.can)
+}
+
+fn abilities(t: &toml::Table) -> Result<Can, String> {
+    let Some(v) = t.get("can") else { return Ok(Can { flight: true, power: true, walls: false }) };
+    let mut can = Can { flight: false, power: false, walls: false };
+    for w in v.as_array().ok_or("can: a list")? {
+        match w.as_str() {
+            Some("flight") => can.flight = true,
+            Some("power") => can.power = true,
+            Some("walls") => can.walls = true,
+            _ => return Err(format!("can: {w}")),
+        }
+    }
+    Ok(can)
 }
 
 impl Form {
@@ -136,7 +172,9 @@ pub fn parse(text: &str, folder: &Path, who: &Fighter) -> Result<Forms, String> 
         let ball = t.get("ball").and_then(|v| v.as_float()).filter(|v| (0.1..=50.0).contains(v)).map(|v| v as f32);
         let blast = t.get("blast").and_then(|v| v.as_float()).filter(|v| (5.0..=80.0).contains(v)).map(|v| v as f32);
         let commands = t.get("commands").and_then(|v| v.as_table()).into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_integer().filter(|v| (0..7).contains(v))? as u32))).collect();
-        *slot = Some(Arc::new(Form { costs, ball, blast, commands, fly: speed("fly"), dash: speed("dash"), style: text("style")?, guard: text("guard")?, hover: text("hover")?, kame: of("kame")?, superkame: of("superkame")?, instant: of("instant")?, moves: folder.join(moves) }));
+        let great = t.get("great").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+        let booms = t.get("booms").and_then(|v| v.as_table()).into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_float().filter(|v| (0.5..=6.0).contains(v))? as f32))).collect();
+        *slot = Some(Arc::new(Form { can: abilities(t).map_err(|e| format!("[form.{key}] {e}"))?, costs, ball, blast, commands, great, booms, fly: speed("fly"), dash: speed("dash"), style: text("style")?, guard: text("guard")?, hover: text("hover")?, kame: of("kame")?, superkame: of("superkame")?, instant: of("instant")?, moves: folder.join(moves) }));
     }
     Ok(Forms { forms, npc_points: npc_points.clamp(1.0, 1.0e6) })
 }
@@ -187,6 +225,15 @@ pub fn form(i: usize) -> Option<Arc<Form>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_form_does_what_its_file_says_and_no_more() {
+        let of = |line: &str| parse(&FILE.replace("style = \"base\"\n", &format!("style = \"base\"\n{line}\n")), Path::new("x"), &FIGHTERS[0]).map(|f| f.forms[0].as_ref().unwrap().can);
+        assert_eq!(of(""), Ok(Can { flight: true, power: true, walls: false }));
+        assert_eq!(of("can = []"), Ok(Can { flight: false, power: false, walls: false }));
+        assert_eq!(of("can = [\"walls\"]"), Ok(Can { flight: false, power: false, walls: true }));
+        assert!(of("can = [\"swims\"]").is_err());
+    }
+
     const FILE: &str = r#"
 schema = 1
 [adapt]
@@ -220,10 +267,12 @@ hover = "gk_ssj_hover"
         }
         // Another's file says nothing of his; his own has his commands, his ball and the effect of a beam.
         assert!(parse(FILE, Path::new("X"), &FIGHTERS[1]).unwrap().forms.iter().all(Option::is_none));
-        let his = FILE.replace("form.blue", "form.vego").replace("[form.vego]\n", "[form.vego]\nball = 6.0\ncommands = { spirit_bomb = 2, wrong = 9 }\nsuperkame = { clips = \"x\", charge_ms = 0, full_scale = 1, beam_ms = 500, speed = 50, push = 1, damage = 1, fx = \"tech2\" }\n");
+        let his = FILE.replace("form.blue", "form.vego").replace("[form.vego]\n", "[form.vego]\nball = 6.0\ngreat = [\"lava\"]\nbooms = { shuriken = 1.75, wrong = 9.0 }\ncommands = { spirit_bomb = 2, wrong = 9 }\nsuperkame = { clips = \"x\", charge_ms = 0, full_scale = 1, beam_ms = 500, speed = 50, push = 1, damage = 1, fx = \"tech2\" }\n");
         let f = parse(&his, Path::new("X"), &FIGHTERS[1]).unwrap();
         let ego = f.forms[named("vego").unwrap()].as_ref().unwrap();
         assert_eq!((ego.ball, ego.commands.as_slice()), (Some(6.0), [("spirit_bomb".to_owned(), 2)].as_slice()));
+        // Which of its shots end in its blast, which in one explosion (one too large for that is not).
+        assert_eq!((ego.great.as_slice(), ego.booms.as_slice()), (["lava".to_owned()].as_slice(), [("shuriken".to_owned(), 1.75)].as_slice()));
         assert_eq!(ego.superkame.as_ref().unwrap().fx.as_deref(), Some("tech2"));
     }
 

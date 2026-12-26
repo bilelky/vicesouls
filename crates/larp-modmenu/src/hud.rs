@@ -507,7 +507,7 @@ fn fighter_parts(seen: &Seen, signs: Signs) -> Vec<Part> {
     use crate::features::{self, FunAction};
     let him = crate::fighters::of(features::goku_form());
     // Those of GOKU's own are nobody else's: the others have theirs in the slots.
-    let has = |f: FunAction| him.first == 0 || features::commanded(f).is_none() && (!him.costumes() || f == FunAction::GokuFlight);
+    let has = |f: FunAction| him.first == 0 || features::commanded(f).is_none() && (!him.costumes() || f == FunAction::GokuFlight && crate::forms::can(features::goku_form()).flight);
     // Who has no form to turn into has techniques there.
     let transforms = !him.costumes() && !seen.techniques.iter().any(|t| t.slot >= controls::SECRET_1);
     controls::fighter_parts(signs, transforms, !him.costumes(), features::goku_flying(), has)
@@ -561,10 +561,13 @@ fn gauges(page: &mut Page, g: &Gauges, seen: &Seen, refused: Option<u64>, clock:
         page.rect(x, y + 28.0 * s, w, 3.0 * s, 1.5 * s, KI_NONE);
         page.rect(x, y + 28.0 * s, w * left, 3.0 * s, 1.5 * s, if left < 0.3 { RED } else { WHITE });
     }
-    let pw = 150.0 * s;
+    // Who has no such mode has no gauge of it.
+    let pw = if t.plain { 0.0 } else { 150.0 * s };
     let px = x + w - pw;
-    page.rect(px, y2 - 2.5 * s, pw, 5.0 * s, 2.5 * s, KI_NONE);
-    page.rect(px, y2 - 2.5 * s, pw * share(t.power), 5.0 * s, 2.5 * s, GOLD);
+    if !t.plain {
+        page.rect(px, y2 - 2.5 * s, pw, 5.0 * s, 2.5 * s, KI_NONE);
+        page.rect(px, y2 - 2.5 * s, pw * share(t.power), 5.0 * s, 2.5 * s, GOLD);
+    }
     let said = if t.powered { format!("MAX POWER {:.0}", t.power_s.ceil()) } else if t.recharging { gauge_name(&seen.words).to_owned() } else { String::new() };
     page.text(px - 8.0 * s, y2, 14.0, Side::Right, &said, if t.powered { GOLD } else { KI_LIGHT });
     if g.free {
@@ -802,7 +805,9 @@ fn laid(g: &Gauges, refused: Option<u64>, clock: u64, width: u32, height: u32) -
     let ki = if t.powered { if blink { Colour::Power } else { Colour::Filling } } else if t.recharging && blink { Colour::Filling } else { Colour::Ki };
     let empty = if refused.is_some_and(|ms| ms < 600 && ms / 100 % 2 == 0) { Colour::Refused } else { Colour::Empty };
     bar(top + thick + 3 * rim, thick, if g.free { 1.0 } else { t.energy / t.energy_most }, ki, empty);
-    bar(top + 2 * (thick + 3 * rim), 2 * u, t.power, Colour::Power, Colour::Empty);
+    if !t.plain {
+        bar(top + 2 * (thick + 3 * rim), 2 * u, t.power, Colour::Power, Colour::Empty);
+    }
     // His stocks: a square each, the next one filling.
     let (side, most) = (5 * u, (t.stocks_most as u32).min(12));
     let y = top + 2 * (thick + 3 * rim) + 2 * u + 3 * rim;

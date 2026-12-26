@@ -348,6 +348,58 @@ pub(super) fn walk(at: [f32; 3], velocity: [f32; 3], dt: f32, stand: f32, floor:
     now
 }
 
+/// From this pace on (m/s), what he runs into he goes over: a car, a low wall, a bench. A step of his combos never does.
+const RUNS: f32 = 8.0;
+/// The highest he goes over, its top above his feet, and how fast he rises to it (m/s).
+const OVER: f32 = 2.4;
+const RISES: f32 = 16.0;
+
+/// [`walk`] of who runs at someone: what stands in his way and is no higher than [`OVER`], he goes over, and comes down
+/// after it. Stopped by it, a Rasengan ended against a car, before nobody (the player's session of 17/12: five of fifteen).
+/// `solid`: as `free`, the characters left out: nobody is jumped over. `who`: 0 him, 1 the other, for the log.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn goes(at: [f32; 3], velocity: [f32; 3], dt: f32, stand: f32, floor: impl Fn([f32; 3]) -> Option<f32>, free: impl Fn([f32; 3], [f32; 3]) -> bool, solid: impl Fn([f32; 3], [f32; 3]) -> bool, who: usize) -> [f32; 3] {
+    let to = walk(at, velocity, dt, stand, &floor, &free);
+    let pace = velocity[0].hypot(velocity[1]);
+    if pace < RUNS || (to[0] - at[0]).hypot(to[1] - at[1]) > 0.3 * pace * dt {
+        return to;
+    }
+    let way = [velocity[0] / pace, velocity[1] / pace];
+    let ahead = |far: f32, up: f32| [at[0] + way[0] * far, at[1] + way[1] * far, at[2] + up];
+    let far = (pace * dt).max(0.7);
+    let feet = at[2] - stand;
+    // Somebody in his way, or a drop: nothing to go over.
+    let level = floor(ahead(far, 0.0)).map(|g| g - feet);
+    if level.is_some_and(|l| l < 0.45) && solid(at, ahead(far, 0.0)) || level.is_some_and(|l| l < -DROP) {
+        return to;
+    }
+    // The first height from which he passes: nothing before him there, and what is under it known.
+    let top = [0.5, 0.9, 1.3, 1.7, 2.1, OVER].into_iter().find_map(|up| {
+        let there = ahead(far, up);
+        let top = floor(there)? - feet;
+        (top <= up + 0.1 && solid(ahead(0.0, up), there)).then_some((up, top))
+    });
+    meets(at, velocity, top, who);
+    match top {
+        Some((up, _)) => [at[0], at[1], at[2] + (RISES * dt).min(up + 0.1)],
+        None => to,
+    }
+}
+
+/// What stops who runs, for the log: where, and how high it is when he goes over it. Once for each.
+fn meets(at: [f32; 3], velocity: [f32; 3], top: Option<(f32, f32)>, who: usize) {
+    static LAST: std::sync::Mutex<[[f32; 3]; 2]> = std::sync::Mutex::new([[f32::MAX; 3]; 2]);
+    let last = &mut LAST.lock().unwrap_or_else(|e| e.into_inner())[who.min(1)];
+    if (at[0] - last[0]).hypot(at[1] - last[1]) < 0.6 {
+        return;
+    }
+    *last = at;
+    match top {
+        Some((rises, top)) => tracing::info!(who, ?at, pace = len3(velocity).round(), rises, top, "mod menu: MEASURE, run into something: gone over"),
+        None => tracing::info!(who, ?at, pace = len3(velocity).round(), "mod menu: MEASURE, run into something too high: stopped"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +494,35 @@ mod tests {
         let step = go(&|p| Some(if p[0] > 3.0 { 0.2 } else { 0.0 }), true);
         assert!(step[0] > 9.0 && (step[2] - 1.2).abs() < 1e-3, "{step:?}");
         assert_eq!(go(&|_| Some(0.0), false), [0.0, 0.0, 1.0], "something in his way");
+    }
+
+    /// What he runs into: over a car and down again behind it; a wall stops him; a combo's step never takes him up.
+    #[test]
+    fn running_he_goes_over_a_car_never_over_a_wall() {
+        // `tall` metres high from x = 3 to x = 5.
+        let run = |tall: f32, pace: f32, n: usize| {
+            let floor = move |p: [f32; 3]| Some(if (3.0..5.0).contains(&p[0]) && p[2] > tall - 0.1 { tall } else { 0.0 });
+            let clear = move |a: [f32; 3], b: [f32; 3]| !(b[0] + 0.4 > 3.0 && a[0] < 5.0 && a[2] < tall);
+            let (mut at, mut high) = ([0.0, 0.0, 1.0], 0.0f32);
+            for _ in 0..n {
+                at = goes(at, [pace, 0.0, 0.0], 1.0 / 30.0, 1.0, floor, clear, clear, 0);
+                high = high.max(at[2]);
+            }
+            (at, high)
+        };
+        let (at, high) = run(1.5, 45.0, 12);
+        assert!(at[0] > 8.0 && (2.4..=3.6).contains(&high), "{at:?} {high}");
+        let (at, _) = run(1.5, 45.0, 40);
+        assert!((at[2] - 1.0).abs() < 0.05, "down again: {at:?}");
+        let (at, high) = run(4.0, 45.0, 40);
+        assert!(at[0] < 3.0 && high < 1.2, "{at:?} {high}");
+        let (at, high) = run(1.5, 6.0, 60);
+        assert!(at[0] < 3.0 && high < 1.2, "{at:?} {high}");
+        // Somebody before him (a body, nothing solid), the edge of a roof, a wall whose top the title does not find.
+        let one = |floor: &dyn Fn([f32; 3]) -> Option<f32>, free: bool, solid: bool| goes([0.0, 0.0, 1.0], [45.0, 0.0, 0.0], 1.0 / 30.0, 1.0, floor, |_, _| free, |_, _| solid, 0);
+        assert_eq!(one(&|_| Some(0.0), false, true), [0.0, 0.0, 1.0]);
+        assert_eq!(one(&|p| Some(if p[0] > 0.5 { -9.0 } else { 0.0 }), true, true), [0.0, 0.0, 1.0]);
+        assert_eq!(one(&|p| (p[0] < 0.5).then_some(0.0), true, true), [0.0, 0.0, 1.0]);
     }
 
     #[test]

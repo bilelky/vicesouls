@@ -133,6 +133,8 @@ struct Fight {
     track: Track,
     /// What is drawn of his jumps, his falls and his landings, with a body of the first game's.
     gait: gait::Gait,
+    /// His own run, for one who has it.
+    run: gait::Run,
     /// For the trace: his height over the ground when he was taken, what the ground has put him up or down since, the clip.
     began: Option<f32>,
     lifted: f32,
@@ -261,6 +263,7 @@ static FIGHT: std::sync::Mutex<Fight> = std::sync::Mutex::new(Fight {
     fought: 0,
     track: Track::new(),
     gait: gait::Gait::new(),
+    run: gait::Run::new(),
     began: None,
     lifted: 0.0,
     clip: String::new(),
@@ -444,9 +447,14 @@ pub(super) fn gauge() -> (f32, bool, bool) {
     (f.glow, f.recharging, f.powered)
 }
 
-/// A target's number for the runtime.
+/// The runtime's mark of its own helpers (`VS_HELPER_BODY`): a target whose number carries it is never one of the host's.
+const HELPER_BIT: u64 = 1 << 63;
+
+/// A target's number for the runtime. The first word of a handle is drawn again at each launch of the title and is the same
+/// for all of its entities: when its top bit was set, every number carried the helpers' mark and the runtime took nobody for
+/// a target (the player, 18/12: no lock, every technique "NO TARGET", a launch out of two since 14/12).
 fn id_of(h: Handle) -> u64 {
-    (h.0 ^ h.1.rotate_left(32)).max(1)
+    ((h.0 ^ h.1.rotate_left(32)) & !HELPER_BIT).max(1)
 }
 
 pub(super) fn yes(n: usize, h: Handle) -> bool {
@@ -473,8 +481,18 @@ fn thrown_at(react: React, way: [f32; 3], push: f32) -> [f32; 3] {
         React::Launch => add3([0.0, 0.0, 2.0 + 0.15 * p], way, p),
         React::Lift => add3([0.0, 0.0, (4.0 + 0.5 * p).min(18.0)], way, 0.2 * p),
         React::Slam => add3([0.0, 0.0, 1.0], way, 0.5 * p),
-        React::Bind => [0.0; 3],
+        React::Bind | React::None => [0.0; 3],
     }
+}
+
+/// The way out of the wall he is right at, if there is one: what he runs on, for who can.
+pub(super) fn wall_at(c: Handle, at: [f32; 3], front: [f32; 3]) -> [f32; 3] {
+    const REACH: f32 = 0.9;
+    let flat = norm3([front[0], front[1], 0.0]);
+    if !flat.iter().all(|v| v.is_finite()) {
+        return [0.0; 3];
+    }
+    gojo_probe_of(hold::SOLID, c, at, add3(at, flat, REACH)).map(|h| h.1).filter(|n| n[2].abs() < 0.4 && n[0].hypot(n[1]) > 0.5).unwrap_or([0.0; 3])
 }
 
 /// The middle of a hand's palm as drawn, in the world.
@@ -542,9 +560,15 @@ impl Fight {
         let foe = &mut self.foes[i];
         foe.left -= damage;
         let left = foe.left;
+        // What burns him takes his life and nothing else: he goes on with what he does, unless it was the last of it.
+        if react == React::None && left > 0.0 && self.carried.as_ref().is_none_or(|k| k.h != h) {
+            let whole = foe.whole;
+            self.wounds(h, damage, whole);
+            return;
+        }
         // Held by a sequence he lives until its last blow, whatever the blows before it come to (a passer-by has a
         // hundredth of a fighter's life): each is counted, none is paid yet.
-        if react == React::Stagger
+        if matches!(react, React::Stagger | React::None)
             && let Some(k) = self.carried.as_mut().filter(|k| k.h == h)
         {
             k.owed += damage;
@@ -560,9 +584,10 @@ impl Fight {
         self.held.retain(|x| x.0 != h);
         tracing::info!(damage, left, push, ?react, shot, "mod menu: GOKU, hit");
         if left <= 0.0 {
+            tracing::info!("mod menu: GOKU, hit, killed");
             lock::frozen((h.0, h.1), false);
             self.foes.remove(i);
-            gojo_kill_throw(h, c0, c1, Some(thrown_at(if react == React::Stagger { React::Launch } else { react }, flat, push.max(12.0))));
+            gojo_kill_throw(h, c0, c1, Some(thrown_at(if matches!(react, React::Stagger | React::None) { React::Launch } else { react }, flat, push.max(if react == React::None { 2.0 } else { 12.0 }))));
             return;
         }
         self.wounds(h, damage, whole);
@@ -736,8 +761,11 @@ impl Fight {
         self.scene_over();
         stand::clear(0);
         called::clear(0);
+        doubles::clear(0);
+        marks::clear(0);
         things::clear(0);
         stop::ends(now);
+        shots::back();
         cards::release(cards::SHOT);
         cards::release(cards::TECHNIQUE);
         (self.scene, self.effect, self.prey) = (false, None, None);
@@ -745,6 +773,14 @@ impl Fight {
         if self.busy {
             self.give_back(flying, kept, c, now);
             clips::stop(now);
+        }
+        self.runs_no_more(now);
+    }
+
+    /// Something else has him: his own run is let go if it is still what is drawn.
+    fn runs_no_more(&mut self, now: u64) {
+        if self.run.forget() && clips::showing() && gait::may_run() {
+            clips::stop_in(now, GUARD_OUT_MS);
         }
     }
 
@@ -754,11 +790,7 @@ impl Fight {
         // In a scene he goes where it has him: the walls alone stop him, not the one it holds, whom its blows touch.
         let scene = self.origin.is_some();
         let kinds = if scene { hold::SOLID } else { u32::MAX as u64 };
-        let free = |from: [f32; 3], to: [f32; 3]| {
-            let far = len3(sub3(to, from));
-            let way = norm3(sub3(to, from));
-            gojo_probe_of(kinds, (c0, c1), from, add3(to, way, 0.4)).is_none_or(|(hit, _)| len3(sub3(hit, from)) >= far + 0.35)
-        };
+        let free = |from, to| clear(kinds, (c0, c1), from, to);
         let to = if flying {
             // Put where he is at every pass, still or not: what holds him up there may fail (a script that ends).
             if len3(velocity) < 0.01 {
@@ -783,7 +815,8 @@ impl Fight {
             }
             to
         } else {
-            ground::walk(self.at, velocity, dt, ground::stand(), |p| ground::ground((c0, c1), p), free)
+            let solid = |from, to| clear(hold::SOLID, (c0, c1), from, to);
+            ground::goes(self.at, velocity, dt, ground::stand(), |p| ground::ground((c0, c1), p), free, solid, 0)
         };
         if flying || len3(sub3(to, self.at)) > 0.0005 {
             self.lifted += to[2] - self.at[2];
@@ -806,7 +839,8 @@ impl Fight {
         let side = if self.turning > least { 1 } else if self.turning < -least { 2 } else { 0 };
         if side != self.bent {
             let name = format!("{}{}", self.clip, ["", "_left", "_right"][usize::from(side)]);
-            if clips::play_phase(&name, now, now, clips::Phase { speed: 1.0, looped: self.clip.ends_with("_loop"), fade: 220, out: 200, planted: true }) {
+            // (Asked only where it is: the Storm figures have no side of a dash's start, and each try was a warning in the log.)
+            if (side == 0 || clips::there(&name)) && clips::play_phase(&name, now, now, clips::Phase { speed: 1.0, looped: self.clip.ends_with("_loop"), fade: 220, out: 200, planted: true }) {
                 self.bent = side;
             }
         }
@@ -913,7 +947,8 @@ impl Fight {
                     cards::signal(cards::RECHARGE, Event::Fire);
                 }
             }
-            if now / 450 != now.saturating_sub(17) / 450 && !features::goku_flying() {
+            // The stones and the dust are the Dragon Ball mod's: GOKU's and VEGETA's alone (the player, 18/12).
+            if now / 450 != now.saturating_sub(17) / 450 && !features::goku_flying() && !fighters::of(form).unmixed() {
                 let ground = [at[0], at[1], at[2] - 0.95];
                 fx::play("goku_stone", fx_at(ground, 0.3 + 0.2 * k, 0.2), now);
                 fx::play("S_GR1", fx_at(ground, 0.2 + 0.15 * k, 0.1), now);
@@ -935,11 +970,20 @@ impl Fight {
 /// his body, an impact on the one he strikes.
 /// The lines of someone who vanishes, or comes back, at `p`: the first game's black ones, else INSTANT TRANSMISSION's
 /// flicker.
-pub(super) fn lines(p: [f32; 3], way: [f32; 3], now: u64) {
-    if cards::there("vanish") {
+pub(super) fn lines(form: usize, p: [f32; 3], way: [f32; 3], now: u64) {
+    // (The Dragon Ball games' lines are GOKU's and VEGETA's: the others have their own, or none; the player, 18/12.)
+    if cards::its(form, "vanish", p, way, 0.6) || fighters::of(form).unmixed() {
+    } else if cards::there("vanish") {
         cards::burst("vanish", Event::Start, p, way, 1.0, 0.4);
     } else {
         fx::play("goku_tele", fx_at(p, 0.45, 0.1), now);
+    }
+}
+
+/// As [`lines`], where he comes back.
+pub(super) fn comes(form: usize, p: [f32; 3], way: [f32; 3], now: u64) {
+    if !cards::its(form, "appear", p, way, 0.6) {
+        lines(form, p, way, now);
     }
 }
 
@@ -955,7 +999,8 @@ pub(super) fn stand_seen(seen: Option<stand::Seen>, who: usize, form: usize, now
     } else {
         sound::its_moment(role, form);
     }
-    if role == "stand_comes" {
+    let shown = cards::its(form, role, at, [0.0, 1.0, 0.0], 0.8);
+    if role == "stand_comes" && !shown {
         fx::play("S_S", fx_at(at, 0.12, 0.0).strong(0.35), now);
         gojo_light(at, (190, 120, 255), 4.0, 6.0);
     }
@@ -964,7 +1009,7 @@ pub(super) fn stand_seen(seen: Option<stand::Seen>, who: usize, form: usize, now
 /// He leaves where he stands: the lines and the sound of it, a technique's and the runtime's alike.
 pub(super) fn leaves(at: [f32; 3], way: [f32; 3], form: usize, now: u64) {
     if !curse::gone(form, at, now) {
-        lines(at, way, now);
+        lines(form, at, way, now);
     }
     sound_or("vanish", form, || goku_sfx("dz_teleport2"));
 }
@@ -974,13 +1019,19 @@ fn cue(f: &mut Fight, name: &str, form: usize, at: [f32; 3], way: [f32; 3], c: H
     match (words.next(), words.next(), words.next()) {
         (Some("sound"), Some(role), None) => {
             if role == "vanish" && !curse::gone(form, at, now) {
-                lines(at, way, now);
+                lines(form, at, way, now);
             }
             sound_or(role, form, || {
                 if role == "vanish" {
                     goku_sfx("dz_teleport2");
                 }
             });
+        }
+        // A sound of a technique heard for as long as it lasts, `hum <its role> <the technique's key>` (SASUKE's Chidori).
+        (Some("hum"), Some(role), Some(key)) => {
+            if let Some(it) = forms::form(form) {
+                hum(role, form, &format!("gk_{}_{key}", it.style));
+            }
         }
         // One of another form's, lent to this one (casts.toml, `instead`): its sounds are that one's.
         (Some("sound"), Some(role), Some(whose)) => {
@@ -1013,6 +1064,13 @@ fn cue(f: &mut Fight, name: &str, form: usize, at: [f32; 3], way: [f32; 3], c: H
                 _ => None,
             });
         }
+        // What stands where he was: said before he goes.
+        (Some("leaves"), Some(thing), None) => {
+            lines(form, at, way, now);
+            if !things::leaves(form, thing, at, way, now) {
+                tracing::warn!(thing, "mod menu: GOKU, nothing of his to leave behind");
+            }
+        }
         (Some("form"), Some(key), None) => {
             let to = forms::named(key);
             features::show_form(to);
@@ -1021,17 +1079,40 @@ fn cue(f: &mut Fight, name: &str, form: usize, at: [f32; 3], way: [f32; 3], c: H
             }
         }
         (Some("fx"), ..) => {}
+        // Time stands still for a scene of his (ROAD ROLLER), until it says it goes on or for so long.
+        (Some("time"), Some("stops"), Some(seconds)) => {
+            stop::begins(0, position_of(c.0, c.1).unwrap_or(at), seconds.parse().unwrap_or(0.0), true, now);
+            cards::its(form, "time_wind", at, way, 1.0);
+        }
+        (Some("time"), Some("goes"), Some("on")) => {
+            stop::ends(now);
+        }
         // The end of his ultimate: on the one he did it to, or where he stands.
         (Some("great"), None, None) => {
             let on = f.prey_at().unwrap_or(at);
-            great::goes_off(on, great::of(form), form, c, now);
+            // A form with no radius of its own (forms.toml `blast`) still explodes there.
+            if !great::goes_off(on, great::of(form), form, c, now) {
+                blast(on, 2.2, || moment("explosion_big", form), now);
+            }
         }
         (Some("blast"), Some(size), None) => blast(f.prey_at().unwrap_or(at), size.parse().unwrap_or(1.0), || moment("explosion_big", form), now),
+        // Where it strikes, the source's own burst of it, as large as said (SASUKE's Chidori: lightning, `3sskeff1_cdr_hit00`,
+        // the player, 18/12: "Éclat électrique"); the explosion where his character has none.
+        (Some("burst"), Some(look), Some(size)) => {
+            let on = f.prey_at().unwrap_or(at);
+            let size = size.parse().unwrap_or(1.0);
+            if cards::sized(form, look, [on[0], on[1], on[2] + 0.25], way, size, 0.8) {
+                gojo_boom_shaking(on, true, 0.1);
+            } else {
+                blast(on, size, || moment("explosion_big", form), now);
+            }
+        }
         (Some("impact"), Some(how), quiet) => {
             let heavy = how == "heavy";
             let on = f.prey_at().map_or_else(|| add3(at, way, 1.0), |p| stand::meets(1, p));
             let on = [on[0], on[1], on[2] + 0.25];
-            if cards::own(form).is_some() {
+            if cards::its(form, if heavy { "hit2" } else { "hit1" }, on, way, 0.6) {
+            } else if cards::own(form).is_some() {
                 cards::burst("hit6", Event::Start, on, way, if heavy { 1.5 } else { 1.0 }, 0.5);
             } else {
                 fx::play(form_fx(form).punch, Place::facing(on, way).scaled(0.5).slowed(0.1), now);
@@ -1049,6 +1130,15 @@ fn cue(f: &mut Fight, name: &str, form: usize, at: [f32; 3], way: [f32; 3], c: H
 /// was while he runs (the player, 13/12: his Stand kept the place it had come at and was before him once he had turned).
 fn faces(c: Handle, now: u64) -> Option<f32> {
     gojo_skeleton_heading(now).or_else(|| native(N_HEADING, &[c.0, c.1]).map(|r| f32::from_bits(r[0] as u32))).filter(|h| h.is_finite())
+}
+
+/// What is drawn over the title's turned to `to` (degrees) by a `share` of what is left, the shorter way.
+fn turns_to(to: f32, share: f32) {
+    let from = f32::from_bits(SUKUNA_FRONT.load(Ordering::Relaxed));
+    let off = (to - from + 540.0).rem_euclid(360.0) - 180.0;
+    if off.is_finite() && off.abs() > 2.0 {
+        SUKUNA_FRONT.store((from + off * share.min(1.0)).to_bits(), Ordering::Relaxed);
+    }
 }
 
 fn way_of(heading: f32) -> [f32; 3] {
@@ -1109,6 +1199,12 @@ pub(super) fn crashes(clip: &str, at: [f32; 3], front: [f32; 3], now: u64) -> Op
     }
 }
 
+/// Whether nothing of `kinds` stands between `from` and a little past `to`.
+pub(super) fn clear(kinds: u64, c: Handle, from: [f32; 3], to: [f32; 3]) -> bool {
+    let (far, way) = (len3(sub3(to, from)), norm3(sub3(to, from)));
+    gojo_probe_of(kinds, c, from, add3(to, way, 0.4)).is_none_or(|(hit, _)| len3(sub3(hit, from)) >= far + 0.35)
+}
+
 /// As far as a body goes from `from` to `to`: up to what stands in its way (`kinds`), no further.
 pub(super) fn up_to(kinds: u64, c: Handle, from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
     let (far, way) = (len3(sub3(to, from)), norm3(sub3(to, from)));
@@ -1116,6 +1212,12 @@ pub(super) fn up_to(kinds: u64, c: Handle, from: [f32; 3], to: [f32; 3]) -> [f32
         Some((hit, _)) if len3(sub3(hit, from)) < far + 0.35 => add3(from, way, (len3(sub3(hit, from)) - 0.35).max(0.0)),
         _ => to,
     }
+}
+
+/// Whether `clip` is a blow that sends off, by its name: those of who guards or falls end the same way (`ground_hit` had him
+/// shout as if he struck each time he fell: the player's session of 17/12, sixteen of sixteen).
+pub(super) fn gives(clip: &str) -> bool {
+    clip.ends_with("_hit") && !clip.starts_with("guard_") && !clip.starts_with("ground_")
 }
 
 /// What a gesture is heard as, from its first frame (its marks have the rest).
@@ -1171,8 +1273,8 @@ pub(super) fn shot_size(shot: &str) -> (f32, f32) {
 
 /// What a blow that met someone is heard as.
 pub(super) fn hit_role(react: React, form: usize, clip: &str) -> &'static str {
-    // Who fights with a Stand holds whom its barrages meet: those are blows too, each heard.
-    if fighters::of(form).costumes() && matches!(react, React::Stagger | React::Bind) {
+    // Who fights with a Stand holds whom its barrages meet: those are blows too, each heard. So do all who are no Saiyan.
+    if !fighters::of(form).saiyan() && matches!(react, React::Stagger | React::Bind) {
         return if ["_ora_loop", "_ora_air_loop", "_rush_loop", "_rapid_loop", "_secret_blows", "_cleave"].iter().any(|c| clip.ends_with(c)) { "hit_barrage" } else { "hit" };
     }
     match react {
@@ -1181,13 +1283,54 @@ pub(super) fn hit_role(react: React, form: usize, clip: &str) -> &'static str {
         React::Lift => "hit_lift",
         React::Slam => "hit_slam",
         React::Bind => "technique_start",
+        React::None => "hit_light",
     }
+}
+
+/// Where a technique's ball of `form` ends, as its forms.toml says (the player, 18/12: every Rasengan explodes, one explosion for
+/// those of L2, the ultimate's, L2 + R2, a great one in rings as VEGETA's): whether it did, heard.
+fn explodes(form: usize, shot: &str, at: [f32; 3], c: Handle, now: u64) -> bool {
+    let Some(f) = forms::form(form) else { return false };
+    let great_one = f.great.iter().any(|s| s == shot);
+    if great_one && great::goes_off(at, great::of(form), form, c, now) {
+        sound_or("explosion_big", form, || goku_sfx("dz_big_bang"));
+        return true;
+    }
+    // (One of the great's with no radius in its form: one large explosion all the same.)
+    let Some(size) = f.booms.iter().find(|b| b.0 == shot).map(|b| b.1).or_else(|| great_one.then_some(2.2)) else { return false };
+    blast(at, size, || moment("explosion_big", form), now);
+    tracing::info!(shot, size, ?at, "mod menu: thrown, it explodes");
+    true
 }
 
 /// A ball's burst where it struck (nobody but the one it struck is hurt by it).
 pub(super) fn bursts(b: &Ball, form: usize, at: [f32; 3], (c0, c1): Handle, now: u64) {
+    // What his source shows where it ends, as large as the runtime's blast is wide.
+    if let Some(look) = b.look {
+        let name = look.replacen("_shot_", "_burst_", 1);
+        if cards::there(&name) {
+            cards::burst(&name, Event::Start, at, b.way, 1.0, 1.6);
+        }
+        let shot = look.split_once("_shot_").map_or("", |x| x.1);
+        // OPEN's fire flies as its source draws it (SUKUNA TEST's, the game's own fire) but ends as the curse's: the blaze
+        // left on the ground, the cars thrown.
+        if curse::is_fire(b.kind)
+            && let Some(heard) = curse::bursts(b, at, (c0, c1), now)
+        {
+            moment(heard, form);
+            return;
+        }
+        if !explodes(form, shot, at, (c0, c1), now) {
+            sound_or("explosion", form, || goku_sfx("dz_golpe3"));
+        }
+        tracing::info!(look, ?at, "mod menu: thrown, its burst");
+        return;
+    }
     // A thing is no ball of ki: it strikes, and that is all.
     if b.thing.is_some() {
+        if cards::its(form, "thrown_hit", at, b.way, 0.6) {
+            return;
+        }
         fx::play("goku_crush", fx_at(at, 0.05, 0.1).strong(0.3), now);
         return;
     }
@@ -1338,8 +1481,14 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
     let lock = locked();
     // Where he is held: what the title says of him may be a little under it (a pass without being held).
     let at = if f.busy { f.at } else if flying && !broken { flight_at().filter(|h| len3(sub3(*h, p)) < 30.0).unwrap_or(p) } else { p };
+    // Under a source's scene camera the view is that camera's, turned about him: he would turn to it and it with him, round
+    // and round when nobody is there to face (the player's game of 18/12, JOTARO's time stop alone: 11 519 degrees in 3 s).
+    // The view from before it is kept.
+    let scene = shots::on(now);
     if acts {
-        f.view = camera_now(f.view);
+        if !scene {
+            f.view = camera_now(f.view);
+        }
         if !f.busy && (fought.is_none() || pressed | held != 0 || ask.is_some()) {
             let flat = norm3([f.view[0], f.view[1], 0.0]);
             // Hurt, or up again, without asking for anything: as he stands.
@@ -1393,7 +1542,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
     }
     // A dash goes where he looks, not at what stands there (the ground a few metres ahead).
     let dash = |f: &Fight| f.busy && moves_of(&f.clip).is_some_and(|m| m.starts_with("dash") || m.starts_with("homing"));
-    let aim = if acts && (dash(f) || (pressed & DODGE | held & FLY) != 0 && !f.busy) { dash_way(f.view) } else if acts { aim_way(c.0, c.1, add3(hands[0], sub3(hands[1], hands[0]), 0.5), f.view) } else if lock.is_some() || told != 0 || controls::panel_shown() { camera_now(f.view) } else { f.view };
+    let aim = if acts && (dash(f) || (pressed & DODGE | held & FLY) != 0 && !f.busy) { dash_way(f.view) } else if acts && !scene { aim_way(c.0, c.1, add3(hands[0], sub3(hands[1], hands[0]), 0.5), f.view) } else if scene { f.view } else if lock.is_some() || told != 0 || controls::panel_shown() { camera_now(f.view) } else { f.view };
     if struck && f.recharging {
         tracing::info!(health, "mod menu: GOKU, hurt while recharging: broken off");
     }
@@ -1405,7 +1554,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
     let (life, whole) = its.as_ref().map_or((0.0, false), |r| (battle::HIS_LIFE, r.whole));
     let mut landed = std::mem::take(&mut f.landed);
     landed.extend(rival::landed());
-    let body = Body { id: rival::HIM, body: if its.is_some() { id_of(c) } else { 0 }, life, whole, floor, struck, hard, risen, set, broken, grounded, tireless: features::ki_free(), held, pressed: if broken { pressed & !(STRIKE | KI | VOLLEY | DODGE) } else { pressed }, ask: if taken { None } else { ask }, at, facing: f.front, aim, hands, stick, other: stand::other(0), ..Default::default() };
+    let body = Body { id: rival::HIM, body: if its.is_some() { id_of(c) } else { 0 }, life, whole, floor, struck, hard, risen, set, broken, grounded, tireless: features::ki_free(), held, pressed: if broken { pressed & !(STRIKE | KI | VOLLEY | DODGE) } else { pressed }, ask: if taken { None } else { ask }, at, facing: f.front, aim, hands, stick, other: stand::other(0), shows: called::shows(features::goku_model()), wall: if forms::can(form).walls && !broken { wall_at(c, at, f.front) } else { [0.0; 3] }, ..Default::default() };
     if taken && ask.is_some() {
         hud::refuse(why::said(why::BUSY));
     }
@@ -1427,6 +1576,9 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         f.leave(flying, taken, c, now);
         return false;
     };
+    if measure::pass([Some(measure::Side { answer: &answer, id: id_of(c), at: if f.busy { f.at } else { at }, asked: body.ask }), its.as_ref().zip(other.as_ref()).map(|(r, o)| measure::Side { answer: o, id: id_of(rival::HANDLE), at: r.at, asked: None })], dt_ms, now) {
+        cards::summed("battle over");
+    }
     if its.is_some() {
         f.life = Some((answer.life / answer.life_most.max(1.0)).clamp(0.0, 1.0));
         let was = std::mem::replace(&mut f.hurled, answer.thrown);
@@ -1475,7 +1627,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                     cards::burst("hit1", Event::Start, before, f.front, 0.6, 0.4);
                 }
                 // Those that send him flying have their cry, the rush none (docs/custom/BT3_SONS.md).
-                let heavy = clip.ends_with("_hit") && !clip.starts_with("guard_");
+                let heavy = gives(&clip);
                 if heavy {
                     moment("attack_cry", form);
                 } else if clip == "kic_start" || clip == "dash_kic_start" {
@@ -1494,14 +1646,22 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
             }
             Said::Fired { ball, shot, at, way, .. } if shot == "tech3" => {
                 let key = FX_BALLS + 8_192 + u64::from(ball);
-                f.balls.push(Ball { at, way, speed: 0.0, radius: own.ball.unwrap_or(7.0), colour: [0.55, 0.8, 1.0], born: now, life: 10_000, kind: BOMB, fx: "Spiritbomb", fx_scale: 0.07, key, burst: "", thing: None });
+                f.balls.push(Ball { at, way, speed: 0.0, radius: own.ball.unwrap_or(7.0), colour: [0.55, 0.8, 1.0], born: now, life: 10_000, kind: BOMB, fx: "Spiritbomb", fx_scale: 0.07, key, burst: "", thing: None, look: None });
                 tracing::info!(?at, ?way, "mod menu: GOKU, the ball of his ultimate thrown");
             }
             Said::Scene { at, way } => f.origin = Some((at, way)),
             Said::Fired { ball, shot, at, way, .. } => {
+                // His double sent off with his technique, drawn where this shot is (NARUTO's Rasengan).
+                doubles::sent(0, form, ball, &shot, at, way, f.at, now);
                 let (scale, radius) = shot_size(&shot);
-                let thing = things::shot(form, &shot);
-                f.balls.push(Ball { at, way, speed: 0.0, radius, colour: ki_colour(form), born: now, life: 10_000, kind: curse::kind(form, &shot), fx: looks.ball, fx_scale: scale, key: FX_BALLS + 8_192 + u64::from(ball), burst: looks.burst, thing });
+                let (thing, look) = (things::shot(form, &shot), cards::shot(form, &shot));
+                f.balls.push(Ball { at, way, speed: 0.0, radius, colour: ki_colour(form), born: now, life: 10_000, kind: curse::kind(form, &shot), fx: looks.ball, fx_scale: scale, key: FX_BALLS + 8_192 + u64::from(ball), burst: looks.burst, thing, look });
+                // What his source shows of it: his technique's gesture is heard by its own marks.
+                if let (Some(look), Some(b)) = (look, f.balls.last()) {
+                    cards::hold(card_of(b), look, cards::Hold::Point, at, None, way, 1.0, now);
+                    tracing::info!(shot, look, ?at, ?way, "mod menu: GOKU, thrown");
+                    continue;
+                }
                 // Theirs are heard by the marks of their gestures.
                 if curse::kind(form, &shot) != 0 {
                     continue;
@@ -1534,8 +1694,9 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
             }
             Said::Stop { seconds } => {
                 if seconds > 0.0 {
-                    stop::begins(0, position_of(c.0, c.1).unwrap_or_default(), seconds, now);
-                    moment("time_stops", form);
+                    stop::begins(0, position_of(c.0, c.1).unwrap_or_default(), seconds, false, now);
+                    // (Its sound is the gesture's own, at the picture of the source's table: `sound time_stops`.)
+                    cards::its(form, "time_wind", at, f.front, 1.0);
                 } else {
                     let said = stop::said();
                     stop::ends(now);
@@ -1545,6 +1706,9 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                 }
             }
             Said::Hit { ball, target, damage, push, react, at, way, kept, .. } => {
+                if let Some(n) = ball {
+                    doubles::sent_struck(0, n, at, now);
+                }
                 let thrown = match ball {
                     // One that met a wall at the pass before is gone.
                     Some(n) => match f.ball(n) {
@@ -1562,6 +1726,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                         }
                     }
                     // A scene's blows have their own marks for what is seen and heard.
+                    None if react == React::None => {}
                     None if f.carried.is_some() || f.prey.is_some() => f.swings.clear(),
                     None if react == React::Bind => {
                         f.swings.clear();
@@ -1572,8 +1737,8 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                         f.swings.clear();
                         let last = react != React::Stagger;
                         if curse::struck(form, &f.clip, react, [at[0], at[1], at[2] + 0.35], way, now) {
-                        } else if cards::own(form).is_some() {
-                            cards::struck(react, answer.charge, f.clip.ends_with("_rush_5") || f.clip.ends_with("_rush_10"), [at[0], at[1], at[2] + 0.35], way);
+                        } else if cards::own(form).is_some() || cards::has(form, "hit1") {
+                            cards::struck(form, react, answer.charge, f.clip.ends_with("_rush_5") || f.clip.ends_with("_rush_6") || f.clip.ends_with("_rush_10"), [at[0], at[1], at[2] + 0.35], way);
                         } else {
                             fx::play(if last { looks.punch_end } else { looks.punch }, Place::facing([at[0], at[1], at[2] + 0.35], way).scaled(if last { 0.5 } else { 0.4 }).slowed(0.1), now);
                         }
@@ -1594,6 +1759,14 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                 }
                 // Its life is the runtime's, which has counted it already.
                 if h == rival::HANDLE {
+                    continue;
+                }
+                // (The player's game closed with no word, 19/12 night, as the PERFECT SUSANOO's Kagutsuchi burst on a
+                // passer-by: the last line of its log was the burst. Who it struck is said before anything is asked of him,
+                // and nothing is asked of one who is no longer there.)
+                tracing::info!(handle = h.1, vehicle, damage, ?react, shot = thrown.is_some(), "mod menu: GOKU, struck");
+                if position_of(h.0, h.1).is_none() {
+                    tracing::info!("mod menu: GOKU, struck, gone already");
                     continue;
                 }
                 if vehicle {
@@ -1655,9 +1828,31 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                     tracing::info!(?end, share, "mod menu: GOKU, the exchange of blows is over");
                 }
             }
-            Said::Called { at, .. } | Said::Gone { at, .. } => lines(at, f.front, now),
-            // No fighter's files ask for it yet: the form stays, and it is said.
-            Said::Form(name) => tracing::warn!(name, "mod menu: GOKU, a form asked by its moveset that nothing gives"),
+            Said::Called { at, .. } | Said::Gone { at, .. } => lines(form, at, f.front, now),
+            // Another form of his own, and no one else's.
+            Said::Form(name) => match forms::named(&name).filter(|i| fighters::of(form).range().contains(i)) {
+                Some(to) => {
+                    features::set_goku_form(to);
+                    tracing::info!(name, "mod menu: GOKU, his moveset makes him another form");
+                }
+                None => tracing::warn!(name, "mod menu: GOKU, a form asked by its moveset that nothing gives"),
+            },
+            Said::Put { target, at: to, way } => {
+                comes(form, to, way, now);
+                match whose(target) {
+                    Some((h, ..)) if h == rival::HANDLE => rival::put(to, way),
+                    Some((h, ..)) => {
+                        ground::place(h.0, h.1, to);
+                        native(N_SET_HEADING, &[h.0, h.1, heading_of(way).to_bits() as u64]);
+                    }
+                    None => {}
+                }
+                tracing::info!(target, ?to, "mod menu: GOKU, they have changed places");
+            }
+            Said::Mark { what, target, seconds, holds } => {
+                tracing::info!(what, target, seconds, holds, "mod menu: GOKU, what he leaves on someone");
+                marks::told(0, form, &what, target, seconds, now);
+            }
             Said::Weak(on) => {
                 if on {
                     hud::refuse("WEAKENED UNTIL FULL KI");
@@ -1671,7 +1866,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                     } else {
                         fx::play("S_S", fx_at(at, 0.2, 0.05).strong(0.5), now);
                     }
-                    if !flying {
+                    if !flying && !fighters::of(form).unmixed() {
                         fx::play("goku_crush", fx_at([at[0], at[1], at[2] - 0.95], 0.35, 0.3).strong(0.45), now);
                     }
                     sound_or("max_power", form, || goku_sfx("dz_groundsmash"));
@@ -1681,7 +1876,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
             }
             // The one it was for is gone: he is back where he was, and it is said (the game it is from does so).
             Said::Blink { target: 0, way, .. } => {
-                lines(at, way, now);
+                lines(form, at, way, now);
                 (f.away, f.front) = (None, way);
                 hud::refuse("TARGET LOST");
                 tracing::info!(?at, "mod menu: GOKU, vanish: its target gone, back where he was");
@@ -1691,7 +1886,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                 f.front = way;
                 // In a scene it is the camera that cuts: what is seen and heard of it is at its own marks.
                 if !answer.aloft {
-                    lines(to, way, now);
+                    comes(form, to, way, now);
                     // Gone for a moment first: that was seen and heard as he left.
                     if f.away.take().is_none() {
                         leaves(at, way, form, now);
@@ -1704,6 +1899,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
                 let high = !flying && !broken && ground::ground(c, f.at).is_none_or(|g| f.at[2] - g - ground::stand() > HIGH);
                 // Let go by its last blow before; here only when it never came.
                 f.drops("over", now);
+                stop::scene_over(0, now);
                 let held = std::mem::take(&mut f.scene);
                 (f.effect, f.prey) = (None, None);
                 f.scene_over();
@@ -1738,7 +1934,9 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         if takes_off(f.view, body.stick, whom.filter(|_| homing).map(|p| sub3(p, f.at))) {
             flight_here(f.at, true, c, now);
             let feet = [f.at[0], f.at[1], f.at[2] - 0.95];
-            fx::play("goku_crush", fx_at(feet, 0.2, 0.25).strong(0.4), now);
+            if !fighters::of(form).unmixed() {
+                fx::play("goku_crush", fx_at(feet, 0.2, 0.25).strong(0.4), now);
+            }
             moment("flight_up", form);
         }
     }
@@ -1751,10 +1949,13 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
     *LOCKED.lock().unwrap_or_else(|e| e.into_inner()) = foe;
     if let Some((_, p)) = foe {
         mark(p, now, orbs);
-        follow(c, at, p, camera_now(f.view), dt_ms as f32 / 1000.0);
+        // Not under a scene's camera: the gameplay camera behind it was turned by that one's way, anywhere.
+        if !scene {
+            follow(c, at, p, camera_now(f.view), dt_ms as f32 / 1000.0);
+        }
     }
     let seen = hud::Seen { form: fighters::form(form).name.to_owned(), boost_s: answer.boost_s, sense_s: answer.sense_s, techniques: answer.techniques, locked: foe.map(|(_, p)| len3(sub3(p, at))), combo: answer.combo, state: flight_said(c, dashes(f)), old: false, words: answer.words.clone() };
-    f.tank(answer.tank, seen, form, at, c, now);
+    f.tank(remote::Tank { plain: !forms::can(form).power, ..answer.tank }, seen, form, at, c, now);
     if f.busy {
         clips::seek(answer.clip_ms);
         // A blow that met nobody is heard once it is over.
@@ -1776,7 +1977,9 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         if std::mem::take(&mut f.touched) && dash(f) {
             flight_touches(c.0, c.1);
             moment("landing_light", form);
-            fx::play("S_GR1", fx_at([f.at[0], f.at[1], f.at[2] - 0.95], 0.2, 0.1), now);
+            if !fighters::of(form).unmixed() {
+                fx::play("S_GR1", fx_at([f.at[0], f.at[1], f.at[2] - 0.95], 0.2, 0.1), now);
+            }
         }
         // His body turned to the way he goes.
         let up = if dash(f) && features::goku_flying() && len3(answer.velocity) > 1.0 { norm3(answer.velocity)[2].clamp(-1.0, 1.0).asin() } else { 0.0 };
@@ -1795,9 +1998,12 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         let near = found.iter().filter(|x| !x.2 && before(x.1) > 0.5 * len3(sub3(x.1, me)) && len3(sub3(x.1, me)) < 12.0).min_by(|a, b| len3(sub3(a.1, me)).total_cmp(&len3(sub3(b.1, me)))).map(|x| x.1);
         let what = f.clip.clone();
         let user = stand::User { who: 0, form, at: me, front, what: moves_of(&what).filter(|_| f.busy), ms: answer.clip_ms as f32, foe: foe.map(|x| x.1).or(near), gone: broken || gone() };
+        doubles::step(0, form, user.what, user.ms, me, front, user.gone, now);
+        shots::step(c, form, user.what, user.ms, me, front, f.prey.is_none() && f.carried.is_none(), now);
+        shots::aside(&found, now);
         stand_seen(stand::step(user, now), 0, form, now);
         let style = forms::form(form).map_or(String::new(), |f| f.style.clone());
-        called::step(0, &style, if broken || gone() { &[] } else { &answer.helpers }, now);
+        called::step(0, (form, &style), if broken || gone() { &[] } else { &answer.helpers }, now);
         stop::step(c, me, now);
         // Told a little before, so that the colours come back on it.
         if let Some((by, role)) = stop::soon(now) {
@@ -1808,9 +2014,18 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
             }
         }
     }
+    marks::step(|id| if id == id_of(c) { Some(if f.busy { f.at } else { p }) } else { whose(id).map(|x| x.1) }, now);
     if let Some(answer) = other {
         let him = if f.busy { f.at } else { p };
         rival::shows(answer, score, c, him, features::goku_flying() || f.hurled != remote::Thrown::No, whose, orbs, now);
+        // It took his place and gave him its own.
+        if let Some((to, way)) = rival::moved_him() {
+            (f.at, f.front) = (to, way);
+            if features::goku_flying() {
+                FLIGHT.lock().unwrap_or_else(|e| e.into_inner()).at = to;
+            }
+            ground::place(c.0, c.1, to);
+        }
     }
     // The balls where it has them, each stopped by what stands in its way.
     let mut kept = Vec::with_capacity(f.balls.len());
@@ -1823,6 +2038,8 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         };
         if let Some((hit, _)) = gojo_probe(c.0, c.1, b.at, add3(there.at, there.way, there.radius)) {
             f.landed.push((number, hit));
+            // A double sent off with it strikes what stopped it.
+            doubles::sent_struck(0, number, hit, now);
             fx::release(b.key);
             cards::signal(card_of(&b), Event::Stop);
             cards::release(card_of(&b));
@@ -1839,7 +2056,9 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
             kept.push(b);
             continue;
         }
-        if curse::theirs(b.kind) {
+        if let Some(look) = b.look {
+            cards::hold(card_of(&b), look, cards::Hold::Point, b.at, None, b.way, 1.0, now);
+        } else if curse::theirs(b.kind) {
             curse::flies(&b, now, orbs);
         } else if let (Some(own), BOMB) = (cards::own(form), b.kind) {
             cards::hold_from(card_of(&b), &format!("{own}_tech3"), Event::Fire, b.at, b.way, 1.0, now);
@@ -1852,6 +2071,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         kept.push(b);
     }
     f.balls = kept;
+    doubles::sent_step(0, &f.balls.iter().map(|b| ((b.key - FX_BALLS - 8_192) as u32, b.at, b.way)).collect::<Vec<_>>(), now);
     let doing = curse::Doing { who: 0, form, what: moves_of(&f.clip).filter(|_| f.busy && !broken), ms: answer.clip_ms as f32, at: if f.busy { f.at } else { p }, front: f.front, hands, foe: foe.map(|x| x.1).or_else(rival::there) };
     curse::step(&doing, now, orbs);
     curse::draw(now, orbs);
@@ -1878,6 +2098,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
     if f.busy || taken {
         f.still = now;
         f.gait.forget();
+        f.runs_no_more(now);
         f.track.0.clear();
         f.trace(c, p, answer.velocity, 0.0, flying, now);
         return true;
@@ -1889,6 +2110,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
     f.trace(c, p, [0.0; 3], speed, flying, now);
     if broken || flying {
         f.still = now;
+        f.runs_no_more(now);
         if std::mem::take(&mut f.gait).airborne() && !flying {
             clips::stop_in(now, GUARD_OUT_MS);
         }
@@ -1913,6 +2135,7 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
         match f.gait.step(seen, now) {
             gait::Do::Play(air) => {
                 f.guard = false;
+                f.run.forget();
                 let on = gait::play(air, &own.style, now);
                 tracing::info!(?air, rise, over = over.unwrap_or(f32::NAN), jumps, on, "mod menu: GOKU, off the ground by himself");
             }
@@ -1932,14 +2155,39 @@ pub(super) fn step(fun: u64, form: usize, taken: bool, c: Handle, now: u64, orbs
     } else if std::mem::take(&mut f.gait).airborne() {
         clips::stop_in(now, GUARD_OUT_MS);
     }
+    // The title runs him: his own run in the place of the title's, if he has one.
+    let own_run = if bt3 { gait::own_run(&own.style) } else { None };
+    if let Some(own_run) = own_run {
+        let free = !f.gait.left() && (shown || gait::may_run()) && gait::only_runs(now) && !yes(N_SWIMMING, c);
+        let told = speed > 1.0 && (yes(N_RUNNING, c) || yes(N_SPRINTING, c));
+        match f.run.step(gait::OnFoot { told, free, speed }, dt_ms, now) {
+            did @ (gait::Runs::Begins(v) | gait::Runs::Goes(v)) => {
+                let on = gait::runs(&own_run, v, now);
+                if matches!(did, gait::Runs::Begins(_)) {
+                    tracing::info!(speed, on, "mod menu: GOKU, his own run");
+                }
+                (f.guard, f.still) = (false, now);
+                if let Some(to) = heading() {
+                    turns_to(to, dt_ms as f32 * 0.015);
+                }
+                return true;
+            }
+            gait::Runs::Ends => {
+                // Unless another movement is what plays already.
+                if clips::showing() && gait::may_run() {
+                    clips::stop_in(now, 200);
+                }
+                tracing::info!(speed, told, free, "mod menu: GOKU, out of his own run");
+            }
+            gait::Runs::No => {}
+        }
+    } else {
+        f.runs_no_more(now);
+    }
     let waits = bt3 && gait::stands(now);
     if shown && waits && !recent && let Some(to) = heading() {
         // Turned on the spot by the title, he turns with it.
-        let from = f32::from_bits(SUKUNA_FRONT.load(Ordering::Relaxed));
-        let off = (to - from + 540.0).rem_euclid(360.0) - 180.0;
-        if off.is_finite() && off.abs() > 2.0 {
-            SUKUNA_FRONT.store((from + off * (dt_ms as f32 * 0.008).min(1.0)).to_bits(), Ordering::Relaxed);
-        }
+        turns_to(to, dt_ms as f32 * 0.008);
     }
     let wants = features::leaves_guard() || !recent && !waits || f.gait.left();
     match stance(shown, wants, speed, &mut f.still, if bt3 { gait::STANDS_MS } else { GUARD_BACK_MS }, now) {
@@ -2087,6 +2335,11 @@ mod tests {
     fn a_target_s_number_is_its_handle_s() {
         assert_eq!(id_of((0, 0)), 1);
         assert_ne!(id_of((5, 7)), id_of((7, 5)));
+        // The handles of the player's sessions of 11/12, 14/12 and 18/12: the first words of two of them have their top bit set.
+        for h in [(0x3708_10d8_5b3a_6bb2, 0x2_0003_6b1c_3343), (0x3243_e3e3_20ad_bc8b, 0x2_0003_6b20_6dfb), (0xe06f_697c_f018_3c0e, 0x2_0003_6b1b_461a), (0xde0f_f2db_40c7_d57c, 0x2_0003_6b24_83ff)] {
+            assert_eq!(id_of(h) & HELPER_BIT, 0, "{h:x?}");
+        }
+        assert_ne!(id_of((0xde0f_f2db_40c7_d57c, 0x2_0003_6b24_83ff)), id_of((0xde0f_f2db_40c7_d57c, 0x2_0001_6b24_83fb)));
     }
 
     /// The player, 12/12, 20:15: "les adversaires meurent avant la fin des techniques". Ten times his life in a sequence:
@@ -2289,6 +2542,13 @@ mod tests {
             assert!(!busy(), "chain {n}");
             assert!(highest < 0.08, "chain {n}: {highest} m from where he stands");
         }
+    }
+
+    /// Only who strikes shouts: who falls or guards does not, though his clips end the same way.
+    #[test]
+    fn who_falls_does_not_shout_as_if_he_struck() {
+        assert!(["heavy_up_hit", "rasengan_hit", "far_hit"].iter().all(|c| gives(c)));
+        assert!(!["ground_hit", "guard_hit", "ground_bounce", "rush_1"].iter().any(|c| gives(c)));
     }
 
     /// The whole pass against a title that answers only where things are: nothing waits for itself, the body is taken and

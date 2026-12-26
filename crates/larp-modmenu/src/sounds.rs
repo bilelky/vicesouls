@@ -244,9 +244,9 @@ family = "impacts"
             }
         }
         silent.dedup();
-        // What a Stand user does not do: GOKU's beams, ki shots and bombs.
+        // What no one but a Saiyan does: GOKU's beams, ki shots and bombs.
         let beams = ["kame_", "superkame_", "instant_", "ki_shot", "charged_shot", "spirit_bomb"];
-        silent.retain(|s| !who.costumes() || !beams.iter().any(|b| s.starts_with(b)));
+        silent.retain(|s| who.saiyan() || !beams.iter().any(|b| s.starts_with(b)));
         println!("{} moments, silent: {silent:?}", ROLES.len());
         assert!(!silent.iter().any(|s| !speaks(s.split(' ').next().unwrap()) && !s.starts_with("tech") && !s.starts_with("flight_loop")), "{silent:?}");
     }

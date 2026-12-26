@@ -397,6 +397,8 @@ fn menu_pad(pad: PadState) -> (PadState, bool) {
     // GOJO's fighting style: the melee button as the title is shown it: X (bit 4).
     larp_modmenu::features::attack_button_in(shown.buttons & X != 0);
     larp_modmenu::features::buttons_in(shown.buttons);
+    // The camera we hold ourselves turns with the right stick (the giant's: the title's own does not, while ours is shown).
+    larp_modmenu::features::right_stick_in(pad.right_x, pad.right_y);
     // NO-CLIP: the left stick and the triggers move the character ourselves.
     let up = pad.right_trigger - pad.left_trigger;
     if larp_modmenu::features::noclip_sticks_in(pad.left_x, pad.left_y, up) {
@@ -428,6 +430,7 @@ fn watch_mod_menu_keys() {
         loop {
             std::thread::sleep(Duration::from_millis(10));
             let ours = focused();
+            larp_modmenu::keys_held(ours, &down);
             for key in keys.look(ours, down) {
                 if !mnk::MENU_OPEN.load(Ordering::Relaxed) {
                     larp_modmenu::key_event(key);

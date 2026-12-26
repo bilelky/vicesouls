@@ -49,7 +49,7 @@ fn counts(line: usize) -> usize {
 /// Who may be fought: everyone, but for those not ready yet in the menu of one character (the player, 14/12: "il aura
 /// toujours la possibilité de mettre en custom battle tous les persos qu'on a").
 fn offered(f: &fighters::Fighter) -> bool {
-    !f.draft || crate::chosen::who().is_none_or(|his| his.draft)
+    !f.draft || crate::characters::drafts() && (crate::chosen::who().is_none_or(|his| his.draft) || crate::chosen::second().is_some_and(|g| g.draft))
 }
 
 /// The next one that may be fought, from `form`'s, in his first form.
