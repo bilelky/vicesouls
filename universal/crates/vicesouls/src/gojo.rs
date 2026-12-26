@@ -21,13 +21,13 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Interface, PCSTR, s};
 
 use crate::host::{Host, transition};
-use crate::skinned::{GLOW_STRIDE, MODEL_STRIDE, Posed, Shared, VERTEX_BYTES, Vmdl, actor_rows, frames, shaded};
+use crate::skinned::{FIRE_BYTES, GLOW_STRIDE, MODEL_STRIDE, Posed, Shared, VERTEX_BYTES, Vmdl, actor_rows, fire_of, frames, shaded, views, with_frame};
 
 const SOURCE: &str = include_str!(concat!(env!("OUT_DIR"), "/inscene.hlsl"));
 
 /// As inscene.rs.
 const MOST_GUARDS: usize = 8;
-const MOST_ORBS: usize = 192;
+const MOST_ORBS: usize = 448;
 /// The draws of one recording at most: the characters, the glows, the rigid models (24) and the bodies of ours.
 const MOST_EXTRAS: usize = MOST_PROPS + larp_modmenu::scene::PUPPETS;
 /// The rigid models: SUKUNA's, and what the two who fight throw.
@@ -91,6 +91,8 @@ struct Look {
     vertices: ID3D12Resource,
     indices: ID3D12Resource,
     atlas: ID3D12Resource,
+    /// Its vertices' flames (KURAMA's coat, 18/12; zeros for the others), the second vertex buffer.
+    fire: ID3D12Resource,
 }
 
 impl Look {
@@ -99,7 +101,8 @@ impl Look {
         let index_bytes: Vec<u8> = model.indices.iter().flat_map(|i| i.to_le_bytes()).collect();
         let indices = upload(host, &index_bytes)?;
         let atlas = upload(host, model.atlas.as_ref().map_or(&[255u8; 4][..], |a| &a.texels))?;
-        Ok(Look { model, bind, vertices, indices, atlas })
+        let fire = upload(host, &fire_of(&model))?;
+        Ok(Look { model, bind, vertices, indices, atlas, fire })
     }
 }
 
@@ -143,7 +146,7 @@ fn glow_scale() -> f32 {
 
 fn halo(look: f32) -> f32 {
     use larp_modmenu::scene::*;
-    if look == ORB_VOID || look == ORB_FLASH || look == ORB_STREAKS || look == ORB_LINES || look == ORB_BOLTS {
+    if look == ORB_STOP || look == ORB_VOID || look == ORB_FLASH || look == ORB_STREAKS || look == ORB_LINES || look == ORB_BOLTS {
         1.0
     } else if look == ORB_ARC {
         1.6
@@ -195,7 +198,7 @@ fn orb_rows(o: &[f32; larp_modmenu::scene::ORB_FLOATS], camera: [f32; 3], glow: 
     for k in 0..3 {
         out[k * 4..k * 4 + 4].copy_from_slice(&[u[k] * reach, v[k] * reach, axis[k] * reach * flat, centre[k]]);
     }
-    out[12..16].copy_from_slice(&[o[4], o[5], o[6], o[7] * glow]);
+    out[12..16].copy_from_slice(&[o[4], o[5], o[6], if o[8] == larp_modmenu::scene::ORB_STOP { o[7] } else { o[7] * glow }]);
     out[16..20].copy_from_slice(&[o[8], o[9], r, o[11]]);
     out
 }
@@ -264,7 +267,11 @@ struct Gojo {
     bind: Vec<([[f32; 3]; 3], [f32; 3])>,
     vertices: ID3D12Resource,
     indices: ID3D12Resource,
+    /// The look's flames, the second vertex buffer.
+    fire: ID3D12Resource,
     orb: (ID3D12Resource, ID3D12Resource, u32, u32),
+    /// Its flames: none (zeros).
+    orb_fire: ID3D12Resource,
     /// The sprite sheet (`larp_modmenu::sprites`), bound in the atlas's place while the glows are drawn.
     sprites: Option<ID3D12Resource>,
     /// SUKUNA's rigid models (`larp_modmenu::props`), loaded when first asked for.
@@ -321,11 +328,12 @@ impl Gojo {
                 Look::upload(&host, parse(&first)?)?
             }
         };
-        let Look { model, bind, vertices, indices, atlas } = loaded;
+        let Look { model, bind, vertices, indices, atlas, fire } = loaded;
         let (vs, ps) = SHADERS.get().ok_or("shaders not compiled yet")?.clone()?;
         let (ov, oi) = sphere(16, 24);
         let oib: Vec<u8> = oi.iter().flat_map(|i| i.to_le_bytes()).collect();
         let orb = (upload(&host, &ov)?, upload(&host, &oib)?, ov.len() as u32, oi.len() as u32);
+        let orb_fire = upload(&host, &vec![0u8; (ov.len() / VERTEX_BYTES).max(1) * FIRE_BYTES])?;
         let constants = host.upload_buffer(crate::hostmem::Pool::Upload, (SLOTS * SLOT_BYTES) as u64).ok_or("constant buffer not made")?;
         // SAFETY: the vertex shader's bytes; plain creations.
         let (root, srv, srv_step) = unsafe {
@@ -351,7 +359,9 @@ impl Gojo {
             bind,
             vertices,
             indices,
+            fire,
             orb,
+            orb_fire,
             sprites,
             props: Default::default(),
             prev_puppets: Vec::new(),
@@ -435,6 +445,7 @@ impl Gojo {
             vertices: std::mem::replace(&mut self.vertices, next.vertices),
             indices: std::mem::replace(&mut self.indices, next.indices),
             atlas: std::mem::replace(&mut self.atlas, next.atlas),
+            fire: std::mem::replace(&mut self.fire, next.fire),
         };
         self.others[at] = (self.look, Some(before));
         crate::log::line(&format!("gojo: look {} -> {want}", self.look));
@@ -463,6 +474,9 @@ impl Gojo {
             element(s!("BLENDWEIGHT"), DXGI_FORMAT_R8G8_UNORM, 30),
             element(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 32),
             element(s!("TILE"), DXGI_FORMAT_R8G8B8A8_UINT, 40),
+            // The second buffer: the flames (`FIRE_BYTES` a vertex; inscene.rs's).
+            D3D12_INPUT_ELEMENT_DESC { InputSlot: 1, SemanticIndex: 1, ..element(s!("TEXCOORD"), DXGI_FORMAT_R16G16_FLOAT, 0) },
+            D3D12_INPUT_ELEMENT_DESC { InputSlot: 1, ..element(s!("FIRE"), DXGI_FORMAT_R8G8B8A8_UINT, 4) },
         ];
         let make = |glowing: bool| -> Result<ID3D12PipelineState, String> {
             // SAFETY: the shaders' bytes and the layout, alive through the call.
@@ -675,6 +689,33 @@ impl Gojo {
             l.OMSetRenderTargets(2, Some(rtvs.as_ptr()), false, Some(&dsv));
             l.RSSetViewports(&[D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]);
             l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
+            // What time stopped is seen through, first of all: the title's picture alone is seen so, and what is ours is drawn
+            // over it with its own colours (one only, whatever its place in the list and the number of the others).
+            let still = scene.orbs.iter().find(|o| o[8] == larp_modmenu::scene::ORB_STOP && o.iter().all(|f| f.is_finite()) && o[3] > 0.0);
+            if let Some(o) = still {
+                l.SetGraphicsRootSignature(&self.root);
+                l.SetPipelineState(&glow_pso);
+                l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                l.IASetVertexBuffers(0, Some(&views(&self.orb.0, &self.orb_fire, self.orb.2 as usize)));
+                l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: self.orb.1.GetGPUVirtualAddress(), SizeInBytes: self.orb.3 * 4, Format: DXGI_FORMAT_R32_UINT }));
+                l.SetGraphicsRootShaderResourceView(1, self.atlas.GetGPUVirtualAddress());
+                l.SetGraphicsRootShaderResourceView(2, copy.as_ref().map_or(self.atlas.GetGPUVirtualAddress(), |(b, _)| b.GetGPUVirtualAddress()));
+                l.SetGraphicsRootDescriptorTable(3, gpu);
+                let c = shared.glow(look, &orb_rows(o, scene.camera, 1.0), &orb_rows(o, prev_camera, 1.0));
+                let at = free;
+                free += GLOW_STRIDE;
+                std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
+                l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
+                l.DrawIndexedInstanced(self.orb.3, 1, 0, 0, 0);
+                drawn += 1;
+            }
+            // Whom it holds takes the world's colours (`of_its_time`), where the picture could be read.
+            let chilled = |at: [f32; 3]| {
+                let (far, [.., all]) = (still.map_or(f32::MAX, |o| (0..3).map(|i| (at[i] - o[i]).powi(2)).sum::<f32>().sqrt()), shared.copied);
+                // Its share of the world's colours, and whether they are turned round where it is.
+                let its = still.filter(|o| far < o[5]).map_or(0.0, |o| 0.5 * o[7].clamp(0.0, 1.0) + if far < o[6] { 126.0 } else { 0.0 });
+                Shared { clip: shared.clip, prev_clip: shared.prev_clip, jitter: shared.jitter, copied: [shared.copied[0], shared.copied[1], shared.copied[2], all * (1.0 + its)] }
+            };
             // Before all that is bound below: they bind their own.
             if !scene.morphs.is_empty() {
                 let shown = crate::cards::Frame {
@@ -705,14 +746,7 @@ impl Gojo {
             l.SetGraphicsRootSignature(&self.root);
             l.SetPipelineState(&pso);
             l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            l.IASetVertexBuffers(
-                0,
-                Some(&[D3D12_VERTEX_BUFFER_VIEW {
-                    BufferLocation: self.vertices.GetGPUVirtualAddress(),
-                    SizeInBytes: self.model.vertices.len() as u32,
-                    StrideInBytes: VERTEX_BYTES as u32,
-                }]),
-            );
+            l.IASetVertexBuffers(0, Some(&views(&self.vertices, &self.fire, self.model.vertices.len())));
             l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
                 BufferLocation: self.indices.GetGPUVirtualAddress(),
                 SizeInBytes: (self.model.indices.len() * 4) as u32,
@@ -730,23 +764,20 @@ impl Gojo {
             for (k, s) in scene.skeletons.iter().take(if ready { MOST_GUARDS } else { 0 }).enumerate() {
                 let turned = scene.turned.get(k).and_then(|t| t.as_ref());
                 let before = prev_skeletons.get(k).map_or((s, turned), |b| (b, prev_turned.get(k).and_then(|t| t.as_ref())));
-                actors.push((None, (s, turned), before));
+                actors.push((None, (s, turned), before, k == 0 && scene.held & 1 != 0));
             }
             for (k, (id, s)) in scene.puppets.iter().enumerate().take(larp_modmenu::scene::PUPPETS) {
                 if let Some(Some(own)) = self.props.get(id) {
                     let turned = scene.puppets_turned.get(k).and_then(|t| t.as_ref());
                     let before = self.prev_puppets.get(k).filter(|p| p.0 == *id).map_or((s, turned), |p| (&p.1, self.prev_puppets_turned.get(k).and_then(|t| t.as_ref())));
-                    actors.push((Some(own), (s, turned), before));
+                    actors.push((Some(own), (s, turned), before, scene.held.checked_shr(k as u32 + 1).is_some_and(|b| b & 1 != 0)));
                 }
             }
-            for (who, (own, skeleton, before_skeleton)) in actors.into_iter().enumerate() {
+            for (who, (own, skeleton, before_skeleton, held)) in actors.into_iter().enumerate() {
                 let (model, bind) = own.map_or((&self.model, &self.bind), |o: &Look| (&o.model, &o.bind));
                 let look_of = match own {
                     Some(o) => {
-                        l.IASetVertexBuffers(
-                            0,
-                            Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: o.vertices.GetGPUVirtualAddress(), SizeInBytes: o.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
-                        );
+                        l.IASetVertexBuffers(0, Some(&views(&o.vertices, &o.fire, o.model.vertices.len())));
                         l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: o.indices.GetGPUVirtualAddress(), SizeInBytes: (o.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                         l.SetGraphicsRootShaderResourceView(1, o.atlas.GetGPUVirtualAddress());
                         let a = o.model.atlas.as_ref();
@@ -765,7 +796,8 @@ impl Gojo {
                 if let Some(source) = rows.source {
                     larp_modmenu::nodes::tell(if own.is_some() { 1 } else { who }, source);
                 }
-                let c = shared.character(look_of, model, bind, &rows);
+                let mut c = if held { chilled(skeleton.0[0]).character(look_of, model, bind, &rows) } else { shared.character(look_of, model, bind, &rows) };
+                with_frame(&mut c, scene.frame);
                 let at = free;
                 free += MODEL_STRIDE;
                 std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
@@ -783,10 +815,7 @@ impl Gojo {
                 let Some(Some(prop)) = self.props.get(id) else { continue };
                 let atlas = prop.model.atlas.as_ref();
                 let look = [light_scale(), atlas.map_or(1.0, |a| a.size()), atlas.map_or(1.0, |a| a.across()), if atlas.is_some() { 1.0 } else { 0.0 }];
-                l.IASetVertexBuffers(
-                    0,
-                    Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: prop.vertices.GetGPUVirtualAddress(), SizeInBytes: prop.model.vertices.len() as u32, StrideInBytes: VERTEX_BYTES as u32 }]),
-                );
+                l.IASetVertexBuffers(0, Some(&views(&prop.vertices, &prop.fire, prop.model.vertices.len())));
                 l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: prop.indices.GetGPUVirtualAddress(), SizeInBytes: (prop.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
                 l.SetGraphicsRootShaderResourceView(1, prop.atlas.GetGPUVirtualAddress());
                 let c = shared.prop(look, m, scene.camera, prev_camera);
@@ -800,16 +829,13 @@ impl Gojo {
             if !scene.orbs.is_empty() {
                 let glow = glow_scale();
                 l.SetPipelineState(&glow_pso);
-                l.IASetVertexBuffers(
-                    0,
-                    Some(&[D3D12_VERTEX_BUFFER_VIEW { BufferLocation: self.orb.0.GetGPUVirtualAddress(), SizeInBytes: self.orb.2, StrideInBytes: VERTEX_BYTES as u32 }]),
-                );
+                l.IASetVertexBuffers(0, Some(&views(&self.orb.0, &self.orb_fire, self.orb.2 as usize)));
                 l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: self.orb.1.GetGPUVirtualAddress(), SizeInBytes: self.orb.3 * 4, Format: DXGI_FORMAT_R32_UINT }));
                 if let Some(sprites) = &self.sprites {
                     l.SetGraphicsRootShaderResourceView(1, sprites.GetGPUVirtualAddress());
                 }
-                for (k, o) in scene.orbs.iter().take(MOST_ORBS).enumerate() {
-                    if !o.iter().all(|f| f.is_finite()) || o[3] <= 0.0 || (o[8] == larp_modmenu::scene::ORB_SPRITE && self.sprites.is_none()) {
+                for (k, o) in scene.orbs.iter().take(MOST_ORBS - 1).enumerate() {
+                    if o[8] == larp_modmenu::scene::ORB_STOP || !o.iter().all(|f| f.is_finite()) || o[3] <= 0.0 || (o[8] == larp_modmenu::scene::ORB_SPRITE && self.sprites.is_none()) {
                         continue;
                     }
                     let before = self.previous_orbs.get(k).filter(|_| self.previous.is_some()).unwrap_or(o);

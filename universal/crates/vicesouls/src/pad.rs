@@ -92,7 +92,9 @@ fn filter(pad: Gamepad) -> Gamepad {
     larp_modmenu::features::attack_button_in(u32::from(shown.buttons) & X != 0);
     larp_modmenu::features::buttons_in(u32::from(shown.buttons));
     let axis = |v: i16| (f32::from(v) / 32767.0).clamp(-1.0, 1.0);
-    larp_modmenu::controls::view_stick_in(axis(pad.thumb_rx), axis(pad.thumb_ry));
+    // The right stick to the lock-on's camera and to ours (the giant's): only the first was told, so the PERFECT SUSANOO's camera
+    // never turned with it (the player's game of 19/12 night: `stick=(0.0, 0.0)` in every one of its 30 lines).
+    larp_modmenu::features::right_stick_in(axis(pad.thumb_rx), axis(pad.thumb_ry));
     let up = larp_modmenu::controls::flight_up(triggers, u32::from(pad.buttons), &bits);
     if larp_modmenu::features::noclip_sticks_in(axis(pad.thumb_lx), axis(pad.thumb_ly), up) {
         return Gamepad { thumb_lx: 0, thumb_ly: 0, left_trigger: 0, right_trigger: 0, ..shown };

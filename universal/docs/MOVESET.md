@@ -1,4 +1,4 @@
-# ViceSoulsRuntime: movesets (API 11)
+# ViceSoulsRuntime: movesets (API 12)
 
 The runtime knows no character. A host gives it movesets as TOML (`vs_load`), then each pass the buttons, the hands, the
 aim and the targets (`vs_step`); it answers with commands: play a clip, a projectile leaves, someone is hit, the body is
@@ -9,7 +9,7 @@ schema = 1
 start = [{ on = "tap", button = "strike", to = "one" }]   # what begins from a free body, the first that fits
 [rules]          # hold_frames, buffer_frames, seek, combo_from, combo_step, combo_floor, behind, pitch_deg
 [shot.ball]      # damage, speed (m/s), life (s); turn (degrees/s to its target), push (m/s), radius
-[blow.jab]       # damage, reach (m), react = stagger | launch | lift | slam; push, stop_frames
+[blow.jab]       # damage, reach (m), react = stagger | launch | lift | slam; push, stop_frames, firm_frames (no button gets out of it for so long)
 [action.one]
 clip = "one"                 # or clips_by_pitch = [level, up, down]
 frames = 20
@@ -30,6 +30,7 @@ links = [{ on = "press", button = "strike", to = "two", after = 10, landed = tru
 - Getting about: `run` (m/s along the aim, or where the stick asks), `lunge` (to the target), both from frame `moves_from`;
   before it, `path = [[frame, right, ahead], ...]` in metres from where it began. `seek_far` takes a target from further
   than the rules' `seek`, `cone` (a cosine) only one near the aim. The speed the host is told is the mean of its pass.
+- `leaves = n`: from frame n on only the body comes to rest; the stick pushed ends the action there (else it plays to its end).
 - `{ at = 5, do = "blink", gap = 1.0 }`: behind its target at once (`VS_COMMAND_BLINK`: the host puts the body there).
 - Links `near` (at arm's length, or `within` metres; or no target left), `dry` (no energy), `blocked` (the host did not let it through), and
   the conditions `target`, `grounded` (true or false), `dir = "none"`.
@@ -146,6 +147,8 @@ at nothing it is out. The host only shows what it is told.
   Links `ground` and `wall`: `faster` (m/s at least), `keep` (the share of the pace kept). `down = true`: it lies, and stays
   so once out. `untouched = [from, to]`: nothing touches it during these frames.
 - `victim = "clip"` beside a `scene`: what the one held plays, a clip of the holder's moveset (`VS_COMMAND_PLAY` has its `set`).
+- `looks = [[frame, degrees], ...]` on a scene: which way the one held looks from that frame on, to the right of the scene's own
+  way (from who plays it to them); 180: at who plays it. Without it, along the scene's way: their movement turns them itself.
 - `breaks = n` on a scene: during its first n frames the one held gets out by pressing strike; both go by their `broken` link,
   the holder's from the action, the other's from `start`.
 - A shot's `react`; `to` and `host` together on a technique: the host's own beam for a player, the action for a pilot.
@@ -170,9 +173,9 @@ lasts = 150        # frames after which it weighs more and more; again: frames b
 - Pushes: strike, ki, volley and dodge pressed again and again, or a quarter turn of the stick. A pilot pushes by its level.
 - `VS_COMMAND_TRADE` once a step: the share, then won, lost or given up. Nobody else's blow touches either of them meanwhile.
 
-## The STORM family: on foot, in combos, with helpers (API 11, all optional)
+## The STORM family: on foot, in combos, with helpers (since API 11, all optional)
 
-Nothing here is a mode: a moveset uses what it needs.
+Nothing here is a mode: a moveset uses what it needs. `tests/arena.toml` is two fighters of our own that use each once.
 
 ```toml
 [energy]
@@ -208,12 +211,54 @@ blows = [{ at = 8, blow = "double" }]  # in `does`; `around = 4.0`: all who are 
 rounds = 2                   # how often it does it
 life = 1                     # 0: nothing touches it; else it is a target (`VS_TARGET_HELPER`) and a blow can undo it
 lasts = 6.0                  # seconds at most
-most = 4                     # of this kind for one actor, 48 in all
+most = 4                     # of this kind for one actor; never more in all than its host can show (`VsActorIn.shows`)
 ```
 
 - `{ at = 12, do = "call", helper = "double", right = 1.2, ahead = 0 }` on an action. `VS_COMMAND_CALL`, then each step
   `VsOutput.helpers` says where each one is and what it plays; `VS_COMMAND_GONE` (`extra` 1: undone by a blow).
+- **Nobody strikes unseen.** The host says in `VsActorIn.shows` how many it can draw for this actor (0: none, and nothing is
+  called). One more, and the one there the longest goes. Those on their way out (`goes`) strike nobody and nothing strikes them:
+  a host short of room leaves them out first.
 - Its blows are its caller's: same combo, same hit. Nobody locks on to it. While time is stopped for its caller it stays as it is.
+
+### What lasts on somebody, changing places, a great body, walls (API 12)
+
+`tests/marks.toml` is one fighter of our own that uses each once.
+
+```toml
+[mark.fire]                  # what a blow or a shot leaves on whom it lands on: `mark = "fire"` on it
+lasts = 4.0                  # seconds; the same again on the same one begins again, never twice at once
+damage = 20                  # each `every` seconds (0.5): `VS_REACT_NONE`, it goes on with what it does, its guard says nothing
+ends = ["recharge"]          # before its time: "hit" (a blow lands on it), "dodge", "recharge", "owner" (who left it is hurt or out)
+[mark.stare]
+lasts = 3.0
+holds = true                 # it does nothing meanwhile, it alone: no one else's time is stopped
+clip = "stands"              # what it plays then (a clip of who left it)
+struggle = 0.1               # each press of its own takes so much off
+through = false              # true: left through a guard too
+```
+
+- `VS_COMMAND_MARK` says when it begins (`amount`: for how long) and when it is over (0), `vs_name` kind 8 its name.
+  `VsActorOut.bound`, `bound_s`: what holds an actor. A body of the host's is held by `VS_REACT_BIND` and the blow's `push`.
+- A mark is over too when its target is out, made whole again, or not shown for 40 steps. Time stopped, it waits.
+- `{ at = 10, do = "swap" }`: it and its target each stand where the other stood, looking at each other: `VS_COMMAND_BLINK` for
+  it, `VS_COMMAND_PUT` for the other, whose action is broken off. Not with one a scene holds, one that is out, one nothing
+  moves: then nobody goes anywhere (a blink with no target). With `helper = "double"`: with the first of its doubles.
+
+```toml
+[helper.guardian]            # a great body round its actor
+follows = [0, -0.5, 1.5]     # to its right, ahead, up: it goes where it goes, `does` again and again until `lasts`
+radius = 1.2
+half = 2.0                   # half its height over its width: blows and shots meet it at any of it
+shelters = 0.8               # of a blow meant for its actor, it takes this much (off its `life`), the actor the rest, unmoved
+orders = [{ name = "sweep", clip = "sweep", frames = 40, blows = [{ at = 20, blow = "sweep" }] }]
+```
+
+- `{ do = "order", helper = "guardian", order = "sweep" }`: it does that once. `tall = 4.0` on a blow: how far over and under it
+  reaches (1.6).
+- `{ do = "call", helper = "greater", instead = "guardian" }`: what it becomes: the one is gone, the other is there in its place.
+- `clings = 7.0` on an action: it runs on the wall before it as the stick says (up, down, along it). The host says the wall
+  (`VsActorIn.wall`, the way out of it). Links `walled` (with a button: while it is down) and `unwalled`.
 
 `pilot`: who presses the buttons. 0 the host, then the runtime's own: stands still, guards, strikes only, fights. `level`: 0 to 1.
 A pilot presses buttons and asks techniques by slot, nothing more: same costs, same frames, same refusals. Same inputs, same fight.

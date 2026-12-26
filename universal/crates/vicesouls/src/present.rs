@@ -446,9 +446,11 @@ mod tests {
             let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
             queue.Signal(&fence, 1).unwrap();
             let started = std::time::Instant::now();
-            while fence.GetCompletedValue() < 1 && started.elapsed().as_secs() < 10 {
+            while fence.GetCompletedValue() < 1 && started.elapsed().as_secs() < 120 {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
+            // What it has not drawn yet would be read as black: a busy card (a game beside) is said, not taken for a wrong picture.
+            assert!(fence.GetCompletedValue() >= 1, "the card has not done it in 120 seconds");
             let mut p = std::ptr::null_mut();
             buffer.Map(0, None, Some(&mut p)).unwrap();
             let words = std::slice::from_raw_parts(p as *const u32, (pitch * 720 / 4) as usize);

@@ -19,52 +19,157 @@ const SIZE: [u32; 2] = [960, 540];
 struct Studio {
     gpu: crate::testgpu::Gpu,
     gojo: Gojo,
+    place: Place,
     picture: ID3D12Resource,
     motion: ID3D12Resource,
     depth: ID3D12Resource,
+    warm: ID3D12Resource,
     ffmpeg: std::process::Child,
     pipe: Option<std::process::ChildStdin>,
+}
+
+/// Where they fight: a road with its squares, houses on both sides, cars, and a sky, seen from where the scene's camera is and as
+/// it is held (leaning too), with how deep each of it is for what we draw over.
+struct Place {
+    root: ID3D12RootSignature,
+    state: ID3D12PipelineState,
+    views: [ID3D12DescriptorHeap; 2],
+}
+
+const PLACE: &str = r#"
+cbuffer Seen : register(b0) { float4 eye; float4 right; float4 up; float4 ahead; }
+#define RS "RootConstants(num32BitConstants=16, b0)"
+struct V { float4 at : SV_Position; float2 p : P; };
+[RootSignature(RS)] V vs(uint i : SV_VertexID) {
+    V v; v.p = float2(i == 1 ? 3 : -1, i == 2 ? 3 : -1); v.at = float4(v.p, 0.5, 1); return v;
+}
+float box(float3 o, float3 d, float3 c, float3 s, out float3 n) {
+    float3 a = (c - s - o) / d, b = (c + s - o) / d, lo = min(a, b), hi = max(a, b);
+    float t = max(max(lo.x, lo.y), lo.z), e = min(min(hi.x, hi.y), hi.z);
+    n = -sign(d) * float3(t == lo.x, t == lo.y, t == lo.z);
+    return t > 0 && t < e ? t : 1e9;
+}
+struct O { float4 colour : SV_Target0; float depth : SV_Depth; };
+[RootSignature(RS)] O ps(V v) {
+    float3 d = ahead.xyz + right.xyz * v.p.x + up.xyz * v.p.y, o = eye.xyz;
+    d += (abs(d) < 1e-6) * 1e-6;
+    bool night = eye.w > 0.5;
+    float3 sky = night ? float3(0.004, 0.006, 0.012) : lerp(float3(0.42, 0.50, 0.58), float3(0.16, 0.33, 0.66), saturate(normalize(d).z * 1.6));
+    float near_ = 1e9; float3 c = sky, n = float3(0, 0, 1);
+    if (d.z < -1e-4 && o.z > 0) {
+        near_ = -o.z / d.z;
+        float2 g = o.xy + d.xy * near_;
+        float2 w = fwidth(g) + 1e-4, line2 = smoothstep(0.03 + w, 0.03 - w * 0.2, abs(frac(g * 0.5 + 0.5) - 0.5) * 2);
+        c = (abs(g.x) < 10.6 ? float3(0.13, 0.13, 0.14) : float3(0.30, 0.27, 0.22)) * (1 - 0.35 * max(line2.x, line2.y) * saturate(1 - near_ / 60));
+        if (abs(g.x) < 0.12 && frac(g.y / 6) < 0.5) c = float3(0.7, 0.55, 0.1);
+    }
+    [loop] for (int k = 0; k < 18; k++) {
+        float3 at, size, colour, m; float h = frac(k * 0.618);
+        if (k < 12) { float side = k % 2 ? 1 : -1; size = float3(5, 6, 5 + 9 * h); at = float3(side * 17, (k / 2 - 2.5) * 17, size.z); colour = lerp(float3(0.55, 0.36, 0.28), float3(0.35, 0.5, 0.55), h); }
+        else { float side = k % 2 ? 1 : -1; size = float3(0.95, 2.2, 0.72); at = float3(side * 9.2, (k - 12) * 9 - 21 + side, 0.72); colour = k % 3 == 0 ? float3(0.6, 0.05, 0.04) : k % 3 == 1 ? float3(0.05, 0.16, 0.5) : float3(0.6, 0.6, 0.6); }
+        float t = box(o, d, at, size, m);
+        if (t < near_) {
+            near_ = t; n = m; c = colour;
+            float3 q = o + d * t;
+            if (k < 12 && abs(m.z) < 0.5) { float2 f = frac(float2(abs(m.x) > 0.5 ? q.y : q.x, q.z) * float2(0.5, 0.4)); if (all(f > 0.25) && all(f < 0.75)) c = night && frac(sin(dot(floor(q * 0.5), float3(3, 7, 11))) * 99) > 0.7 ? float3(1.2, 0.9, 0.4) : float3(0.06, 0.09, 0.12); }
+        }
+    }
+    if (near_ < 1e8) {
+        float light = 0.35 + 0.65 * saturate(dot(n, normalize(float3(0.5, -0.4, 0.8))));
+        c *= night ? 0.06 : light;
+        c = lerp(c, sky, saturate(near_ * length(d) / 260));
+    }
+    O r; r.colour = float4(c, 1); r.depth = near_ < 1e8 ? saturate(0.15 / near_) : 0; return r;
+}
+"#;
+
+impl Place {
+    fn new(gpu: &crate::testgpu::Gpu) -> Place {
+        use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+        use windows::core::s;
+        // SAFETY: a shader of ours compiled, and what draws it, on the test's own device.
+        unsafe {
+            let compile = |entry, target| {
+                let (mut code, mut said) = (None, None);
+                let done = D3DCompile(PLACE.as_ptr().cast(), PLACE.len(), s!("place"), None, None, entry, target, 0, 0, &mut code, Some(&mut said));
+                let said = said.map(|b: windows::Win32::Graphics::Direct3D::ID3DBlob| String::from_utf8_lossy(std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize())).into_owned());
+                assert!(done.is_ok(), "{said:?}");
+                code.unwrap()
+            };
+            let (vs, ps) = (compile(s!("vs"), s!("vs_5_1")), compile(s!("ps"), s!("ps_5_1")));
+            let bytes = |b: &windows::Win32::Graphics::Direct3D::ID3DBlob| std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize());
+            let root: ID3D12RootSignature = gpu.device.CreateRootSignature(0, bytes(&vs)).unwrap();
+            let code = |b: &windows::Win32::Graphics::Direct3D::ID3DBlob| D3D12_SHADER_BYTECODE { pShaderBytecode: b.GetBufferPointer(), BytecodeLength: b.GetBufferSize() };
+            let mut d = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&root),
+                VS: code(&vs),
+                PS: code(&ps),
+                SampleMask: u32::MAX,
+                RasterizerState: D3D12_RASTERIZER_DESC { FillMode: D3D12_FILL_MODE_SOLID, CullMode: D3D12_CULL_MODE_NONE, ..Default::default() },
+                DepthStencilState: D3D12_DEPTH_STENCIL_DESC { DepthEnable: true.into(), DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL, DepthFunc: D3D12_COMPARISON_FUNC_ALWAYS, ..Default::default() },
+                PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+                NumRenderTargets: 1,
+                DSVFormat: DXGI_FORMAT_D32_FLOAT,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                ..Default::default()
+            };
+            d.RTVFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+            d.BlendState.RenderTarget[0].RenderTargetWriteMask = 15;
+            let state = gpu.device.CreateGraphicsPipelineState(&d).unwrap();
+            let heap = |kind| gpu.device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: kind, NumDescriptors: 1, ..Default::default() }).unwrap();
+            Place { root, state, views: [heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV), heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV)] }
+        }
+    }
+
+    fn draws(&self, gpu: &crate::testgpu::Gpu, picture: &ID3D12Resource, depth: &ID3D12Resource, scene: &larp_modmenu::scene::Scene, night: bool) {
+        let [w, h] = SIZE;
+        let [right, up, ahead] = larp_modmenu::scene::axes(scene.rotation);
+        let half = (scene.fov.to_radians() * 0.5).tan();
+        let row = |v: [f32; 3], k: f32, last: f32| [v[0] * k, v[1] * k, v[2] * k, last];
+        let seen = [row(scene.camera, 1.0, f32::from(u8::from(night))), row(right, half * w as f32 / h as f32, 0.0), row(up, half, 0.0), row(ahead, 1.0, 0.0)];
+        // SAFETY: an open list, the test's own textures in the states a drawing needs.
+        unsafe {
+            let (rtv, dsv) = (self.views[0].GetCPUDescriptorHandleForHeapStart(), self.views[1].GetCPUDescriptorHandleForHeapStart());
+            gpu.device.CreateRenderTargetView(picture, Some(&D3D12_RENDER_TARGET_VIEW_DESC { Format: DXGI_FORMAT_R16G16B16A16_FLOAT, ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D, ..Default::default() }), rtv);
+            gpu.device.CreateDepthStencilView(depth, Some(&D3D12_DEPTH_STENCIL_VIEW_DESC { Format: DXGI_FORMAT_D32_FLOAT, ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D, ..Default::default() }), dsv);
+            let l = &gpu.list;
+            l.SetGraphicsRootSignature(&self.root);
+            l.SetPipelineState(&self.state);
+            l.SetGraphicsRoot32BitConstants(0, 16, seen.as_ptr().cast(), 0);
+            l.OMSetRenderTargets(1, Some(&rtv), false, Some(&dsv));
+            l.RSSetViewports(&[D3D12_VIEWPORT { Width: w as f32, Height: h as f32, MaxDepth: 1.0, ..Default::default() }]);
+            l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 }]);
+            l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            l.DrawInstanced(3, 1, 0, 0);
+        }
+    }
 }
 
 impl Studio {
     fn new(out: &str) -> Studio {
         let gpu = crate::testgpu::Gpu::new().expect("a card with enhanced barriers");
         let gojo = Gojo::new(&gpu.device).expect("the model");
+        let place = Place::new(&gpu);
         let [w, h] = SIZE;
         let picture = gpu.texture(N, DXGI_FORMAT_R16G16B16A16_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
         let motion = gpu.texture(N, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
         let depth = gpu.texture(N, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
+        let warm = gpu.texture(4096, DXGI_FORMAT_R16G16B16A16_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
         let mut ffmpeg = std::process::Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{w}x{h}"), "-r", "30", "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", out])
             .stdin(std::process::Stdio::piped())
             .spawn()
             .expect("ffmpeg");
         let pipe = ffmpeg.stdin.take().unwrap();
-        Studio { gpu, gojo, picture, motion, depth, ffmpeg, pipe: Some(pipe) }
+        Studio { gpu, gojo, place, picture, motion, depth, warm, ffmpeg, pipe: Some(pipe) }
     }
 
-    /// One picture of `scene` over a bare ground (at the height 0) and a sky.
+    /// One picture of `scene` in its [`Place`] (the ground at the height 0).
     fn shoot(&mut self, scene: &larp_modmenu::scene::Scene, night: bool) {
-        let ([w, h], e) = (SIZE, scene.rotation[0]);
-        // The ground and the sky, a row at a time (the camera does not roll: a row of the ground has one depth).
-        let (sky, ground, shine) = if night { ([0.004f32, 0.006, 0.012], [0.012f32, 0.012, 0.014], 9.0) } else { ([0.25f32, 0.42, 0.7], [0.2f32, 0.19, 0.17], 1.0) };
-        let half = (scene.fov.to_radians() * 0.5).tan();
-        let rows: Vec<(f32, [f32; 4])> = (0..h)
-            .map(|y| {
-                let up = (1.0 - (y as f32 + 0.5) / h as f32 * 2.0) * half;
-                let fall = e.sin() + up * e.cos();
-                if fall < -1e-3 {
-                    let metres = scene.camera[2] / -fall;
-                    let fog = (metres / 120.0).min(1.0);
-                    (0.15 / metres, [0, 1, 2, 3].map(|i| if i == 3 { 1.0 } else { ground[i] + (sky[i] - ground[i]) * fog }))
-                } else {
-                    (0.0, [sky[0], sky[1], sky[2], 1.0])
-                }
-            })
-            .collect();
-        self.gpu.clear_rows(&self.picture, DXGI_FORMAT_R16G16B16A16_FLOAT, &rows.iter().map(|r| r.1).collect::<Vec<_>>());
+        let [w, h] = SIZE;
+        let shine = if night { 9.0 } else { 1.0 };
         self.gpu.clear_colour(&self.motion, DXGI_FORMAT_R16G16_FLOAT, [0.0; 4]);
-        self.gpu.clear_depth(&self.depth, &rows.iter().enumerate().map(|(y, r)| (0, y as i32, w as i32, y as i32 + 1, r.0)).collect::<Vec<_>>());
+        self.place.draws(&self.gpu, &self.picture, &self.depth, scene, night);
         for (r, from) in [(&self.picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&self.motion, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&self.depth, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)] {
             self.gpu.to_layout(r, from, D3D12_BARRIER_LAYOUT_GENERIC_READ);
         }
@@ -87,6 +192,54 @@ impl Studio {
         std::io::Write::write_all(self.pipe.as_mut().expect("open"), &rgb).unwrap();
     }
 
+    /// What `scene` costs: microseconds to record it, and on the card (between two of its own clocks), the middle of several.
+    fn costs(&mut self, scene: &larp_modmenu::scene::Scene) -> (f32, f32) {
+        // SAFETY: a heap of two clocks and a buffer for them, read once the card is done with the list.
+        unsafe {
+            let mut heap: Option<ID3D12QueryHeap> = None;
+            self.gpu.device.CreateQueryHeap(&D3D12_QUERY_HEAP_DESC { Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP, Count: 2, NodeMask: 0 }, &mut heap).unwrap();
+            let heap = heap.unwrap();
+            let props = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() };
+            let desc = D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_BUFFER, Width: 16, Height: 1, DepthOrArraySize: 1, MipLevels: 1, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR, ..Default::default() };
+            let mut read: Option<ID3D12Resource> = None;
+            self.gpu.device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut read).unwrap();
+            let read = read.unwrap();
+            let (mut cpu, mut card) = (Vec::new(), Vec::new());
+            for _ in 0..24 {
+                self.gpu.clear_colour(&self.picture, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.2, 0.2, 0.2, 1.0]);
+                self.gpu.clear_depth(&self.depth, &[(0, 0, N as i32, N as i32, 0.0)]);
+                for (r, from) in [(&self.picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&self.motion, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&self.depth, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)] {
+                    self.gpu.to_layout(r, from, D3D12_BARRIER_LAYOUT_GENERIC_READ);
+                }
+                // The card is kept at work before: at rest its clocks are a fraction of those of a game.
+                for _ in 0..400 {
+                    self.gpu.clear_colour(&self.warm, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.0; 4]);
+                }
+                self.gpu.list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                let began = std::time::Instant::now();
+                self.gojo.record(&self.gpu.list, &Frame { picture: &self.picture, depth: &self.depth, motion: &self.motion, size: SIZE, jitter: [0.0, 0.0] }, scene).expect("recorded");
+                cpu.push(began.elapsed().as_secs_f32() * 1e6);
+                self.gpu.list.EndQuery(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                self.gpu.list.ResolveQueryData(&heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &read, 0);
+                self.gpu.to_layout(&self.picture, D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+                let _ = self.gpu.read_rgba16f(&self.picture);
+                self.gpu.to_layout(&self.picture, D3D12_BARRIER_LAYOUT_COPY_SOURCE, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+                self.gpu.to_layout(&self.motion, D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+                self.gpu.to_layout(&self.depth, D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
+                let mut p = std::ptr::null_mut();
+                read.Map(0, None, Some(&mut p)).unwrap();
+                let t = std::ptr::read(p as *const [u64; 2]);
+                read.Unmap(0, None);
+                card.push((t[1] - t[0]) as f32 * 1e6 / self.gpu.frequency() as f32);
+            }
+            let middle = |v: &mut Vec<f32>| {
+                v.sort_by(f32::total_cmp);
+                v[v.len() / 2]
+            };
+            (middle(&mut cpu), middle(&mut card))
+        }
+    }
+
     fn ends(mut self) {
         self.pipe.take();
         assert!(self.ffmpeg.wait().unwrap().success());
@@ -95,6 +248,24 @@ impl Studio {
             eprintln!("{m}");
         }
     }
+}
+
+/// The picture a fight is at, for the log of a film.
+static PICTURE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The seconds of the film, as the log of the game has those of the session.
+struct FilmTime;
+
+impl tracing_subscriber::fmt::time::FormatTime for FilmTime {
+    fn format_time(&self, w: &mut tracing_subscriber::fmt::format::Writer<'_>) -> std::fmt::Result {
+        write!(w, "{:>9.3}", PICTURE.load(std::sync::atomic::Ordering::Relaxed) as f32 / 60.0)
+    }
+}
+
+/// What the plugin would write in the game's log, written to `path` (`VICESOULS_DUEL_LOG`): a fight is measured without the game.
+fn log_to(path: Option<String>) {
+    let Some(file) = path.and_then(|p| std::fs::File::create(p).ok()) else { return };
+    let _ = tracing_subscriber::fmt().with_writer(std::sync::Mutex::new(file)).with_ansi(false).with_target(false).with_timer(FilmTime).with_max_level(tracing::Level::INFO).try_init();
 }
 
 /// A fight filmed as the plugin runs it in the game (`modgame::arena`): its pass sixty times a second, the two drawn by the
@@ -109,6 +280,7 @@ fn duel() {
     let env = |n: &str| std::env::var(n).unwrap_or_else(|_| panic!("{n}"));
     // SAFETY (edition 2024): alone in its process, before anything reads it.
     unsafe { std::env::set_var("LARP_MOD_MENU", "1") };
+    log_to(std::env::var("VICESOULS_DUEL_LOG").ok());
     crate::testgpu::models_on().expect("VICESOULS_TEST_MODEL");
     let says: Vec<f32> = env("VICESOULS_DUEL").split_whitespace().map(|w| w.parse().expect("a number")).collect();
     let of = |i: usize, or: f32| says.get(i).copied().unwrap_or(or);
@@ -146,30 +318,33 @@ fn duel() {
     // How often he presses, when two beams meet (a second).
     let presses: u32 = std::env::var("VICESOULS_DUEL_PRESSES").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
     // Rows of blows with the end he asks of each: `<second>:<blows>:<stick x>,<stick y> ...`, the stick and the ki button
-    // after that many; `<second>:fly` takes off.
+    // after that many (`...:<stick x>,<stick y>:strike`: the strike button, over and over, the side branches of a chain);
+    // `<second>:fly` takes off.
     let rows = std::env::var("VICESOULS_DUEL_ROWS").unwrap_or_default();
-    let rows: Vec<(u32, u32, f32, f32)> = rows.split_whitespace().map(|w| {
+    let rows: Vec<(u32, u32, f32, f32, bool)> = rows.split_whitespace().map(|w| {
         let (t, what) = w.split_once(':').expect("second:what");
         let at = (t.parse::<f32>().expect("a second") * 60.0) as u32;
         // `go`: INSTANT TRANSMISSION on its own command.
-        let Some((blows, stick)) = what.split_once(':') else { return (at, 0, if what == "go" { 1.0 } else { 0.0 }, 0.0) };
+        let Some((blows, stick)) = what.split_once(':') else { return (at, 0, if what == "go" { 1.0 } else { 0.0 }, 0.0, false) };
+        let (stick, strike) = stick.split_once(':').map_or((stick, false), |(s, b)| (s, b == "strike"));
         let (x, y) = stick.split_once(',').expect("x,y");
-        (at, blows.parse().expect("blows"), x.parse().expect("x"), y.parse().expect("y"))
+        (at, blows.parse().expect("blows"), x.parse().expect("x"), y.parse().expect("y"), strike)
     }).collect();
     let (mut row, mut struck, mut last) = (None, 0, String::new());
     for n in 0..((from + seconds) * 60.0) as u32 {
         use larp_modmenu::{controls, features, remote};
+        PICTURE.store(n, std::sync::atomic::Ordering::Relaxed);
         let mut flight = None;
         if let Some(&r) = rows.iter().find(|r| r.0 == n) {
             (row, struck) = (Some(r).filter(|r| r.1 > 0), 0);
             flight = (r.1 == 0).then_some(if r.2 > 0.0 { features::FunAction::GokuTeleport } else { features::FunAction::GokuFlight });
         }
-        if let Some((at, blows, x, y)) = row {
+        if let Some((at, blows, x, y, strike)) = row {
             let does = arena::clips_now()[0].clone().unwrap_or_default();
             if does != last && does.contains("_rush_") {
                 struck += 1;
             }
-            let ended = struck > blows || struck == blows && does != last && !does.contains("_rush_") || n > at + 240;
+            let ended = !strike && (struck > blows || struck == blows && does != last && !does.contains("_rush_")) || n > at + 240;
             last = does;
             if ended {
                 features::noclip_sticks_in(0.0, 0.0, 0.0);
@@ -178,7 +353,7 @@ fn duel() {
                 controls::press(remote::STRIKE);
             } else if struck == blows && n.is_multiple_of(6) {
                 features::noclip_sticks_in(x, y, 0.0);
-                controls::press(remote::KI);
+                controls::press(if strike { remote::STRIKE } else { remote::KI });
             }
         }
         for a in asks.iter().filter(|a| a.0 == n) {
@@ -211,8 +386,10 @@ fn duel() {
         {
             side = side.map(|v| -v);
         }
-        let mid = [0, 1, 2].map(|i| (a[i] + b[i]) * 0.5);
-        let back = (3.4 + 0.75 * far.max((a[2] - b[2]).abs() * 1.6)).min(22.0);
+        // `VICESOULS_DUEL_NEAR=<metres>`: close on him, to see what he holds and lets out.
+        let near: Option<f32> = std::env::var("VICESOULS_DUEL_NEAR").ok().and_then(|v| v.parse().ok());
+        let mid = if near.is_some() { [a[0], a[1], a[2] + 0.1] } else { [0, 1, 2].map(|i| (a[i] + b[i]) * 0.5) };
+        let back = near.unwrap_or_else(|| (3.4 + 0.75 * far.max((a[2] - b[2]).abs() * 1.6)).min(22.0));
         let want = [mid[0] + side[0] * back + d[0] / far * 0.25 * back, mid[1] + side[1] * back + d[1] / far * 0.25 * back, (mid[2] + 0.5 + 0.06 * back).max(0.5)];
         let ease = |from: Option<[f32; 3]>, to: [f32; 3], k: f32| from.map_or(to, |f| [0, 1, 2].map(|i| f[i] + (to[i] - f[i]) * k));
         eye = Some(ease(eye, want, 0.07));
@@ -221,7 +398,30 @@ fn duel() {
             let (e, l) = (eye.unwrap(), look.unwrap());
             let v = [0, 1, 2].map(|i| l[i] - e[i]);
             let rotation = [v[2].atan2(v[0].hypot(v[1])), 0.0, (-v[0]).atan2(v[1])];
-            studio.shoot(&arena::picture(e, rotation, 50.0), false);
+            // A scene seen as its source shows it, unless the menu has it off.
+            let (e, rotation, wide) = arena::scene_view().unwrap_or((e, rotation, 50.0));
+            let mut scene = arena::picture(e, rotation, wide);
+            // The title's frame, as the game counts them (60 a second here): what steps KURAMA's flames.
+            scene.frame = n;
+            // `VICESOULS_DUEL_BODIES`: what so many more bodies cost, at the first picture, then nothing is filmed.
+            if let Ok(many) = std::env::var("VICESOULS_DUEL_BODIES") {
+                for k in many.split_whitespace().map(|k| k.parse::<usize>().expect("how many")) {
+                    let mut more = scene.clone();
+                    let (one, how) = (scene.puppets[0], scene.puppets_turned.first().cloned().flatten());
+                    for i in 0..k {
+                        let mut b = one;
+                        b.1.iter_mut().for_each(|p| p[0] += (i % 8) as f32 * 0.7 - 2.5);
+                        b.1.iter_mut().for_each(|p| p[1] += (i / 8) as f32 * 0.9);
+                        more.puppets.push(b);
+                        more.puppets_turned.resize(more.puppets.len() - 1, None);
+                        more.puppets_turned.push(how.clone());
+                    }
+                    let (cpu, card) = studio.costs(&more);
+                    eprintln!("bodies {k:2}: recorded in {cpu:.0} us, drawn in {card:.0} us");
+                }
+                break;
+            }
+            studio.shoot(&scene, false);
         }
     }
     studio.ends();

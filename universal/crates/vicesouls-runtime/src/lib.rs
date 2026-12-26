@@ -125,6 +125,7 @@ pub unsafe extern "C" fn vs_name(instance: *mut c_void, set: u32, kind: u32, ind
             5 => m.words.get(index as usize),
             6 => m.forms.get(index as usize),
             7 => m.helper_names.get(index as usize),
+            8 => m.mark_names.get(index as usize),
             _ => None,
         };
         let Some(name) = found else { return VS_BAD_ARGUMENT };

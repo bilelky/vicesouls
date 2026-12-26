@@ -8,7 +8,7 @@
 use core::ffi::c_void;
 
 /// Raised at any change of a structure or of what a function does.
-pub const VS_API_VERSION: u32 = 11;
+pub const VS_API_VERSION: u32 = 12;
 
 pub const VS_OK: i32 = 0;
 pub const VS_BAD_ARGUMENT: i32 = -1;
@@ -102,6 +102,11 @@ pub const VS_COMMAND_CALL: u32 = 18; // a helper comes; value: its number (`VsHe
 pub const VS_COMMAND_GONE: u32 = 19; // a helper is gone; value: its number; at; extra 1: it was struck, 0: it has done what it came for
 pub const VS_COMMAND_FORM: u32 = 20; // it becomes another form; value: its name (`vs_name` kind 6): the host gives it that moveset
 
+pub const VS_COMMAND_PUT: u32 = 21; // `target` is at `at` at once, looking `way`, held by nobody: it has changed places with this actor
+/// What a blow leaves on `target` begins or begins again (amount: for how many seconds), or is over (amount 0); value: what
+/// (`vs_name` kind 8); extra 1: it holds it, it does nothing meanwhile.
+pub const VS_COMMAND_MARK: u32 = 22;
+
 /// Why something is not done (`VS_COMMAND_REFUSED`, extra; `VsTechnique::why`), several at once.
 pub const VS_WHY_ENERGY: u32 = 1;
 pub const VS_WHY_STOCKS: u32 = 2;
@@ -125,6 +130,7 @@ pub const VS_REACT_LAUNCH: u32 = 1;
 pub const VS_REACT_LIFT: u32 = 2;
 pub const VS_REACT_SLAM: u32 = 3;
 pub const VS_REACT_BIND: u32 = 4; // held where it is: `push` is for how long then (seconds)
+pub const VS_REACT_NONE: u32 = 5; // it goes on with what it does: its life alone is taken (a mark's, what its shelter lets by)
 
 pub type VsLog = Option<unsafe extern "C" fn(user: *mut c_void, level: i32, text: *const u8, len: usize)>;
 
@@ -181,7 +187,12 @@ pub struct VsActorIn {
     /// and the blows that say so (`other = true`) leave from it.
     pub other_radius: f32,
     pub other: [f32; 3],
-    pub reserved: u32,
+    /// How many of the bodies it calls the host can show: it never has more. Nobody strikes unseen.
+    pub shows: u32,
+    /// The way out of the wall right before it (zero: there is none).
+    pub wall: [f32; 3],
+    /// Half of how tall that other body is, above its width (0: a sphere).
+    pub other_half: f32,
 }
 
 /// A body or a thing that can be hit, as the world has it now.
@@ -194,6 +205,9 @@ pub struct VsTarget {
     pub radius: f32,
     pub at: [f32; 3],
     pub facing: [f32; 3],
+    /// Upright, so much over and under `at` before its ends round off (0: a sphere).
+    pub half: f32,
+    pub reserved: u32,
 }
 
 /// The world's walls and ground a projectile met on its way, found by the host between two steps.
@@ -302,6 +316,11 @@ pub struct VsActorOut {
     /// Time stands still: 1 by this one, 2 for this one (0: it does not); for how long still (seconds).
     pub stopped: u32,
     pub stop_s: f32,
+    /// 1: what another has left on it holds it; for how long still (seconds).
+    pub bound: u32,
+    pub bound_s: f32,
+    /// 1: it runs on the wall before it.
+    pub walled: u32,
     /// The strength its guard has left, of how much (0: it has no such measure).
     pub guard: f32,
     pub guard_most: f32,
@@ -324,6 +343,8 @@ pub struct VsHelper {
     pub clip_s: f32,
     pub at: [f32; 3],
     pub facing: [f32; 3],
+    /// 1: on its way out. It strikes nobody, nothing strikes it: the first a host short of room leaves out.
+    pub leaves: u32,
 }
 
 /// A technique of an actor's moveset as it stands now (`vs_techniques`): what a host shows and what `VsActorIn::ask` does
@@ -382,7 +403,7 @@ pub type VsCreateFn = unsafe extern "C" fn(*const VsCreate, *mut *mut c_void) ->
 pub type VsLoadFn = unsafe extern "C" fn(*mut c_void, u32, *const u8, usize) -> i32;
 /// The name of a clip (`kind` 0), a shot (1), an action (2) or what the host does for the technique of a slot (3) of a
 /// moveset; its marks (4), its words for its energy, its stocks and its spares (5: 0, 1, 2), the forms it becomes (6), its
-/// helpers (7); readable until that moveset is loaded again.
+/// helpers (7), its marks (8); readable until that moveset is loaded again.
 pub type VsNameFn = unsafe extern "C" fn(*mut c_void, u32, u32, u32, *mut *const u8, *mut usize) -> i32;
 pub type VsStepFn = unsafe extern "C" fn(*mut c_void, u64, *const VsInput, *mut *const VsOutput) -> i32;
 /// `energy` and `stocks` taken at once from actor `id` for something the host does itself (both or neither): `VS_OK`, or

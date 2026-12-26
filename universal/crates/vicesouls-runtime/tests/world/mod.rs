@@ -19,6 +19,8 @@ pub struct World {
     pub bodies: Vec<Body>,
     /// Nobody goes past this far along y.
     pub wall: f32,
+    /// Bodies that are nobody's here.
+    pub others: Vec<VsTarget>,
     pub told: Vec<VsCommand>,
     pub hash: u64,
     pub helpers: Vec<VsHelper>,
@@ -41,11 +43,11 @@ impl World {
             .map(|i| {
                 assert_eq!(unsafe { vs_load(at, i + 1, sets[i as usize].as_ptr(), sets[i as usize].len()) }, VS_OK);
                 let way = if i == 0 { 1.0 } else { -1.0 };
-                let now = VsActorIn { id: i + 1, set: i + 1, body: 101 + u64::from(i), life: LIFE, flags: VS_ACTOR_GROUNDED, at: [0.0, -1.5 * way, 0.0], facing: [0.0, way, 0.0], aim: [0.0, way, 0.0], ..Default::default() };
+                let now = VsActorIn { id: i + 1, set: i + 1, body: 101 + u64::from(i), life: LIFE, shows: 4, flags: VS_ACTOR_GROUNDED, at: [0.0, -1.5 * way, 0.0], facing: [0.0, way, 0.0], aim: [0.0, way, 0.0], ..Default::default() };
                 Body { now, out: Default::default(), clip: String::new(), away: false }
             })
             .collect();
-        World { at, bodies, wall: 1.0e9, told: Vec::new(), helpers: Vec::new(), hash: 0, played: Vec::new(), stands: [false; 2], rate: vec![STEP_NS], passes: 0 }
+        World { at, bodies, wall: 1.0e9, others: Vec::new(), told: Vec::new(), helpers: Vec::new(), hash: 0, played: Vec::new(), stands: [false; 2], rate: vec![STEP_NS], passes: 0 }
     }
 
     /// [`World::new`], the Stands of those who have one before them.
@@ -76,8 +78,8 @@ impl World {
             let ahead = (far - 1.2).clamp(0.4, 2.0);
             (actors[i].other, actors[i].other_radius) = ([0, 1, 2].map(|k| me[k] + actors[i].facing[k] * ahead), 0.4);
         }
-        let targets: Vec<VsTarget> = self.bodies.iter().map(|b| VsTarget { id: b.now.body, flags: VS_TARGET_BODY, radius: 0.35, at: b.now.at, facing: b.now.facing }).collect();
-        let input = VsInput { size: size_of::<VsInput>() as u32, actor_count: 2, actors: actors.as_ptr(), contact_count: 0, contacts: core::ptr::null(), target_count: 2, targets: targets.as_ptr() };
+        let targets: Vec<VsTarget> = self.bodies.iter().map(|b| VsTarget { id: b.now.body, flags: VS_TARGET_BODY, radius: 0.35, at: b.now.at, facing: b.now.facing, ..Default::default() }).filter(|t| t.id != 0).chain(self.others.iter().copied()).collect();
+        let input = VsInput { size: size_of::<VsInput>() as u32, actor_count: 2, actors: actors.as_ptr(), contact_count: 0, contacts: core::ptr::null(), target_count: targets.len() as u32, targets: targets.as_ptr() };
         let mut out = core::ptr::null();
         assert_eq!(unsafe { vs_step(self.at, dt, &input, &mut out) }, VS_OK);
         let o = unsafe { &*out };
@@ -112,6 +114,7 @@ impl World {
                     self.played.push((c.actor, clip));
                 }
                 VS_COMMAND_BLINK => self.bodies[i].now.at = c.at,
+                VS_COMMAND_PUT => self.bodies.iter_mut().filter(|b| b.now.body == c.target).for_each(|b| (b.now.at, b.now.facing) = (c.at, c.way)),
                 _ => {}
             }
         }

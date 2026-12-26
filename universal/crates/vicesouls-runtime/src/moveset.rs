@@ -4,6 +4,8 @@
 
 use crate::abi::*;
 use std::collections::HashMap;
+
+type V3 = [f32; 3];
 use toml::{Table, Value};
 
 /// The most techniques of a moveset.
@@ -84,6 +86,44 @@ pub struct Helper {
     /// The most of them its actor has at once: one more, and the oldest goes.
     pub most: usize,
     pub radius: f32,
+    /// Half of how tall it is, over its width.
+    pub half: f32,
+    /// It goes nowhere by itself: it stays this far from its actor (right, ahead, up), turned as it is, `does` again and
+    /// again, until its time is over.
+    pub follows: Option<V3>,
+    /// The part of what its actor is dealt that it takes instead; what is left moves its actor no more.
+    pub shelters: f32,
+    /// What its actor has it do meanwhile (`[[helper.x.orders]]`).
+    pub orders: Vec<Order>,
+}
+
+/// Something one that follows does when told: its name, a clip and its frames, its blows.
+#[derive(Clone, Debug)]
+pub struct Order {
+    pub name: String,
+    pub clip: usize,
+    pub frames: u32,
+    pub blows: Vec<(u32, usize)>,
+}
+
+/// What a blow leaves on whom it lands on (`[mark.x]`).
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    pub steps: u32,
+    /// Its points, each `every` steps.
+    pub every: u32,
+    pub damage: f32,
+    /// It does nothing meanwhile; what it plays; the steps a press of its takes off.
+    pub holds: bool,
+    pub clip: Option<usize>,
+    pub struggle: u32,
+    /// What ends it before its time: a blow, what it does to be rid of it, whoever left it hurt or out.
+    pub by_hit: bool,
+    pub by_dodge: bool,
+    pub by_recharge: bool,
+    pub by_owner: bool,
+    /// Left through its guard too.
+    pub through: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +145,7 @@ pub struct Shot {
     /// In the time its actor has stopped, it stays this far before whoever it would reach, until time goes on (0: it
     /// strikes).
     pub hangs: f32,
+    pub mark: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,6 +163,12 @@ pub struct Blow {
     pub yaw: f32,
     /// Its damage in its actor's powered-up mode, times this.
     pub powered: f32,
+    /// How far over and under it reaches.
+    pub tall: f32,
+    /// What it leaves on whom it lands on.
+    pub mark: Option<usize>,
+    /// For so many steps whom it lands on gets out of it by no button: the next blow of a technique finds them there.
+    pub firm: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -141,6 +188,9 @@ pub enum On {
     After,
     /// Its target is at arm's length, or there is none any more.
     Near,
+    /// There is a wall right before it; there is none any more.
+    Walled,
+    Unwalled,
     /// No energy left.
     Dry,
     /// It goes nowhere: something stands in its way.
@@ -234,7 +284,12 @@ pub enum Do {
     /// Time stands still for everyone else for so many steps.
     Stop { steps: u32 },
     /// A helper comes, this far to its right and ahead of it.
-    Call { helper: usize, right: f32, ahead: f32 },
+    /// `instead`: in the place of another, which goes at once (what it becomes).
+    Call { helper: usize, right: f32, ahead: f32, instead: Option<usize> },
+    /// One that follows it does what it is told.
+    Order { helper: usize, order: usize },
+    /// It and its target (or the first of its helpers of a kind) each stand where the other stood.
+    Swap { helper: Option<usize> },
     /// It becomes another form, by its name: the host's to do.
     Form(usize),
 }
@@ -264,6 +319,8 @@ pub enum Origin {
 
 #[derive(Clone, Debug)]
 pub struct Action {
+    /// Metres a second on the wall before it, as the stick says: up and down, along it (0: it does not go on walls).
+    pub clings: f32,
     /// Level, up, down.
     pub clips: [usize; 3],
     pub frames: u32,
@@ -294,6 +351,8 @@ pub struct Action {
     pub steered: bool,
     /// `lunge` and `run` from this frame on.
     pub moves_from: u32,
+    /// From this frame on, what is left of it is only its body coming to rest: the stick pushed, it is over.
+    pub leaves: Option<u32>,
     /// Where it goes by itself: (frame, right, ahead) from where it began, in its own way then.
     pub path: Vec<(u32, f32, f32)>,
     /// Where a scene has it and its target, by frame: right, ahead, up, from a place that puts the target where it is
@@ -328,6 +387,9 @@ pub struct Action {
     pub turns: f32,
     /// What the one its scene holds plays meanwhile.
     pub victim: Option<usize>,
+    /// Which way its scene has the one held look, from such a frame on: degrees to the right of the scene's own way (none: along
+    /// it, what a movement of two that turns the one held by itself asks for).
+    pub looks: Vec<(u32, f32)>,
     /// For how many frames of its scene the one held can still get out of it (0: not at all).
     pub breaks: u32,
     /// Its body goes as the blow sent it: how much it falls (m/s, each second), how much of its pace it loses (a second).
@@ -416,6 +478,8 @@ pub struct Moveset {
     pub forms: Vec<String>,
     pub helper_names: Vec<String>,
     pub helpers: Vec<Helper>,
+    pub mark_names: Vec<String>,
+    pub marks: Vec<Mark>,
     pub guard: Option<Guarding>,
     pub lock: Option<Lock>,
     pub trade: Option<Trade>,
@@ -503,6 +567,7 @@ fn react(t: &At) -> Result<u32, String> {
         "lift" => VS_REACT_LIFT,
         "slam" => VS_REACT_SLAM,
         "bind" => VS_REACT_BIND,
+        "none" => VS_REACT_NONE,
         r => return t.bad(&format!("`react` = {r}")),
     })
 }
@@ -523,6 +588,8 @@ fn link(t: &At, actions: &HashMap<&str, usize>) -> Result<Link, String> {
         "after" => On::After,
         "near" => On::Near,
         "dry" => On::Dry,
+        "walled" => On::Walled,
+        "unwalled" => On::Unwalled,
         "blocked" => On::Blocked,
         "met" => On::Met,
         "spent" => On::Spent,
@@ -545,7 +612,7 @@ fn link(t: &At, actions: &HashMap<&str, usize>) -> Result<Link, String> {
         Some("guard") => VS_BUTTON_GUARD,
         Some("pose") => VS_BUTTON_POSE,
         Some("fly") => VS_BUTTON_FLY,
-        None if matches!(on, On::End | On::After | On::Near | On::Dry | On::Blocked | On::Met | On::Spent | On::Struck | On::Risen | On::Turn | On::Ground | On::Wall | On::Out | On::Loose | On::Broken) => 0,
+        None if matches!(on, On::End | On::After | On::Near | On::Dry | On::Walled | On::Unwalled | On::Blocked | On::Met | On::Spent | On::Struck | On::Risen | On::Turn | On::Ground | On::Wall | On::Out | On::Loose | On::Broken) => 0,
         b => return t.bad(&format!("`button` = {b:?}")),
     };
     let dir = match t.0.get("dir").and_then(Value::as_str) {
@@ -623,8 +690,13 @@ impl Moveset {
                 Some(Guarding { most, regen: g.positive("regen", Some(0.0))?, after: (g.positive("after_s", Some(1.0))? * 60.0).min(36_000.0) as u32 })
             }
         };
-        let (shots, blows, actions, helpers) = (tables(&doc, "shot")?, tables(&doc, "blow")?, tables(&doc, "action")?, tables(&doc, "helper")?);
-        let (of_shot, of_blow, of_action, of_helper) = (index(&shots), index(&blows), index(&actions), index(&helpers));
+        let (shots, blows, actions, helpers, marks) = (tables(&doc, "shot")?, tables(&doc, "blow")?, tables(&doc, "action")?, tables(&doc, "helper")?, tables(&doc, "mark")?);
+        let (of_shot, of_blow, of_action, of_helper, of_mark) = (index(&shots), index(&blows), index(&actions), index(&helpers), index(&marks));
+        let mark = |t: &At| match t.0.get("mark").map(Value::as_str) {
+            None => Ok(None),
+            Some(Some(m)) if of_mark.contains_key(m) => Ok(Some(of_mark[m])),
+            m => t.bad(&format!("`mark` = {m:?}")),
+        };
         let shot_names = shots.iter().map(|s| s.0.to_owned()).collect();
         let shots = shots
             .iter()
@@ -639,6 +711,7 @@ impl Moveset {
                     radius: t.positive("radius", Some(0.3))?,
                     powered: t.positive("powered", Some(1.0))?,
                     hangs: t.positive("hangs", Some(0.0))?,
+                    mark: mark(t)?,
                     react: if t.0.contains_key("react") { react(t)? } else { VS_REACT_STAGGER },
                     blast: match t.0.get("blast").and_then(Value::as_str) {
                         None => None,
@@ -651,7 +724,7 @@ impl Moveset {
             .iter()
             .map(|(_, t)| {
                 let react = react(t)?;
-                Ok(Blow { other: t.flag("other"), powered: t.positive("powered", Some(1.0))?, gain: t.positive("gain", Some(0.0))?, damage: t.positive("damage", None)?, push: t.positive("push", Some(0.0))?, reach: t.positive("reach", None)?, react, stop: t.frames("stop_frames", Some(0))?.min(60), yaw: t.number("yaw", Some(0.0))?.to_radians() })
+                Ok(Blow { tall: t.positive("tall", Some(1.6))?, mark: mark(t)?, other: t.flag("other"), powered: t.positive("powered", Some(1.0))?, gain: t.positive("gain", Some(0.0))?, damage: t.positive("damage", None)?, push: t.positive("push", Some(0.0))?, reach: t.positive("reach", None)?, react, stop: t.frames("stop_frames", Some(0))?.min(60), firm: t.frames("firm_frames", Some(0))?.min(255), yaw: t.number("yaw", Some(0.0))?.to_radians() })
             })
             .collect::<Result<_, String>>()?;
         let mut clips: Vec<String> = Vec::new();
@@ -662,6 +735,34 @@ impl Moveset {
             })
         };
         let seconds = |e: &At| Ok::<u32, String>((e.positive("seconds", None)? * 60.0).min(36_000.0) as u32);
+        let left = marks
+            .iter()
+            .map(|(_, t)| {
+                let holds = t.flag("holds");
+                let damage = t.positive("damage", Some(0.0))?;
+                if !holds && damage <= 0.0 {
+                    return t.bad("it does nothing");
+                }
+                let ends: Vec<&str> = t.0.get("ends").and_then(Value::as_array).into_iter().flatten().map(|v| v.as_str().unwrap_or("?")).collect();
+                if let Some(e) = ends.iter().find(|e| !["hit", "dodge", "recharge", "owner"].contains(e)) {
+                    return t.bad(&format!("`ends` {e}"));
+                }
+                let steps = |key: &str, default: Option<f32>| Ok::<u32, String>((t.positive(key, default)? * 60.0).round().min(36_000.0) as u32);
+                Ok(Mark {
+                    steps: steps("lasts", None)?.max(1),
+                    every: steps("every", Some(0.5))?.max(1),
+                    damage,
+                    holds,
+                    clip: if t.0.contains_key("clip") { Some(clip(t.text("clip")?)) } else { None },
+                    struggle: steps("struggle", Some(0.0))?,
+                    by_hit: ends.contains(&"hit"),
+                    by_dodge: ends.contains(&"dodge"),
+                    by_recharge: ends.contains(&"recharge"),
+                    by_owner: ends.contains(&"owner"),
+                    through: t.flag("through"),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let mut bodies = Vec::new();
         for (_, t) in &helpers {
             let mut part = |key: &str| match (t.0.get(key), t.0.get(&format!("{key}_frames")).and_then(Value::as_integer)) {
@@ -673,22 +774,48 @@ impl Moveset {
             if does.1 == 0 {
                 return t.bad("it does nothing");
             }
-            let mut blows = Vec::new();
-            for b in t.list("blows")? {
-                let which = b.text("blow")?;
-                let at = b.frames("at", None)?;
-                if at == 0 || at > does.1 {
-                    return b.bad("`at` is not in `does`");
+            let struck = |t: &At, frames: u32| {
+                t.list("blows")?
+                    .iter()
+                    .map(|b| {
+                        let which = b.text("blow")?;
+                        let at = b.frames("at", None)?;
+                        if at == 0 || at > frames {
+                            return b.bad("`at` is not in what it does");
+                        }
+                        Ok((at, *of_blow.get(which).ok_or_else(|| format!("{}: no blow {which}", b.1))?))
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            };
+            let blows = struck(t, does.1)?;
+            let follows: Option<V3> = match t.0.get("follows") {
+                None => None,
+                Some(v) => {
+                    let n: Vec<f32> = v.as_array().into_iter().flatten().filter_map(|x| x.as_float().or(x.as_integer().map(|i| i as f64))).map(|f| f as f32).filter(|f| f.abs() <= 50.0).collect();
+                    Some(n.try_into().map_err(|_| format!("{}: `follows` is not three numbers", t.1))?)
                 }
-                blows.push((at, *of_blow.get(which).ok_or_else(|| format!("{}: no blow {which}", b.1))?));
+            };
+            let mut orders = Vec::new();
+            for o in t.list("orders")? {
+                let frames = o.frames("frames", None)?.max(1);
+                orders.push(Order { name: o.text("name")?.to_owned(), clip: clip(o.text("clip")?), frames, blows: struck(&o, frames)? });
+            }
+            let shelters = t.positive("shelters", Some(0.0))?.min(1.0);
+            if follows.is_none() && (shelters > 0.0 || !orders.is_empty()) {
+                return t.bad("`shelters`, `orders`: only one that follows");
             }
             let pace = t.positive("pace", Some(0.0))?;
             let runs = if pace > 0.0 { clip(t.text("runs")?) } else { does.0 };
-            bodies.push(Helper { comes, runs, does, goes, life: t.positive("life", Some(0.0))?, lasts: ((t.positive("lasts", None)? * 60.0) as u32).clamp(1, 36_000), pace, arm: t.positive("arm", Some(0.8))?, blows, around: t.positive("around", Some(0.0))?, rounds: t.frames("rounds", Some(1))?.max(1), most: t.frames("most", Some(4))?.clamp(1, 16) as usize, radius: t.positive("radius", Some(0.35))? });
+            bodies.push(Helper { comes, runs, does, goes, life: t.positive("life", Some(0.0))?, lasts: ((t.positive("lasts", None)? * 60.0) as u32).clamp(1, 36_000), pace, arm: t.positive("arm", Some(0.8))?, blows, around: t.positive("around", Some(0.0))?, rounds: t.frames("rounds", Some(1))?.max(1), most: t.frames("most", Some(4))?.clamp(1, 16) as usize, radius: t.positive("radius", Some(0.35))?, half: t.positive("half", Some(0.0))?, follows, shelters, orders });
         }
         let mut forms: Vec<String> = Vec::new();
         let mut made = Vec::new();
         let mut cues: Vec<String> = Vec::new();
+        let helper = |e: &At, key: &str| match e.0.get(key).map(Value::as_str) {
+            None => Ok(None),
+            Some(Some(h)) if of_helper.contains_key(h) => Ok(Some(of_helper[h])),
+            h => e.bad(&format!("`{key}` = {h:?}")),
+        };
         for (_, t) in &actions {
             let level = clip(t.text("clip")?);
             let clips = match t.0.get("clips_by_pitch").and_then(Value::as_array) {
@@ -725,7 +852,13 @@ impl Moveset {
                         };
                         Do::Sense { to, steps: seconds(&e)?, again: e.flag("again") }
                     }
-                    "call" => Do::Call { helper: e.text("helper").ok().and_then(|h| of_helper.get(h).copied()).ok_or_else(|| format!("{}: `helper`", e.1))?, right: e.number("right", Some(0.0))?, ahead: e.number("ahead", Some(0.0))? },
+                    "call" => Do::Call { helper: e.text("helper").ok().and_then(|h| of_helper.get(h).copied()).ok_or_else(|| format!("{}: `helper`", e.1))?, right: e.number("right", Some(0.0))?, ahead: e.number("ahead", Some(0.0))?, instead: helper(&e, "instead")? },
+                    "order" => {
+                        let (Some(helper), order) = (helper(&e, "helper")?, e.text("order")?) else { return e.bad("`helper`") };
+                        let Some(order) = bodies[helper].orders.iter().position(|o| o.name == order) else { return e.bad(&format!("`order` = {order}")) };
+                        Do::Order { helper, order }
+                    }
+                    "swap" => Do::Swap { helper: helper(&e, "helper")? },
                     "form" => {
                         let name = e.text("form")?;
                         Do::Form(forms.iter().position(|f| f == name).unwrap_or_else(|| {
@@ -789,6 +922,7 @@ impl Moveset {
                 return t.bad("sent off and in the air by itself");
             }
             made.push(Action {
+                clings: t.positive("clings", Some(0.0))?,
                 cost,
                 spares: t.positive("spares", Some(0.0))?,
                 air: (leap.is_some() || t.flag("air")).then_some(falls),
@@ -827,6 +961,7 @@ impl Moveset {
                 run: t.positive("run", Some(0.0))?,
                 steered: t.flag("steered"),
                 moves_from: t.frames("moves_from", Some(0))?,
+                leaves: if t.0.contains_key("leaves") { Some(t.frames("leaves", None)?) } else { None },
                 path,
                 scene,
                 origin: match t.0.get("origin").and_then(Value::as_str) {
@@ -842,6 +977,23 @@ impl Moveset {
                 victim: match t.0.get("victim") {
                     None => None,
                     Some(_) => Some(clip(t.text("victim")?)),
+                },
+                looks: match t.0.get("looks").map(Value::as_array) {
+                    None => Vec::new(),
+                    Some(Some(v)) if t.0.contains_key("scene") => {
+                        let looks = v
+                            .iter()
+                            .map(|p| {
+                                let n: Vec<f32> = p.as_array().into_iter().flatten().filter_map(|x| x.as_float().or(x.as_integer().map(|i| i as f64))).map(|f| f as f32).collect();
+                                if let [f, degrees] = n[..] && (0.0..=36_000.0).contains(&f) && degrees.abs() <= 360.0 { Ok((f as u32, degrees)) } else { Err(format!("{}: `looks`", t.1)) }
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
+                        if !looks.is_sorted_by(|a, b| a.0 < b.0) {
+                            return t.bad("`looks` is not in order");
+                        }
+                        looks
+                    }
+                    Some(_) => return t.bad("`looks`"),
                 },
                 breaks: match t.0.get("breaks").map(Value::as_integer) {
                     None => 0,
@@ -917,6 +1069,6 @@ impl Moveset {
         }
         techniques.sort_by_key(|t| t.slot);
         let action_names = actions.iter().map(|a| a.0.to_owned()).collect();
-        Ok(Moveset { rules, energy, clips, shot_names, action_names, cues, words, forms, helper_names: helpers.iter().map(|h| h.0.to_owned()).collect(), helpers: bodies, guard, lock, trade, techniques, shots, blows, actions: made, start })
+        Ok(Moveset { rules, energy, clips, shot_names, action_names, cues, words, forms, helper_names: helpers.iter().map(|h| h.0.to_owned()).collect(), helpers: bodies, mark_names: marks.iter().map(|m| m.0.to_owned()).collect(), marks: left, guard, lock, trade, techniques, shots, blows, actions: made, start })
     }
 }

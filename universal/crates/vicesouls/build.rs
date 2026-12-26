@@ -21,7 +21,9 @@ fn main() {
         "ByteAddressBuffer scene : register(t1);",
         "ByteAddressBuffer scene : register(t1);\n// vicesouls: the game's depth (reversed), read: nearer is larger.\nTexture2D<float> title_depth : register(t2);",
     );
-    patch("O ps(V v) {\n", "O ps(V v) {\n    if (v.at.z < title_depth.Load(int3(v.at.xy, 0))) discard;\n");
+    // (Not what time stopped is seen through: that covers all that is there.)
+    patch("O ps(V v) {\n", "O ps(V v) {\n    if (v.at.z < title_depth.Load(int3(v.at.xy, 0)) && !(v.tile.x == 254 && ROW(4).x > 12.5)) discard;\n");
+    patch("float seen_depth(float2 at) { return 0; }", "float seen_depth(float2 at) { return title_depth.Load(int3(at, 0)); }");
     let out = Path::new(&std::env::var("OUT_DIR").unwrap()).join("inscene.hlsl");
     std::fs::write(out, hlsl).unwrap();
 }

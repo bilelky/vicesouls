@@ -168,9 +168,11 @@ impl Gpu {
             let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
             self.queue.Signal(&fence, 1).unwrap();
             let started = std::time::Instant::now();
-            while fence.GetCompletedValue() < 1 && started.elapsed().as_secs() < 10 {
+            while fence.GetCompletedValue() < 1 && started.elapsed().as_secs() < 120 {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
+            // What it has not drawn yet would be read as black: a busy card (a game beside) is said, not taken for a wrong picture.
+            assert!(fence.GetCompletedValue() >= 1, "the card has not done it in 120 seconds");
             self.alloc.Reset().unwrap();
             self.list.Reset(&self.alloc, None).unwrap();
         }
@@ -244,6 +246,11 @@ impl Gpu {
             }
         }
         out
+    }
+
+    /// The ticks of the card's clock in a second.
+    pub fn frequency(&self) -> u64 {
+        unsafe { self.queue.GetTimestampFrequency() }.unwrap()
     }
 
     pub fn device_ok(&self) -> bool {

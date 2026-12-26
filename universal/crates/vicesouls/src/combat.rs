@@ -143,7 +143,7 @@ struct Step {
 }
 
 /// The kinds of names a moveset has (`vs_name`).
-const KINDS: usize = 8;
+const KINDS: usize = 9;
 
 struct Dll {
     instance: *mut c_void,
@@ -246,7 +246,7 @@ impl Dll {
                 VS_OK
             }
         }
-        let mut a = Args { dll: self, set, text, names: [1024, 256, 1024, 16, 512, 3, 32, 32].map(Vec::with_capacity) };
+        let mut a = Args { dll: self, set, text, names: [1024, 256, 1024, 16, 512, 3, 32, 32, 32].map(Vec::with_capacity) };
         match guarded(call, &mut a) {
             VS_OK => {
                 let names = a.names.map(|of| of.iter().map(|(t, n)| String::from_utf8_lossy(&t[..*n]).into_owned()).collect());
@@ -434,7 +434,7 @@ impl Runtime for Door {
         let actors: Vec<VsActorIn> = bodies.iter().map(told).collect();
         let contacts: Vec<VsContact> = landed.iter().take(256).map(|l| VsContact { projectile: l.0, at: l.1 }).collect();
         let targets: Vec<VsTarget> =
-            targets.iter().take(256).map(|t| VsTarget { id: t.id, flags: if t.thing { VS_TARGET_THING } else { VS_TARGET_BODY }, radius: t.radius, at: t.at, facing: t.facing }).collect();
+            targets.iter().take(256).map(|t| VsTarget { id: t.id, flags: if t.thing { VS_TARGET_THING } else { VS_TARGET_BODY }, radius: t.radius, at: t.at, facing: t.facing, ..Default::default() }).collect();
         let began = Instant::now();
         let done = dll.step(dt_ns, &actors, &contacts, &targets).and_then(|s| actors.iter().map(|a| dll.techniques(a.id)).collect::<Result<Vec<_>, i32>>().map(|t| (s, t)));
         let us = began.elapsed().as_secs_f32() * 1e6;
@@ -506,12 +506,15 @@ fn told(body: &Body) -> VsActorIn {
             React::Lift => VS_REACT_LIFT,
             React::Slam => VS_REACT_SLAM,
             React::Bind => VS_REACT_BIND,
+            React::None => VS_REACT_NONE,
         }),
         wound_push: wound.map_or(0.0, |w| w.push),
         wound_way: wound.map_or([0.0; 3], |w| w.way),
         other_radius: body.other.map_or(0.0, |o| o.1),
         other: body.other.map_or([0.0; 3], |o| o.0),
-        reserved: 0,
+        other_half: 0.0,
+        shows: body.shows,
+        wall: body.wall,
     }
 }
 
@@ -537,6 +540,7 @@ fn answered(body: &VsActorIn, a: &VsActorOut, techniques: Vec<Technique>, out: &
                         VS_REACT_LIFT => React::Lift,
                         VS_REACT_SLAM => React::Slam,
                         VS_REACT_BIND => React::Bind,
+                        VS_REACT_NONE => React::None,
                         _ => React::Stagger,
                     },
                     at: k.at,
@@ -565,6 +569,8 @@ fn answered(body: &VsActorIn, a: &VsActorOut, techniques: Vec<Technique>, out: &
                 VS_COMMAND_STOP => Said::Stop { seconds: if k.amount != 0.0 { k.push } else { 0.0 } },
                 VS_COMMAND_CALL => Said::Called { what: name(set, 7, k.extra), at: k.at },
                 VS_COMMAND_GONE => Said::Gone { at: k.at, struck: k.extra != 0 },
+                VS_COMMAND_PUT => Said::Put { target: k.target, at: k.at, way: k.way },
+                VS_COMMAND_MARK => Said::Mark { what: name(set, 8, k.value), target: k.target, seconds: k.amount, holds: k.extra != 0 },
                 VS_COMMAND_FORM => Said::Form(name(set, 6, k.value)),
                 VS_COMMAND_WEAK => Said::Weak(k.amount != 0.0),
                 VS_COMMAND_BLINK => Said::Blink { at: k.at, way: k.way, target: k.target },
@@ -580,7 +586,7 @@ fn answered(body: &VsActorIn, a: &VsActorOut, techniques: Vec<Technique>, out: &
         charge: a.charge,
         velocity: a.velocity,
         facing: a.facing,
-        tank: Tank { energy: a.energy, energy_most: a.energy_most, stocks: a.stocks, stocks_most: a.stocks_most, power: a.power, powered: a.powered != 0, recharging: a.recharging != 0, power_s: a.power_s, spares: a.spares, spares_most: a.spares_most, guard: a.guard, guard_most: a.guard_most },
+        tank: Tank { energy: a.energy, energy_most: a.energy_most, stocks: a.stocks, stocks_most: a.stocks_most, power: a.power, powered: a.powered != 0, recharging: a.recharging != 0, power_s: a.power_s, spares: a.spares, spares_most: a.spares_most, guard: a.guard, guard_most: a.guard_most, plain: false },
         target: if a.busy != 0 { a.target } else { 0 },
         locked: a.locked,
         combo: a.combo,
@@ -607,7 +613,9 @@ fn answered(body: &VsActorIn, a: &VsActorOut, techniques: Vec<Technique>, out: &
             _ => larp_modmenu::remote::Stopped::No,
         },
         stop_s: a.stop_s,
-        helpers: out.helpers.iter().filter(|h| h.actor == body.id).map(|h| larp_modmenu::remote::Helper { id: h.id, what: name(h.set, 7, h.what), clip: name(h.set, 0, h.clip), clip_ms: h.clip_s * 1000.0, at: h.at, facing: h.facing }).collect(),
+        bound_s: if a.bound != 0 { a.bound_s } else { 0.0 },
+        walled: a.walled != 0,
+        helpers: out.helpers.iter().filter(|h| h.actor == body.id).map(|h| larp_modmenu::remote::Helper { id: h.id, what: name(h.set, 7, h.what), clip: name(h.set, 0, h.clip), clip_ms: h.clip_s * 1000.0, at: h.at, facing: h.facing, leaves: h.leaves != 0 }).collect(),
         words: [0, 1, 2].map(|i| name(body.set, 5, i)),
     }
 }

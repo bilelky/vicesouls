@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define VS_API_VERSION 11u
+#define VS_API_VERSION 12u
 
 #define VS_OK 0
 #define VS_BAD_ARGUMENT (-1)
@@ -70,6 +70,8 @@ extern "C" {
 #define VS_COMMAND_CALL 18u /* a helper comes; value: its number; extra: what it is (vs_name kind 7); at, way */
 #define VS_COMMAND_GONE 19u /* a helper is gone; value: its number; at; extra 1: it was struck */
 #define VS_COMMAND_FORM 20u /* it becomes another form; value: its name (vs_name kind 6): the host gives it that moveset */
+#define VS_COMMAND_PUT 21u  /* target is at `at` at once, looking `way`, held by nobody: it changed places with this actor */
+#define VS_COMMAND_MARK 22u /* what a blow leaves on target; value: what (vs_name kind 8); amount: for how many seconds, 0: over; extra 1: it holds it */
 #define VS_COMMAND_UNTOUCHED 11u /* what hurt it since the last step did not: the host gives back what it lost */
 
 #define VS_WHY_ENERGY 1u
@@ -106,6 +108,7 @@ extern "C" {
 #define VS_REACT_LIFT 2u
 #define VS_REACT_SLAM 3u
 #define VS_REACT_BIND 4u /* held where it is: `push` is for how long then, in seconds */
+#define VS_REACT_NONE 5u /* it goes on with what it does: its life alone is taken */
 
 typedef void (*VsLog)(void* user, int32_t level, const uint8_t* text, size_t len);
 
@@ -116,8 +119,10 @@ typedef struct { uint32_t id, set, flags, held, pressed; float at[3], facing[3],
                  uint32_t pilot; float level; /* VS_PILOT_*, 0 to 1 */
                  /* what the host's own doing did to it since the last step: points, by which actor (0: none), VS_REACT_*, m/s, its way */
                  float wound; uint32_t wound_by, wound_react; float wound_push; float wound_way[3];
-                 float other_radius; float other[3]; /* another body of its own (a Stand), 0: none */ uint32_t reserved; } VsActorIn;
-typedef struct { uint64_t id; uint32_t flags; float radius; float at[3], facing[3]; } VsTarget;
+                 float other_radius; float other[3]; /* another body of its own (a Stand), 0: none */
+                 uint32_t shows; /* how many of the bodies it calls the host can show: it never has more */
+                 float wall[3]; /* the way out of the wall right before it, 0: none */ float other_half; } VsActorIn;
+typedef struct { uint64_t id; uint32_t flags; float radius; float at[3], facing[3]; float half; /* upright: so much over and under at */ uint32_t reserved; } VsTarget;
 typedef struct { uint32_t projectile; float at[3]; } VsContact;
 typedef struct { uint32_t size, actor_count; const VsActorIn* actors; uint32_t contact_count; const VsContact* contacts;
                  uint32_t target_count; const VsTarget* targets; } VsInput;
@@ -130,9 +135,10 @@ typedef struct { uint32_t id, busy; float clip_s, charge; float velocity[3], fac
                  uint32_t aloft, away; /* aloft 1: a scene holds its height too, its feet are not put on the ground; away 1: the scene has it out of sight */
                  float life, life_most; uint32_t out, thrown; /* thrown 1: sent off, 2: in another's scene, 3: down */ float dealt; uint32_t pressed;
                  uint32_t stopped; float stop_s; /* time stands still, 1: by it, 2: for it; for how long still */
+                 uint32_t bound; float bound_s; /* held by what another left on it */ uint32_t walled; /* on the wall before it */
                  float guard, guard_most; /* the strength its guard has left, of how much (0: none) */
                  float spares, spares_most; /* its spare stocks, apart from the others */ } VsActorOut;
-typedef struct { uint32_t id, actor, set, what, clip; float clip_s; float at[3], facing[3]; } VsHelper; /* vs_name kinds 7 and 0, in `set` */
+typedef struct { uint32_t id, actor, set, what, clip; float clip_s; float at[3], facing[3]; uint32_t leaves; } VsHelper; /* leaves 1: on its way out, it strikes nobody; vs_name kinds 7 and 0, in `set` */
 typedef struct { uint32_t slot, why; float energy, stocks; uint32_t powered, target, running; uint8_t name[48], kind[16]; } VsTechnique;
 typedef struct {
     uint32_t size; uint64_t tick, state_hash;
@@ -149,14 +155,14 @@ typedef struct { uint32_t size; uint64_t steps; float mean_us, most_us; } VsPerf
 #define VS_SIZE(type, bytes) _Static_assert(sizeof(type) == bytes, #type)
 #endif
 VS_SIZE(VsCreate, 32);
-VS_SIZE(VsActorIn, 168);
+VS_SIZE(VsActorIn, 184);
 VS_SIZE(VsContact, 16);
-VS_SIZE(VsTarget, 40);
+VS_SIZE(VsTarget, 48);
 VS_SIZE(VsInput, 48);
 VS_SIZE(VsCommand, 64);
 VS_SIZE(VsProjectile, 40);
-VS_SIZE(VsActorOut, 168);
-VS_SIZE(VsHelper, 48);
+VS_SIZE(VsActorOut, 184);
+VS_SIZE(VsHelper, 52);
 VS_SIZE(VsTechnique, 92);
 VS_SIZE(VsOutput, 88);
 VS_SIZE(VsPerf, 24);

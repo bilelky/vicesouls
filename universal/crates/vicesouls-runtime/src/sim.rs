@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use crate::abi::*;
-use crate::moveset::{Action, Dir, Do, Does, Face, Helper, Link, Moveset, On, Origin, Shot};
+use crate::moveset::{Action, Blow, Dir, Do, Does, Face, Helper, Link, Moveset, On, Origin, Shot};
 use crate::pilot::{Mind, Sight};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -15,8 +15,10 @@ const STEP_S: f32 = 1.0 / 60.0;
 const MOST_STEPS: u64 = 8;
 /// The most projectiles alive: past it the oldest end.
 const MOST_PROJECTILES: usize = 96;
-/// The most helpers there at once, whoever called them.
-const MOST_HELPERS: usize = 48;
+/// The most marks on everybody at once.
+const MOST_MARKS: usize = 64;
+/// On a wall, it is kept to it by this much (metres a second).
+const CLINGS: f32 = 1.0;
 /// A projectile is drawn to a target this close to its first way (cosine), this far at most.
 const HOMING_CONE: f32 = 0.97;
 const HOMING_FAR: f32 = 120.0;
@@ -172,12 +174,16 @@ struct Actor {
     /// What its blows have done in a row; steps since another actor last hurt it.
     dealt: f32,
     since: u32,
+    /// Steps left of what the last blow holds it for (`Blow::firm`).
+    firm: u32,
     /// The exchange of blows it is in; steps until it may have another.
     trade: Option<Trading>,
     traded: u32,
     /// The strength its guard has left (`None`: whole), steps since it last stopped something.
     guard: Option<f32>,
     unguarded: u32,
+    /// What another left on it holds it, for so many steps still.
+    bound: u32,
     /// Its own pilot's, when it has one.
     mind: Mind,
 }
@@ -245,7 +251,39 @@ enum Part {
     Comes,
     Runs,
     Does,
+    /// One of its orders.
+    Told(usize),
     Goes,
+}
+
+impl Part {
+    fn number(self) -> u32 {
+        match self {
+            Part::Comes => 0,
+            Part::Runs => 1,
+            Part::Does => 2,
+            Part::Goes => 3,
+            Part::Told(i) => 4 + i as u32,
+        }
+    }
+}
+
+/// What a blow of `actor` has left on `target`.
+struct Left {
+    actor: u32,
+    set: u32,
+    what: usize,
+    target: u64,
+    left: u32,
+    age: u32,
+    /// For how many steps its target has not been seen.
+    lost: u32,
+}
+
+impl Left {
+    fn ended(&self, holds: bool, commands: &mut Vec<VsCommand>) {
+        commands.push(VsCommand { kind: VS_COMMAND_MARK, actor: self.actor, value: self.what as u32, extra: u32::from(holds), target: self.target, set: self.set, ..Default::default() });
+    }
 }
 
 /// A body an actor called.
@@ -297,6 +335,7 @@ pub struct Sim {
     projectiles: Vec<Projectile>,
     next_helper: u32,
     helpers: Vec<Called>,
+    marks: Vec<Left>,
     /// The hits of helpers among the commands (by their place there), and where each struck from.
     helped: Vec<(usize, V3)>,
     pub helpers_out: Vec<VsHelper>,
@@ -318,10 +357,10 @@ fn blast(set: &Moveset, shot: &Shot, actor: u32, (boost, powered): (f32, bool), 
     let mut done = Vec::new();
     for t in targets.iter().filter(|t| t.flags & VS_TARGET_BODY != 0 && !but.contains(&t.id)) {
         let to = sub(t.at, at);
-        if len(to) <= radius + t.radius && !done.contains(&t.id) {
+        if len(apart(to, t)) <= radius + t.radius && !done.contains(&t.id) {
             done.push(t.id);
             let way = unit(flat(to)).unwrap_or([0.0, 1.0, 0.0]);
-            commands.push(VsCommand { kind: VS_COMMAND_HIT, actor, value: 0, extra: b.react, target: t.id, amount: b.damage * boost * if powered { b.powered } else { 1.0 }, push: b.push, at: add(t.at, way, -t.radius), way, ..Default::default() });
+            commands.push(VsCommand { kind: VS_COMMAND_HIT, actor, value: 0, extra: b.react, target: t.id, amount: b.damage * boost * if powered { b.powered } else { 1.0 }, push: b.push, at: add(t.at, way, -t.radius), way, flags: leaving(b), ..Default::default() });
         }
     }
 }
@@ -372,6 +411,41 @@ fn aside(way: V3, off: [f32; 2]) -> V3 {
     let heading = way[0].atan2(way[1]) + off[0];
     [heading.sin() * up.cos(), heading.cos() * up.cos(), up.sin()]
 }
+
+/// How far over or under `t` (its two ends included) something `up` metres from its middle is.
+fn over_it(up: f32, t: &VsTarget) -> f32 {
+    (up.abs() - t.half.max(0.0)).max(0.0)
+}
+
+/// `to`, the way to the middle of `t`, as the way to the nearest of its height.
+fn apart(to: V3, t: &VsTarget) -> V3 {
+    [to[0], to[1], over_it(to[2], t)]
+}
+
+/// The distance of the segment `a`-`b` to the middle line of `t`.
+fn from(t: &VsTarget, a: V3, b: V3) -> f32 {
+    if t.half <= 0.0 {
+        return off(t.at, a, b);
+    }
+    // Where they are nearest seen from above, then up or down to its end; a shot's step is short beside it.
+    let ab = sub(b, a);
+    let level = dot(flat(ab), flat(ab));
+    let k = if level < 1e-9 { 0.0 } else { (dot(flat(sub(t.at, a)), flat(ab)) / level).clamp(0.0, 1.0) };
+    let at = |k: f32| len(apart(sub(t.at, add(a, ab, k)), t));
+    at(k).min(at(0.0)).min(at(1.0))
+}
+
+/// The mark a hit leaves, carried in its flags until it is answered, over those of the contract.
+const MARKS: u32 = 16;
+/// Over it, for how many steps the blow holds whom it lands on (`Blow::firm`).
+const FIRM: u32 = 24;
+fn marks(mark: Option<usize>) -> u32 {
+    mark.map_or(0, |m| (m as u32 + 1).min(0xFF) << MARKS)
+}
+fn leaving(b: &Blow) -> u32 {
+    marks(b.mark) | b.firm.min(0xFF) << FIRM
+}
+const SAID: u32 = (1 << MARKS) - 1;
 
 /// The distance of `p` to the segment `a`-`b`.
 fn off(p: V3, a: V3, b: V3) -> f32 {
@@ -449,7 +523,7 @@ fn stick(s: [f32; 2], dir: Dir) -> bool {
 
 impl Actor {
     fn new(now: VsActorIn) -> Actor {
-        Actor { now, tank: None, refused: 0, doing: None, buttons: Default::default(), row: 0, combo: 0, charge: 0.0, target: 0, blow: None, struck: Vec::new(), velocity: [0.0; 3], ran: ([0.0; 3], 0), facing: [0.0; 3], stuck: 0, locked: 0, lost: 0, asked: None, boost: ([1.0; 2], 0), sense: None, hurt: None, risen: false, turn: 0.0, met: 0, flying: 0, carry: None, carried: None, cut: false, held: None, moved: [0.0; 3], seen: true, life: now.life, out: false, knock: [0.0; 3], by: None, loose: false, dealt: 0.0, since: u32::MAX, trade: None, traded: 0, guard: None, unguarded: 0, mind: Mind::new(now.id) }
+        Actor { now, tank: None, refused: 0, doing: None, buttons: Default::default(), row: 0, combo: 0, charge: 0.0, target: 0, blow: None, struck: Vec::new(), velocity: [0.0; 3], ran: ([0.0; 3], 0), facing: [0.0; 3], stuck: 0, locked: 0, lost: 0, asked: None, boost: ([1.0; 2], 0), sense: None, hurt: None, risen: false, turn: 0.0, met: 0, flying: 0, carry: None, carried: None, cut: false, held: None, moved: [0.0; 3], seen: true, life: now.life, out: false, knock: [0.0; 3], by: None, loose: false, dealt: 0.0, since: u32::MAX, firm: 0, trade: None, traded: 0, guard: None, unguarded: 0, bound: 0, mind: Mind::new(now.id) }
     }
 
     fn at(&self) -> V3 {
@@ -478,6 +552,7 @@ impl Actor {
         (age >= link.after || ended && link.on != On::After)
             && link.before.is_none_or(|b| age <= b)
             && (!link.landed || landed)
+            && (self.firm == 0 || link.button == 0)
             && link.until_row.is_none_or(|n| self.row < n)
             && link.under.is_none_or(|u| self.worn(u))
             && stick(self.leaning(targets), link.dir)
@@ -502,6 +577,8 @@ impl Actor {
                 On::Out | On::Loose | On::Broken => false,
                 On::Risen => self.risen && (link.button == 0 || b.down.is_some()),
                 On::Turn => self.turn >= link.angle,
+                On::Walled => self.now.wall != [0.0; 3] && (link.button == 0 || b.down.is_some()),
+                On::Unwalled => self.now.wall == [0.0; 3],
                 On::Dry => set.energy.is_some() && self.now.flags & VS_ACTOR_TIRELESS == 0 && self.tank.is_some_and(|t| t.energy <= 0.0),
             }
     }
@@ -578,7 +655,7 @@ impl Actor {
         if let Does::Action(i) | Does::Either(i, _) = t.does {
             why |= self.lacks_spares(set, set.actions[i].spares);
         }
-        if self.now.flags & VS_ACTOR_BROKEN != 0 || self.out || self.by.is_some() || self.doing.is_some_and(|d| set.actions[d.action].commits || set.actions[d.action].flung.is_some()) {
+        if self.now.flags & VS_ACTOR_BROKEN != 0 || self.out || self.bound > 0 || self.by.is_some() || self.doing.is_some_and(|d| set.actions[d.action].commits || set.actions[d.action].flung.is_some()) {
             why |= VS_WHY_BUSY;
         }
         // The one it is locked on to, else the nearest to its aim.
@@ -718,6 +795,18 @@ impl Actor {
         let hard = !matches!(c.extra, VS_REACT_STAGGER | VS_REACT_BIND) && c.push >= set.rules.crush;
         // A shot comes from afar, wherever who shot it stands.
         let hurt = Hurt { by: by.map_or(0, |b| b.0), far: if c.value != 0 { f32::MAX } else { from.map_or(f32::MAX, len) }, hard, behind, react: Some(c.extra) };
+        // Its life alone: neither its guard nor what it does has anything to say.
+        if c.extra == VS_REACT_NONE {
+            let was = self.out;
+            let amount = self.loses(c.amount, false);
+            let falls = self.out && !was && self.by.is_none() && act.is_none_or(|(_, a)| a.flung.is_none());
+            if falls && let Some(to) = set.start.iter().find(|l| l.on == On::Out).map(|l| l.to) {
+                self.free();
+                (self.bound, self.knock) = (0, [0.0; 3]);
+                self.begin(set, to, targets, commands);
+            }
+            return (amount, if self.out && !was { VS_HIT_OUT } else { 0 });
+        }
         let commits = act.is_some_and(|(_, a)| a.commits && a.flung.is_none());
         if !mine && !commits && let Some(to) = self.senses() {
             self.target = hurt.by;
@@ -1058,6 +1147,7 @@ impl Sim {
         self.actors.iter_mut().filter(|a| a.now.set == set).for_each(Actor::free);
         self.projectiles.retain(|p| p.set != set);
         self.helpers.retain(|h| h.set != set);
+        self.marks.retain(|m| m.set != set);
     }
 
     /// `energy` and `stocks` taken from (or given to) an actor for something the host does; whether it could pay.
@@ -1118,18 +1208,21 @@ impl Sim {
         // A body the host does not show among the others.
         for a in actors {
             if a.body != 0 && finite(&a.at) && !self.targets.iter().any(|t| t.id == a.body) {
-                self.targets.push(VsTarget { id: a.body, flags: VS_TARGET_BODY, radius: 0.35, at: a.at, facing: a.facing });
+                self.targets.push(VsTarget { id: a.body, flags: VS_TARGET_BODY, radius: 0.35, at: a.at, facing: a.facing, ..Default::default() });
             }
         }
         // Their other bodies after them all: under a number, the first is the one that stands for it.
         for a in actors {
             if a.body != 0 && a.other_radius > 0.0 && a.other_radius.is_finite() && finite(&a.other) {
-                self.targets.push(VsTarget { id: a.body, flags: VS_TARGET_BODY | VS_TARGET_OTHER, radius: a.other_radius, at: a.other, facing: a.facing });
+                self.targets.push(VsTarget { id: a.body, flags: VS_TARGET_BODY | VS_TARGET_OTHER, radius: a.other_radius, at: a.other, facing: a.facing, half: if a.other_half.is_finite() { a.other_half } else { 0.0 }, ..Default::default() });
             }
         }
         for h in &self.helpers {
-            let Some(b) = self.sets.get(&h.set).map(|s| &s.helpers[h.what]).filter(|b| b.life > 0.0 && h.part != Part::Goes) else { continue };
-            self.targets.push(VsTarget { id: h.body(), flags: VS_TARGET_BODY | VS_TARGET_HELPER, radius: b.radius, at: h.at, facing: h.facing });
+            let Some(b) = self.sets.get(&h.set).map(|s| &s.helpers[h.what]).filter(|b| (b.life > 0.0 || b.shelters > 0.0) && h.part != Part::Goes) else { continue };
+            // One that shelters its actor is a body of its actor's: what strikes both strikes once, each takes its part.
+            let body = actors.iter().find(|a| a.id == h.actor).map_or(0, |a| a.body);
+            let (id, flags) = if b.shelters > 0.0 && body != 0 { (body, VS_TARGET_BODY | VS_TARGET_OTHER) } else { (h.body(), VS_TARGET_BODY | VS_TARGET_HELPER) };
+            self.targets.push(VsTarget { id, flags, radius: b.radius, at: h.at, facing: h.facing, half: b.half, ..Default::default() });
         }
         for a in actors {
             // A body lost for a pass (a position not finite) stays where it was.
@@ -1163,6 +1256,15 @@ impl Sim {
             if a.flags & VS_ACTOR_WHOLE != 0 {
                 let busy = known.doing.is_some() || known.by.is_some();
                 *known = Actor::new(known.now);
+                // Nothing of another's is left on it.
+                let commands = &mut self.commands;
+                self.marks.retain(|m| {
+                    let its = a.body != 0 && m.target == a.body;
+                    if its {
+                        m.ended(false, commands);
+                    }
+                    !its
+                });
                 if busy {
                     self.commands.push(VsCommand { kind: VS_COMMAND_OVER, actor: a.id, ..Default::default() });
                 }
@@ -1243,6 +1345,7 @@ impl Sim {
             self.place();
             self.think();
             self.trade();
+            self.mark();
             self.fly();
             self.act();
             self.help();
@@ -1271,8 +1374,89 @@ impl Sim {
                     a.free();
                 }
             }
-            self.commands.push(VsCommand { actor: owner, flags: 0, ..c });
+            self.commands.push(VsCommand { actor: owner, flags: c.flags & !SAID, ..c });
         }
+    }
+
+    /// What blows have left on others, one step: its points, its end. While time stands still nothing of it goes on.
+    fn mark(&mut self) {
+        let Sim { marks, actors, sets, targets, commands, stop, .. } = self;
+        for a in actors.iter_mut() {
+            a.bound = 0;
+        }
+        if stop.is_some() {
+            for m in marks.iter().filter(|m| sets.get(&m.set).is_some_and(|s| s.marks[m.what].holds)) {
+                actors.iter_mut().filter(|a| a.now.body == m.target).for_each(|a| a.bound = m.left);
+            }
+            return;
+        }
+        marks.retain_mut(|m| {
+            let Some(of) = sets.get(&m.set).and_then(|s| s.marks.get(m.what)) else { return false };
+            let (owner, whose) = (actors.iter().position(|a| a.now.id == m.actor), actors.iter().position(|a| a.now.body != 0 && a.now.body == m.target));
+            if owner.is_some_and(|i| actors[i].now.flags & VS_ACTOR_PAUSED != 0) {
+                return true;
+            }
+            (m.age, m.left) = (m.age + 1, m.left.saturating_sub(1));
+            m.lost = if targets.iter().any(|t| t.id == m.target) { 0 } else { m.lost + 1 };
+            let mut over = m.left == 0 && m.age % of.every != 0 || m.lost > MISSING || owner.is_none_or(|i| of.by_owner && (actors[i].out || actors[i].since == 0));
+            if let Some(a) = whose.map(|i| &mut actors[i]) {
+                let does = a.doing.and_then(|d| sets.get(&a.now.set).map(|s| &s.actions[d.action]));
+                over |= a.out || of.by_recharge && does.is_some_and(|d| d.recharge) || of.by_dodge && !of.holds && a.now.pressed & VS_BUTTON_DODGE != 0;
+                if of.holds {
+                    m.left = m.left.saturating_sub(of.struggle * a.now.pressed.count_ones());
+                    if m.left > 0 && !over {
+                        a.bound = a.bound.max(m.left);
+                    }
+                }
+            }
+            if !over && of.damage > 0.0 && m.age % of.every == 0 {
+                let at = targets.iter().find(|t| t.id == m.target).map_or([0.0; 3], |t| t.at);
+                commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: m.actor, extra: VS_REACT_NONE, target: m.target, amount: of.damage, at, way: [0.0, 1.0, 0.0], ..Default::default() });
+            }
+            over |= m.left == 0;
+            if over {
+                m.ended(of.holds, commands);
+                if of.holds && let Some(i) = whose && !actors[i].out {
+                    commands.push(VsCommand { kind: VS_COMMAND_OVER, actor: actors[i].now.id, ..Default::default() });
+                }
+            }
+            !over
+        });
+    }
+
+    /// The blow of `c` leaves `what` of moveset `set` on its target: from now on, for its whole time.
+    fn leaves(&mut self, c: &VsCommand, set: u32, what: usize) {
+        let Some(of) = self.sets.get(&set).and_then(|s| s.marks.get(what)).copied() else { return };
+        self.marks.retain(|m| !(m.target == c.target && m.set == set && m.what == what));
+        if self.marks.len() >= MOST_MARKS {
+            self.marks.remove(0).ended(false, &mut self.commands);
+        }
+        self.marks.push(Left { actor: c.actor, set, what, target: c.target, left: of.steps, age: 0, lost: 0 });
+        self.commands.push(VsCommand { kind: VS_COMMAND_MARK, actor: c.actor, value: what as u32, extra: u32::from(of.holds), target: c.target, amount: of.steps as f32 * STEP_S, at: c.at, way: c.way, set, ..Default::default() });
+        if !of.holds {
+            return;
+        }
+        if let Some(a) = self.actors.iter_mut().find(|a| a.now.body != 0 && a.now.body == c.target && !a.out) {
+            a.free();
+            a.buttons.iter_mut().for_each(Button::used);
+            (a.bound, a.knock, a.asked) = (of.steps, [0.0; 3], None);
+            if let Some(clip) = of.clip {
+                self.commands.push(VsCommand { kind: VS_COMMAND_PLAY, actor: a.now.id, value: clip as u32, amount: 0.08, at: [1.0, 0.0, 0.0], set, ..Default::default() });
+            }
+        }
+    }
+
+    /// A blow landed on it: what it ends of what is left on it.
+    fn freed(&mut self, target: u64) {
+        let Sim { marks, sets, actors, commands, .. } = self;
+        marks.retain(|m| {
+            let Some(of) = sets.get(&m.set).and_then(|s| s.marks.get(m.what)).filter(|o| m.target == target && o.by_hit) else { return true };
+            m.ended(of.holds, commands);
+            if of.holds {
+                actors.iter_mut().filter(|a| a.now.body == target).for_each(|a| a.bound = 0);
+            }
+            false
+        });
     }
 
     /// The projectiles, one step.
@@ -1285,7 +1469,7 @@ impl Sim {
             let Some(shot) = sets.get(&p.set).and_then(|s| s.shots.get(p.shot)) else { return false };
             if stop.is_some() && shot.hangs > 0.0 {
                 let (own, on) = (actors.iter().find(|a| a.now.id == p.actor).map_or(0, |a| a.now.body), add(p.at, p.way, shot.hangs + shot.speed * STEP_S));
-                if targets.iter().any(|t| t.id != own && off(t.at, p.at, on) <= t.radius + shot.radius) {
+                if targets.iter().any(|t| t.id != own && from(t, p.at, on) <= t.radius + shot.radius) {
                     p.before = p.at;
                     return true;
                 }
@@ -1302,7 +1486,7 @@ impl Sim {
             p.steps += 1;
             let met = targets
                 .iter()
-                .filter(|t| t.flags & (VS_TARGET_BODY | VS_TARGET_THING) != 0 && !its_own(t.id, own, p.actor) && off(t.at, p.before, p.at) <= t.radius + shot.radius)
+                .filter(|t| t.flags & (VS_TARGET_BODY | VS_TARGET_THING) != 0 && !its_own(t.id, own, p.actor) && from(t, p.before, p.at) <= t.radius + shot.radius)
                 .min_by(|a, b| len(sub(a.at, p.before)).total_cmp(&len(sub(b.at, p.before))));
             if let Some(t) = met {
                 let owner = actors.iter_mut().find(|a| a.now.id == p.actor);
@@ -1318,7 +1502,7 @@ impl Sim {
                 }
                 // On its near side.
                 let at = add(t.at, p.way, -t.radius);
-                commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: p.actor, value: p.id, extra: shot.react, target: t.id, amount: shot.damage * boost.0 * if boost.1 { shot.powered } else { 1.0 }, push: shot.push, at, way: p.way, ..Default::default() });
+                commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: p.actor, value: p.id, extra: shot.react, target: t.id, amount: shot.damage * boost.0 * if boost.1 { shot.powered } else { 1.0 }, push: shot.push, at, way: p.way, flags: marks(shot.mark), ..Default::default() });
                 blast(&sets[&p.set], shot, p.actor, boost, at, [t.id, own], targets, commands);
                 return false;
             }
@@ -1338,6 +1522,9 @@ impl Sim {
         let Sim { actors, projectiles, commands, targets, sets, next_projectile, next_helper, helpers, stop, .. } = self;
         // Whom a scene holds at this step.
         let mut holds: Vec<(u64, Held)> = Vec::new();
+        // Who has changed places with whom, and where that one is now; those nobody can do it with.
+        let mut swaps: Vec<(u32, u64, V3, V3)> = Vec::new();
+        let taken: Vec<u64> = actors.iter().filter(|a| a.out || a.by.is_some() || a.trade.is_some() || a.now.flags & (VS_ACTOR_FEARLESS | VS_ACTOR_PAUSED) != 0 || a.doing.is_some_and(|d| d.scene.is_some())).map(|a| a.now.body).collect();
         for a in actors.iter_mut() {
             let Some(set) = sets.get(&a.now.set) else { continue };
             let around = others(targets, &a.now);
@@ -1363,6 +1550,7 @@ impl Sim {
                 }
             }
             a.since = a.since.saturating_add(1);
+            a.firm = a.firm.saturating_sub(1);
             a.breathe(set, commands);
             a.boost.1 = a.boost.1.saturating_sub(1);
             if a.boost.1 == 0 {
@@ -1410,6 +1598,11 @@ impl Sim {
                 continue;
             }
             if a.out && a.doing.is_none() {
+                continue;
+            }
+            if a.bound > 0 {
+                (a.velocity, a.hurt, a.risen, a.asked) = ([0.0; 3], None, false, None);
+                a.buttons.iter_mut().for_each(Button::used);
                 continue;
             }
             let Some(mut d) = a.doing else {
@@ -1476,12 +1669,16 @@ impl Sim {
                 a.facing = d.front;
                 if let Some(t) = prey.filter(|_| !d.let_go) {
                     let there = add(from, placed(d.front, him), 1.0);
-                    a.carry = Some((t.id, there, d.front));
+                    let looks = act.looks.iter().rfind(|l| l.0 <= d.frame + 1).map_or(d.front, |l| {
+                        let (right, ahead) = l.1.to_radians().sin_cos();
+                        placed(d.front, [right, ahead, 0.0])
+                    });
+                    a.carry = Some((t.id, there, looks));
                     // Caught this very step, he may be far from where the scene begins: over the one who throws, say.
                     let was = a.carried.filter(|c| c.0 == t.id).map_or(t.at, |c| c.1);
                     let cut = len(sub(there, was)) > CUT;
                     (a.carried, a.cut) = (Some((t.id, there)), a.cut || cut);
-                    holds.push((t.id, Held { who: a.now.id, at: there, way: d.front, cut, frame: d.frame + 1, set: a.now.set, clip: act.victim, breaks: act.breaks }));
+                    holds.push((t.id, Held { who: a.now.id, at: there, way: looks, cut, frame: d.frame + 1, set: a.now.set, clip: act.victim, breaks: act.breaks }));
                 }
                 // Where the scene has it, as fast as it takes: the host may have stopped it on its way.
                 let to = sub(add(from, placed(d.front, me), 1.0), a.at());
@@ -1499,6 +1696,14 @@ impl Sim {
             }
             a.velocity = match to {
                 _ if held.is_some() => held.unwrap_or_default(),
+                _ if act.clings > 0.0 && let Some(out) = unit(flat(a.now.wall)) => {
+                    // Up the wall, along it, kept against it; he looks into it.
+                    a.facing = out.map(|c| -c);
+                    let [x, y] = a.now.stick;
+                    let k = if x.hypot(y) < PUSHED { 0.0 } else { act.clings / x.hypot(y).max(1.0) };
+                    let up = (y * k).max((a.now.floor - a.at()[2]) / STEP_S);
+                    add([-out[1] * x * k, out[0] * x * k, up], out, -CLINGS)
+                }
                 _ if let Some(t) = a.trade => {
                     let to = sub(t.at, a.at());
                     unit(to).map_or([0.0; 3], |w| w.map(|c| c * (len(to) / STEP_S).min(TRADE_PACE)))
@@ -1579,7 +1784,7 @@ impl Sim {
                             (d.let_go, a.carry) = (true, None);
                             holds.retain(|h| h.1.who != a.now.id);
                         }
-                        commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: a.now.id, value: 0, extra: react, target: t.id, amount: b.damage * a.boost.0[1] * if a.powered() { b.powered } else { 1.0 }, push: b.push, at: add(t.at, d.front, -t.radius), way: aside(d.front, [b.yaw, 0.0]), ..Default::default() });
+                        commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: a.now.id, value: 0, extra: react, target: t.id, amount: b.damage * a.boost.0[1] * if a.powered() { b.powered } else { 1.0 }, push: b.push, at: add(t.at, d.front, -t.radius), way: aside(d.front, [b.yaw, 0.0]), flags: leaving(b), ..Default::default() });
                     }
                     Do::Blink { gap } => {
                         d.away = false;
@@ -1613,23 +1818,58 @@ impl Sim {
                         }
                     }
                     Do::Form(name) => commands.push(VsCommand { kind: VS_COMMAND_FORM, actor: a.now.id, value: *name as u32, at: a.at(), way: d.front, ..Default::default() }),
-                    Do::Call { helper, right, ahead } => {
+                    Do::Call { helper, right, ahead, instead } => {
                         let (of, front) = (&set.helpers[*helper], unit(a.facing).unwrap_or(d.front));
-                        // One too many: the one there the longest goes.
-                        let there = |h: &&mut Called| h.actor == a.now.id && h.what == *helper && h.part != Part::Goes;
-                        if helpers.iter_mut().filter(there).count() >= of.most
-                            && let Some(h) = helpers.iter_mut().find(there)
+                        let id = a.now.id;
+                        let its = |h: &Called| h.actor == id && h.part != Part::Goes;
+                        // What it takes the place of: it begins where that one is.
+                        let was = helpers.iter_mut().find(|h| its(h) && Some(h.what) == *instead).map(|h| {
+                            h.goes(false);
+                            (h.at, h.facing)
+                        });
+                        if a.now.shows == 0 {
+                            continue;
+                        }
+                        // One too many of its kind, or for the host to show: the one there the longest goes.
+                        while helpers.iter().filter(|h| its(h) && h.what == *helper).count() >= of.most
+                            && let Some(h) = helpers.iter_mut().find(|h| its(h) && h.what == *helper)
                         {
                             h.goes(false);
                         }
-                        if helpers.len() >= MOST_HELPERS {
-                            continue;
+                        while helpers.iter().filter(|h| its(h)).count() >= a.now.shows as usize
+                            && let Some(h) = helpers.iter_mut().find(|h| its(h))
+                        {
+                            h.goes(false);
                         }
                         *next_helper = next_helper.wrapping_add(1).max(1);
-                        let at = add(a.at(), placed(front, [*right, *ahead, 0.0]), 1.0);
-                        let part = if of.comes.1 > 0 { Part::Comes } else { Part::Runs };
-                        helpers.push(Called { id: *next_helper, actor: a.now.id, set: a.now.set, what: *helper, target: prey.map_or(a.locked, |t| t.id), at, facing: front, part, frame: 0, age: 0, rounds: 0, life: of.life, struck: false });
-                        commands.push(VsCommand { kind: VS_COMMAND_CALL, actor: a.now.id, value: *next_helper, extra: *helper as u32, at, way: front, ..Default::default() });
+                        let away = of.follows.unwrap_or([*right, *ahead, 0.0]);
+                        let (at, front) = was.unwrap_or((add(a.at(), placed(front, away), 1.0), front));
+                        let part = if of.comes.1 > 0 { Part::Comes } else if of.follows.is_some() { Part::Does } else { Part::Runs };
+                        let target = if of.follows.is_some() { 0 } else { prey.map_or(a.locked, |t| t.id) };
+                        helpers.push(Called { id: *next_helper, actor: id, set: a.now.set, what: *helper, target, at, facing: front, part, frame: 0, age: 0, rounds: 0, life: of.life, struck: false });
+                        commands.push(VsCommand { kind: VS_COMMAND_CALL, actor: id, value: *next_helper, extra: *helper as u32, at, way: front, ..Default::default() });
+                    }
+                    Do::Order { helper, order } => {
+                        for h in helpers.iter_mut().filter(|h| h.actor == a.now.id && h.what == *helper && h.part != Part::Goes) {
+                            (h.part, h.frame) = (Part::Told(*order), 0);
+                        }
+                    }
+                    Do::Swap { helper } => {
+                        let here = a.at();
+                        let there = match helper {
+                            Some(k) => helpers.iter_mut().find(|h| h.actor == a.now.id && h.what == *k && h.part != Part::Goes).map(|h| (std::mem::replace(&mut h.at, here), std::mem::replace(&mut h.facing, unit(a.facing).unwrap_or(d.front)), 0)),
+                            // Not one in the hands of a scene, out, or whom nothing moves. Each looks at the other.
+                            None => prey.filter(|t| t.flags & VS_TARGET_HELPER == 0 && !taken.contains(&t.id)).map(|t| (t.at, unit(flat(sub(here, t.at))).unwrap_or(d.front), t.id)),
+                        };
+                        // Nobody: where it was, and said so, as after a blink for nobody.
+                        let (at, way, whom) = there.unwrap_or((here, d.front, 0));
+                        a.moved = sub(at, a.now.at);
+                        (a.velocity, a.ran, a.facing) = ([0.0; 3], ([0.0; 3], 0), way);
+                        let target = there.map_or(0, |t| if t.2 == 0 { VS_HELPER_BODY } else { t.2 });
+                        commands.push(VsCommand { kind: VS_COMMAND_BLINK, actor: a.now.id, target, at, way, ..Default::default() });
+                        if whom != 0 {
+                            swaps.push((a.now.id, whom, here, way.map(|c| -c)));
+                        }
                     }
                     Do::Stop { steps } => {
                         // Nobody stops a time that another has: it would not be moving.
@@ -1641,13 +1881,13 @@ impl Sim {
                         let mut done = Vec::new();
                         for t in targets.iter().filter(|t| t.flags & VS_TARGET_BODY != 0) {
                             let to = sub(t.at, a.at());
-                            if len(to) > radius + t.radius || done.contains(&t.id) {
+                            if len(apart(to, t)) > radius + t.radius || done.contains(&t.id) {
                                 continue;
                             }
                             done.push(t.id);
                             let way = unit(flat(to)).unwrap_or(d.front);
                             d.landed = true;
-                            commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: a.now.id, value: 0, extra: b.react, target: t.id, amount: b.damage * a.boost.0[1] * if a.powered() { b.powered } else { 1.0 }, push: b.push, at: add(t.at, way, -t.radius), way, ..Default::default() });
+                            commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: a.now.id, value: 0, extra: b.react, target: t.id, amount: b.damage * a.boost.0[1] * if a.powered() { b.powered } else { 1.0 }, push: b.push, at: add(t.at, way, -t.radius), way, flags: leaving(b), ..Default::default() });
                         }
                     }
                     Do::Fire { hand, shots, off, rise } => {
@@ -1660,7 +1900,9 @@ impl Sim {
                         let at = [at[0], at[1], at[2] + rise];
                         // From over his head: down to the ground he looks at, as far as it goes when he looks at none.
                         let down = |w: V3| unit([w[0] * THROWN, w[1] * THROWN, (w[2] * THROWN).min(0.0) - rise]);
-                        let Some(way) = prey.filter(|_| act.face == Face::Foe).and_then(|t| unit(sub(t.at, at))).or_else(|| a.aim(targets, at)).or_else(|| unit(a.now.facing)).map(|w| if *rise > 0.0 && prey.is_none() && a.foe(targets).is_none() { down(w).unwrap_or(w) } else { w }).map(|w| aside(w, *off)) else { continue };
+                        // (Facing whom he holds too: the ultimates' finishers, SASUKE's arrow let go over the head of whom he held and
+                        // his meteor flying level 30 m up, films s57 of 19/12.)
+                        let Some(way) = prey.filter(|_| matches!(act.face, Face::Foe | Face::Target)).and_then(|t| unit(sub(t.at, at))).or_else(|| a.aim(targets, at)).or_else(|| unit(a.now.facing)).map(|w| if *rise > 0.0 && prey.is_none() && a.foe(targets).is_none() { down(w).unwrap_or(w) } else { w }).map(|w| aside(w, *off)) else { continue };
                         // The strongest of its charge that it can pay.
                         let last = if act.levels.is_empty() { 0 } else { shots.len() - 1 };
                         let Some(shot) = (0..=last)
@@ -1700,7 +1942,7 @@ impl Sim {
                 for t in targets.iter().filter(|t| t.flags & VS_TARGET_BODY != 0) {
                     // How far from what strikes; which way from the one whose blow it is: a Stand may stand past the other.
                     let (to, way) = (sub(t.at, from), unit(flat(sub(t.at, a.at()))).unwrap_or(front));
-                    if a.struck.contains(&t.id) || len(flat(to)) > b.reach + t.radius || to[2].abs() > 1.6 || dot(way, front) < 0.3 {
+                    if a.struck.contains(&t.id) || len(flat(to)) > b.reach + t.radius || over_it(to[2], t) > b.tall || dot(way, front) < 0.3 {
                         continue;
                     }
                     a.struck.push(t.id);
@@ -1714,7 +1956,7 @@ impl Sim {
                     let worn = (1.0 - r.combo_step * (a.combo + 1).saturating_sub(r.combo_from) as f32).max(r.combo_floor);
                     let behind = if dot(t.facing, front) > 0.5 { r.behind } else { 1.0 };
                     let damage = b.damage * if a.combo >= r.combo_from { worn } else { 1.0 } * behind * a.boost.0[0];
-                    commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: a.now.id, value: 0, extra: b.react, target: t.id, amount: damage, push: b.push, at: add(t.at, front, -t.radius), way: aside(front, [b.yaw, 0.0]), ..Default::default() });
+                    commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: a.now.id, value: 0, extra: b.react, target: t.id, amount: damage, push: b.push, at: add(t.at, front, -t.radius), way: aside(front, [b.yaw, 0.0]), flags: leaving(b), ..Default::default() });
                 }
             }
             let ended = d.frame >= act.frames;
@@ -1753,11 +1995,26 @@ impl Sim {
                 a.met = 0;
             } else if ended && act.looped {
                 a.doing = Some(Doing { frame: 0, ..d });
-            } else if ended {
+            } else if ended || act.leaves.is_some_and(|n| d.age >= n) && a.now.stick[0].hypot(a.now.stick[1]) >= PUSHED {
                 a.free();
                 commands.push(VsCommand { kind: VS_COMMAND_OVER, actor: a.now.id, ..Default::default() });
             }
             (a.hurt, a.risen) = (None, false);
+        }
+        // Those it has changed places with: there at once, what they did is broken off.
+        for (id, whom, at, way) in swaps {
+            if let Some(t) = targets.iter_mut().find(|t| t.id == whom) {
+                (t.at, t.facing) = (at, way);
+            }
+            if let Some(a) = actors.iter_mut().find(|a| a.now.body != 0 && a.now.body == whom) {
+                let (target, busy) = (a.target, a.doing.is_some());
+                a.free();
+                (a.target, a.moved, a.ran, a.knock, a.now.facing) = (target, sub(at, a.now.at), ([0.0; 3], 0), [0.0; 3], way);
+                if busy {
+                    commands.push(VsCommand { kind: VS_COMMAND_OVER, actor: a.now.id, ..Default::default() });
+                }
+            }
+            commands.push(VsCommand { kind: VS_COMMAND_PUT, actor: id, target: whom, at, way, ..Default::default() });
         }
         // Whom the scenes hold now, and whom they hold no more; who gets out, of whose hands.
         let mut broken: Vec<(u32, u64)> = Vec::new();
@@ -1812,14 +2069,19 @@ impl Sim {
             if h.part != Part::Goes && (owner.out || h.target != 0 && target.is_none() || h.age > of.lasts) {
                 h.goes(false);
             }
+            if let Some(away) = of.follows {
+                let front = unit(flat(owner.facing)).or_else(|| unit(flat(owner.now.facing))).unwrap_or(h.facing);
+                (h.at, h.facing) = (add(owner.at(), placed(front, away), 1.0), front);
+            }
             let to = target.map(|t| sub(t.at, h.at));
             if h.part != Part::Goes
+                && of.follows.is_none()
                 && let Some(w) = to.and_then(|t| unit(flat(t)))
             {
                 h.facing = w;
             }
             match h.part {
-                Part::Comes if h.frame >= of.comes.1 => (h.part, h.frame) = (Part::Runs, 0),
+                Part::Comes if h.frame >= of.comes.1 => (h.part, h.frame) = (if of.follows.is_some() { Part::Does } else { Part::Runs }, 0),
                 Part::Runs => {
                     let room = to.map_or(0.0, |t| len(flat(t)) - of.arm - target.map_or(0.0, |t| t.radius));
                     let pace = of.pace * STEP_S;
@@ -1834,21 +2096,27 @@ impl Sim {
                         (h.part, h.frame) = (Part::Does, 0);
                     }
                 }
-                Part::Does => {
-                    for (_, b) in of.blows.iter().filter(|b| b.0 == h.frame) {
+                Part::Does | Part::Told(_) => {
+                    let (blows, frames) = match h.part {
+                        Part::Told(i) => (&of.orders[i].blows, of.orders[i].frames),
+                        _ => (&of.blows, of.does.1),
+                    };
+                    for (_, b) in blows.iter().filter(|b| b.0 == h.frame) {
                         let b = &set.blows[*b];
                         for t in targets.iter().filter(|t| t.flags & (VS_TARGET_BODY | VS_TARGET_OTHER) == VS_TARGET_BODY && !its_own(t.id, owner.now.body, h.actor)) {
                             let to = sub(t.at, h.at);
                             let way = unit(flat(to)).unwrap_or(h.facing);
                             let far = if of.around > 0.0 { of.around } else { b.reach };
-                            if len(flat(to)) > far + t.radius || to[2].abs() > far.max(1.6) || of.around <= 0.0 && dot(way, h.facing) < 0.3 {
+                            if len(flat(to)) > far + t.radius || over_it(to[2], t) > far.max(b.tall) || of.around <= 0.0 && dot(way, h.facing) < 0.3 {
                                 continue;
                             }
                             helped.push((commands.len(), h.at));
-                            commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: h.actor, extra: b.react, target: t.id, amount: b.damage * owner.boost.0[0] * if owner.powered() { b.powered } else { 1.0 }, push: b.push, at: add(t.at, way, -t.radius), way: aside(way, [b.yaw, 0.0]), ..Default::default() });
+                            commands.push(VsCommand { kind: VS_COMMAND_HIT, actor: h.actor, extra: b.react, target: t.id, amount: b.damage * owner.boost.0[0] * if owner.powered() { b.powered } else { 1.0 }, push: b.push, at: add(t.at, way, -t.radius), way: aside(way, [b.yaw, 0.0]), flags: leaving(b), ..Default::default() });
                         }
                     }
-                    if h.frame >= of.does.1 {
+                    if h.frame >= frames && of.follows.is_some() {
+                        (h.part, h.frame) = (Part::Does, 0);
+                    } else if h.frame >= frames {
                         h.rounds += 1;
                         if h.rounds >= of.rounds {
                             h.goes(false);
@@ -1878,6 +2146,15 @@ impl Sim {
         }
         for h in &self.helpers {
             if let Some(t) = self.targets.iter_mut().find(|t| t.id == h.body()) {
+                (t.at, t.facing) = (h.at, h.facing);
+                if h.part == Part::Goes {
+                    t.flags = 0;
+                }
+            }
+            // One that shelters its actor is under its actor's number, after its Stand's.
+            let shelters = self.sets.get(&h.set).is_some_and(|s| s.helpers[h.what].shelters > 0.0);
+            let body = self.actors.iter().find(|a| a.now.id == h.actor).map_or(0, |a| a.now.body);
+            if shelters && body != 0 && let Some(t) = self.targets.iter_mut().rfind(|t| t.id == body && t.flags & VS_TARGET_OTHER != 0) {
                 (t.at, t.facing) = (h.at, h.facing);
                 if h.part == Part::Goes {
                     t.flags = 0;
@@ -2026,9 +2303,14 @@ impl Sim {
         while i < self.commands.len() {
             let c = self.commands[i];
             i += 1;
-            if c.kind != VS_COMMAND_HIT || c.flags != 0 {
+            if c.kind != VS_COMMAND_HIT || c.flags & SAID != 0 {
                 continue;
             }
+            // What it leaves, of the moveset of who gave it.
+            let mark = (c.flags >> MARKS & 0xFF).checked_sub(1).map(|m| m as usize);
+            let firm = c.flags >> FIRM;
+            let its_set = self.actors.iter().find(|a| a.now.id == c.actor).map_or(0, |a| a.now.set);
+            self.commands[i - 1].flags = 0;
             if c.target & VS_HELPER_BODY != 0 {
                 self.commands[i - 1].flags = VS_HIT_ACTOR;
                 if let Some(h) = self.helpers.iter_mut().find(|h| h.body() == c.target && h.part != Part::Goes) {
@@ -2051,6 +2333,7 @@ impl Sim {
                     match self.kept.iter_mut().find(|k| k.target == c.target) {
                         Some(k) => {
                             k.amount += c.amount;
+                            k.flags = if mark.is_some() { c.flags } else { k.flags };
                             // The way of the heaviest; a hold is none.
                             if c.extra != VS_REACT_BIND && c.extra != VS_REACT_STAGGER && (k.extra == VS_REACT_STAGGER || c.push >= k.push) {
                                 (k.extra, k.push, k.way, k.at) = (c.extra, c.push, c.way, c.at);
@@ -2061,14 +2344,51 @@ impl Sim {
                     continue;
                 }
             }
-            let Some(k) = self.actors.iter().position(|a| a.now.body != 0 && a.now.body == c.target && a.now.id != c.actor) else { continue };
+            let Some(k) = self.actors.iter().position(|a| a.now.body != 0 && a.now.body == c.target && a.now.id != c.actor) else {
+                // A body of the host's: what holds it is said with the blow.
+                if let Some(of) = mark.and_then(|m| self.sets.get(&its_set)?.marks.get(m)).filter(|m| m.holds) {
+                    (self.commands[i - 1].extra, self.commands[i - 1].push) = (VS_REACT_BIND, of.steps as f32 * STEP_S);
+                }
+                if c.extra != VS_REACT_NONE {
+                    self.freed(c.target);
+                }
+                if let Some(m) = mark {
+                    self.leaves(&c, its_set, m);
+                }
+                continue;
+            };
             let Some(set) = self.sets.get(&self.actors[k].now.set) else { continue };
             let by = self.actors.iter().find(|a| a.now.id == c.actor).map(|a| (a.now.body, self.helped.iter().find(|h| h.0 == i - 1).map_or(a.at(), |h| h.1)));
             let around = others(&self.targets, &self.actors[k].now);
-            let (amount, flags) = self.actors[k].takes(set, &c, by, &around, &mut self.commands);
+            // What shelters it takes its part; it stays where it is then, and goes on with what it does.
+            let (id, sets) = (self.actors[k].now.id, &self.sets);
+            let shelter = self.helpers.iter_mut().filter(|h| h.actor == id && h.part != Part::Goes).find_map(|h| Some((sets.get(&h.set).map(|s| &s.helpers[h.what]).filter(|b| b.shelters > 0.0)?, h)));
+            let sheltered = shelter.filter(|_| c.extra != VS_REACT_NONE && self.actors[k].by.is_none());
+            let given = sheltered.as_ref().map_or(c, |(of, _)| VsCommand { amount: c.amount * (1.0 - of.shelters), extra: VS_REACT_NONE, push: 0.0, ..c });
+            let (amount, flags) = self.actors[k].takes(set, &given, by, &around, &mut self.commands);
+            if let Some((of, h)) = sheltered {
+                self.commands[i - 1].extra = VS_REACT_NONE;
+                if flags & VS_HIT_EVADED == 0 && of.life > 0.0 {
+                    h.life -= c.amount * of.shelters;
+                    if h.life <= 0.0 {
+                        h.goes(true);
+                    }
+                }
+            }
             (self.commands[i - 1].amount, self.commands[i - 1].flags) = (amount, flags | VS_HIT_ACTOR);
             if let Some(a) = self.actors.iter_mut().find(|a| a.now.id == c.actor) {
                 a.dealt += amount;
+            }
+            if flags & VS_HIT_EVADED != 0 || c.extra == VS_REACT_NONE {
+                continue;
+            }
+            let guarded = flags & VS_HIT_GUARDED != 0;
+            if !guarded {
+                self.actors[k].firm = firm;
+                self.freed(c.target);
+            }
+            if let Some(m) = mark.filter(|m| !guarded || self.sets.get(&its_set).and_then(|s| s.marks.get(*m)).is_some_and(|m| m.through)) {
+                self.leaves(&c, its_set, m);
             }
         }
         // Let go by a scene without a blow that sends it off.
@@ -2095,7 +2415,8 @@ impl Sim {
             }
         }
         for a in &self.actors {
-            let still = a.doing.is_some_and(|d| d.stop > 0);
+            // (Time stopped holds his gesture to the hundredth: the clock's fraction of a step had it tremble, 15/12.)
+            let still = a.doing.is_some_and(|d| d.stop > 0) || still(self.stop, a);
             let set = self.sets.get(&a.now.set);
             let (has, tank) = (set.and_then(|s| s.energy), a.tank.unwrap_or(EMPTY));
             self.actors_out.push(VsActorOut {
@@ -2112,7 +2433,7 @@ impl Sim {
                 combo: a.combo,
                 boost: a.boost.0,
                 boost_s: a.boost.1 as f32 * STEP_S,
-                aloft: u32::from(a.by.is_some() || a.doing.zip(set).is_some_and(|(d, s)| d.scene.is_some() || s.actions[d.action].flung.is_some() || s.actions[d.action].air.is_some())),
+                aloft: u32::from(a.by.is_some() || a.doing.zip(set).is_some_and(|(d, s)| d.scene.is_some() || s.actions[d.action].clings > 0.0 || s.actions[d.action].flung.is_some() || s.actions[d.action].air.is_some())),
                 guard: set.and_then(|s| s.guard).map_or(0.0, |g| a.guard.unwrap_or(g.most)),
                 guard_most: set.and_then(|s| s.guard).map_or(0.0, |g| g.most),
                 spares: tank.spares,
@@ -2123,6 +2444,9 @@ impl Sim {
                 thrown: if a.by.is_some() { 2 } else { a.doing.zip(set).map_or(0, |(d, s)| if s.actions[d.action].down { 3 } else if s.actions[d.action].flung.is_some() { 1 } else { 0 }) },
                 dealt: a.dealt,
                 pressed: a.now.held,
+                bound: u32::from(a.bound > 0),
+                bound_s: a.bound as f32 * STEP_S,
+                walled: u32::from(a.now.wall != [0.0; 3] && a.doing.zip(set).is_some_and(|(d, s)| s.actions[d.action].clings > 0.0)),
                 stopped: self.stop.map_or(0, |s| if s.owner == a.now.id { 1 } else { 2 }),
                 stop_s: self.stop.map_or(0.0, |s| s.left as f32 * STEP_S),
                 away: u32::from(a.doing.is_some_and(|d| d.away)),
@@ -2148,9 +2472,10 @@ impl Sim {
                 Part::Comes => of.comes.0,
                 Part::Runs => of.runs,
                 Part::Does => of.does.0,
+                Part::Told(i) => of.orders[i].clip,
                 Part::Goes => of.goes.0,
             };
-            self.helpers_out.push(VsHelper { id: h.id, actor: h.actor, set: h.set, what: h.what as u32, clip: clip as u32, clip_s: (h.frame as f32 + part) * STEP_S, at: h.at, facing: h.facing });
+            self.helpers_out.push(VsHelper { id: h.id, actor: h.actor, set: h.set, what: h.what as u32, clip: clip as u32, clip_s: (h.frame as f32 + if self.stop.is_some_and(|s| s.owner != h.actor) { 0.0 } else { part }) * STEP_S, at: h.at, facing: h.facing, leaves: u32::from(h.part == Part::Goes) });
         }
         self.projectiles_out.clear();
         for p in &self.projectiles {
@@ -2189,7 +2514,10 @@ impl Sim {
             [a.guard.map_or(0, f32::to_bits), a.unguarded, a.tank.map_or(0, |t| t.spares.to_bits())].into_iter().for_each(&mut eat);
         }
         for h in &self.helpers {
-            [h.id, h.actor, h.what as u32, h.part as u32, h.frame, h.age, h.rounds, h.life.to_bits()].into_iter().chain(h.at.map(f32::to_bits)).for_each(&mut eat);
+            [h.id, h.actor, h.what as u32, h.part.number(), h.frame, h.age, h.rounds, h.life.to_bits()].into_iter().chain(h.at.map(f32::to_bits)).for_each(&mut eat);
+        }
+        for m in &self.marks {
+            [m.actor, m.set, m.what as u32, m.target as u32, m.left, m.age, m.lost].into_iter().for_each(&mut eat);
         }
         for p in &self.projectiles {
             [p.id, p.actor, p.set, p.shot as u32, p.target as u32, p.steps].into_iter().for_each(&mut eat);

@@ -218,6 +218,35 @@ fn sent_off_it_flies_lands_lies_and_rises() {
     assert_eq!(of, ["sent", "wall", "fall", "lands", "lies", "rises"]);
 }
 
+/// A technique's first blow may hold whom it lands on until its second: no button gets him out of it meanwhile, and one does after.
+#[test]
+fn a_firm_blow_lets_nobody_out_before_its_time() {
+    let set = SET.replace("[action.hurt]\nclip = \"hurt\"\nframes = 24\n", "[action.hurt]\nclip = \"hurt\"\nframes = 60\nlinks = [{ on = \"press\", button = \"guard\", to = \"guarded\" }]\n");
+    assert_ne!(set, SET);
+    let gets_out_after = |firm: u32| {
+        let of = set.replace("react = \"stagger\", stop_frames = 2 }", &format!("react = \"stagger\", stop_frames = 2, firm_frames = {firm} }}"));
+        let mut w = World::new([&of; 2]);
+        w.bodies[0].now.pressed = VS_BUTTON_STRIKE;
+        let mut hurt = None;
+        for n in 0..200 {
+            w.pass();
+            w.bodies[0].now.pressed = 0;
+            // Pressed again and again.
+            w.bodies[1].now.pressed = if hurt.is_some() { VS_BUTTON_GUARD } else { 0 };
+            if hurt.is_none() && w.played.contains(&(2, "hurt".into())) {
+                hurt = Some(n);
+            }
+            if w.played.contains(&(2, "guarded".into())) {
+                return Some(n - hurt.unwrap());
+            }
+        }
+        None
+    };
+    let (free, held) = (gets_out_after(0).unwrap(), gets_out_after(30).unwrap());
+    assert!(free <= 3 && (28..=34).contains(&held), "{free} {held}");
+    assert!(gets_out_after(90).is_none(), "its hurt is over before");
+}
+
 #[test]
 fn a_guard_lets_little_through_and_never_the_end() {
     let mut w = World::new([SET, SET]);
@@ -420,7 +449,7 @@ fn the_player_s_movesets_fight() {
         }
         (w.hash, hits, ends, [w.bodies[0].out.life, w.bodies[1].out.life])
     };
-    for (a, b) in [("base", "base"), ("ssj", "ssj4"), ("ssj2", "ssj3"), ("god", "blue"), ("ui", "mui"), ("base", "vbase"), ("vssj", "vssj2"), ("vgod", "vblue"), ("vevo", "vego"), ("jotaro", "jotaro"), ("base", "jotaro"), ("jotaro", "vbase"), ("dio", "dio"), ("jotaro", "dio"), ("dio", "base"), ("gojo", "gojo"), ("sukuna", "sukuna"), ("gojo", "sukuna"), ("base", "gojo"), ("sukuna", "vbase"), ("jotaro", "gojo")] {
+    for (a, b) in [("base", "base"), ("ssj", "ssj4"), ("ssj2", "ssj3"), ("god", "blue"), ("ui", "mui"), ("base", "vbase"), ("vssj", "vssj2"), ("vgod", "vblue"), ("vevo", "vego"), ("jotaro", "jotaro"), ("base", "jotaro"), ("jotaro", "vbase"), ("dio", "dio"), ("jotaro", "dio"), ("dio", "base"), ("gojo", "gojo"), ("sukuna", "sukuna"), ("gojo", "sukuna"), ("base", "gojo"), ("sukuna", "vbase"), ("jotaro", "gojo"), ("naruto", "narutosage"), ("narutokurama", "narutosix"), ("hokage", "hokagekurama"), ("hokagebaryon", "narutosix"), ("narutosage", "base"), ("hokagebaryon", "hokagebaryon"), ("sukunatest", "sukunatest"), ("sukunatest", "sukuna"), ("base", "sukunatest")] {
         if !there(a) || !there(b) {
             continue;
         }
@@ -492,7 +521,7 @@ fn a_fight_shows_the_techniques() {
     let field = |line: &str, name: &str| line.split(&format!("{name} = \"")).nth(1).map(|l| l.split('"').next().unwrap().to_owned());
     for level in [0.25, 0.5, 1.0] {
         let (mut all, mut won) = (0, [0; 2]);
-        for f in ["base", "ssj", "ssj2", "ssj3", "ssj4", "god", "blue", "ui", "mui", "vbase", "vssj", "vssj2", "vgod", "vblue", "vevo", "vego", "jotaro", "dio", "gojo", "sukuna"].into_iter().filter(|f| there(f)) {
+        for f in ["base", "ssj", "ssj2", "ssj3", "ssj4", "god", "blue", "ui", "mui", "vbase", "vssj", "vssj2", "vgod", "vblue", "vevo", "vego", "jotaro", "dio", "gojo", "sukuna", "naruto", "narutosage", "narutokurama", "narutosix", "hokage", "hokagekurama", "hokagebaryon", "sukunatest"].into_iter().filter(|f| there(f)) {
             let set = read(f);
             let slots: Vec<(String, String)> = set.lines().filter(|l| l.contains("slot = ")).filter_map(|l| Some((field(l, "to")?, field(l, "kind")?))).collect();
             let mut shown = BTreeMap::new();

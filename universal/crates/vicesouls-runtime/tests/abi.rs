@@ -136,7 +136,7 @@ fn goku(held: u32) -> VsActorIn {
     VsActorIn { id: 1, set: 1, held, hands: [[0.3, 0.6, 1.2], [-0.3, 0.6, 1.2]], aim: [0.0, 2.0, 0.0], facing: [0.0, 1.0, 0.0], ..Default::default() }
 }
 fn man(id: u64, at: [f32; 3]) -> VsTarget {
-    VsTarget { id, flags: VS_TARGET_BODY, radius: 0.35, at, facing: [0.0, -1.0, 0.0] }
+    VsTarget { id, flags: VS_TARGET_BODY, radius: 0.35, at, facing: [0.0, -1.0, 0.0], ..Default::default() }
 }
 fn ready() -> Run {
     let r = Run::new();
@@ -694,8 +694,47 @@ fn its_scenes(text: &str, file: &str) {
 /// Every technique the moveset does itself, for each way of being: on foot and in the air, out of the recharge with its
 /// button still held, with everything it asks for. It begins at once, reaches the other, and leaves the body free. Then the
 /// dash and the steps out of the recharge, its button still held.
+/// How many blows the wave of `slot` gives someone this far (from his middle to the other's side).
+fn wave_at(text: &str, slot: u32, far: f32) -> usize {
+    let r = Run::new();
+    assert_eq!(r.load(1, text), VS_OK);
+    let him = man(7, [0.0, far + 0.35, 0.0]);
+    (0..900u64).map(|n| r.step(STEP_NS, &[VsActorIn { flags: VS_ACTOR_TIRELESS | VS_ACTOR_GROUNDED, ask: if n == 30 { slot + 1 } else { 0 }, ..goku(0) }], &[], &[him]).commands.iter().filter(|c| c.kind == VS_COMMAND_HIT).count()).sum()
+}
+
+/// What a technique of one blow says it does: its points, and above 0 how far around itself it reaches (a wave). `None`: it has
+/// shots, a sequence or several blows, whose sum only is known to be large.
+fn its_only_blow(table: &toml::Table, technique: &toml::Value) -> Option<(f32, f32)> {
+    let (mut next, mut seen, mut blows) = (vec![technique.get("to")?.as_str()?], Vec::new(), Vec::new());
+    while let Some(n) = next.pop() {
+        if seen.contains(&n) {
+            continue;
+        }
+        seen.push(n);
+        let a = &table["action"][n];
+        for e in a.get("events").and_then(|e| e.as_array()).into_iter().flatten() {
+            let name = |v: &toml::Value| v.as_array().map_or(v, |l| &l[0]).as_str().unwrap().to_owned();
+            match e["do"].as_str().unwrap() {
+                "fire" | "hit" => return None,
+                "strike" => blows.push((name(&e["blow"]), 0.0)),
+                "burst" => blows.push((name(&e["blow"]), e["radius"].as_float().or(e["radius"].as_integer().map(|i| i as f64)).unwrap() as f32)),
+                _ => {}
+            }
+        }
+        for l in a.get("links").and_then(|l| l.as_array()).into_iter().flatten() {
+            if matches!(l["on"].as_str().unwrap(), "end" | "after" | "near") {
+                next.push(l["to"].as_str().unwrap());
+            }
+        }
+    }
+    let [(blow, radius)] = &blows[..] else { return None };
+    let b = &table["blow"][blow.as_str()]["damage"];
+    Some((b.as_float().or(b.as_integer().map(|i| i as f64)).unwrap() as f32, *radius))
+}
+
 fn does_its_techniques(text: &str, file: &str) {
     let table: toml::Table = text.parse().unwrap();
+    let behind = table.get("rules").and_then(|r| r.get("behind")).and_then(|b| b.as_float()).unwrap_or(1.0) as f32;
     let list = table["technique"].as_array().unwrap();
     assert!((5..=7).contains(&list.len()), "{file}");
     // One who fights with a Stand has him nearer (his techniques go no further) and no ten blows to his chain.
@@ -707,6 +746,11 @@ fn does_its_techniques(text: &str, file: &str) {
             let r = Run::new();
             assert_eq!(r.load(1, text), VS_OK);
             let (mut at, mut him, mut held_up) = ([0.0f32; 3], [2.0f32, if stands { 6.0 } else { 12.0 }, 0.0], 0.0f32);
+            // A wave around him is for who is in it: he stands at four fifths of it when that is nearer.
+            let only = its_only_blow(&table, t);
+            if let Some((_, radius)) = only.filter(|o| o.1 > 0.0) {
+                him[1] = him[1].min((radius * radius * 0.64 - 4.0).max(0.25).sqrt());
+            }
             let flags = VS_ACTOR_TIRELESS | if grounded { VS_ACTOR_GROUNDED } else { 0 };
             let charge = if recharging { VS_BUTTON_CHARGE } else { 0 };
             let (mut plays, mut hits, mut host, mut cues, mut free) = (Vec::new(), Vec::new(), 0, 0, None);
@@ -747,7 +791,20 @@ fn does_its_techniques(text: &str, file: &str) {
             assert!(held_up > -0.87, "{what}: he is taken under the ground, {held_up}");
             if t["kind"].as_str() != Some("support") {
                 let all: f32 = hits.iter().map(|h| h.1).sum();
-                assert!(all > 4_000.0 && cues > 0, "{what}: {hits:?}");
+                assert!(cues > 0, "{what}: nothing is seen or heard of it");
+                match only {
+                    // One blow, once, worth what the file says: from behind it is worth the rules' share more.
+                    Some((says, radius)) if says > 0.0 => {
+                        let worth = [says, says * behind];
+                        let right = hits.len() == 1 && worth[..if radius > 0.0 { 1 } else { 2 }].iter().any(|w| (all - w).abs() < 0.5);
+                        assert!(right, "{what}: {hits:?}, its file says {says}");
+                        if radius > 0.0 {
+                            assert_eq!(wave_at(text, slot, radius + 0.5), 0, "{what}: it reaches past its {radius} m");
+                        }
+                    }
+                    Some(_) => {}
+                    None => assert!(all > 4_000.0, "{what}: {hits:?}"),
+                }
                 if grounded && !recharging {
                     eprintln!("{what}: {} blows, {all}, over at {:?}", hits.len(), free);
                 }
@@ -1074,6 +1131,22 @@ fn he_runs_as_long_as_his_button_is_held_where_the_stick_asks() {
     let r = able();
     let all = goes(&r, 30, STEP_NS, |_| DODGE, [0.0; 2], FOOT, false, &[]).1;
     assert_eq!(clips(&r, &all), ["run", "stop"]);
+}
+
+#[test]
+fn the_end_of_a_movement_is_left_by_the_stick_and_no_sooner() {
+    let r = Run::new();
+    assert_eq!(r.load(1, &mobile().replace("clip = \"stop\"\nframes = 5", "clip = \"stop\"\nframes = 60\nleaves = 20")), VS_OK);
+    // He runs, lets go and stops: sixty frames of it, or twenty for someone who walks on.
+    let over = |stick: [f32; 2]| {
+        let r = Run::new();
+        assert_eq!(r.load(1, &mobile().replace("clip = \"stop\"\nframes = 5", "clip = \"stop\"\nframes = 60\nleaves = 20")), VS_OK);
+        let all = goes(&r, 120, STEP_NS, |n| if n < 10 { DODGE } else { 0 }, stick, VS_ACTOR_GROUNDED, true, &[]).1;
+        let at = |kind: u32, skip: usize| all.iter().filter(|c| c.1.kind == kind).nth(skip).map(|c| c.0).unwrap();
+        at(VS_COMMAND_OVER, 0) - at(VS_COMMAND_PLAY, 1)
+    };
+    let (still, walks) = (over([0.0; 2]), over([0.0, 1.0]));
+    assert!((59..=61).contains(&still) && (19..=21).contains(&walks), "{still} {walks}");
 }
 
 #[test]
@@ -1576,6 +1649,7 @@ frames = 30
 cost = 30
 commits = true
 scene = [[0, 0, -2, 0.5, 0, 2, 0], [10, 0, 1, 0, 0, 2, 0], [30, 0, 3, 4, 1, 4, 6]]
+looks = [[0, 180], [15, 90]]
 events = [{ at = 10, do = "hit", blow = "knock" }, { at = 10, do = "cue", cue = "boom" }]
 links = [{ on = "end", to = "two" }]
 [action.two]
@@ -1597,7 +1671,7 @@ to = "dash"
     assert_eq!(r.load(1, text), VS_OK);
     // He looks along y; the other stands at 20 m of him on x, locked by being the nearest ahead.
     let (mut at, mut him) = ([0.0f32; 3], [20.0f32, 0.0, 0.0]);
-    let (mut said, mut floor) = (Vec::new(), 0.0f32);
+    let (mut said, mut floor, mut looked) = (Vec::new(), 0.0f32, Vec::new());
     for n in 0..240 {
         let o = r.step(16_666_667, &[VsActorIn { ask: if n == 0 { 2 } else { 0 }, at, aim: [1.0, 0.0, 0.0], facing: [1.0, 0.0, 0.0], ..goku(0) }], &[], &[man(7, him)]);
         let a = o.actors[0];
@@ -1607,6 +1681,7 @@ to = "dash"
                 VS_COMMAND_CARRY => {
                     assert_eq!((c.target, a.aloft), (7, a.busy));
                     him = c.at;
+                    looked.push(c.way);
                 }
                 VS_COMMAND_BLINK => at = c.at,
                 _ => {}
@@ -1622,6 +1697,10 @@ to = "dash"
     }
     let hits: Vec<_> = said.iter().filter(|s| s.1.kind == VS_COMMAND_HIT).collect();
     assert_eq!(hits.iter().map(|h| (h.1.target, h.1.amount, h.1.extra)).collect::<Vec<_>>(), [(7, 10.0, VS_REACT_STAGGER), (7, 50.0, VS_REACT_SLAM)], "{said:?}");
+    // Whom it is done to looks at him, then to the right of the scene's way; along it in the scene that says nothing.
+    looked.dedup_by(|a, b| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01));
+    let ways = [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]];
+    assert!(looked.len() == 3 && looked.iter().zip(ways).all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() < 0.01)), "{looked:?}");
     // At the blow he stands a metre before the other, who went up six metres, then down two from there.
     let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 0.3);
     assert!(near(hits[0].2, [19.0, 0.0, 0.0]), "{:?}", hits[0]);

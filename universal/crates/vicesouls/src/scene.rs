@@ -41,14 +41,7 @@ pub fn latest() -> Option<Scene> {
 /// `aspect`, with the game's reversed depth: 1 at the near plane, 0 at the far one (larp_modmenu::scene's
 /// `clip_matrix_range`, the same projection Vodka's in-scene renderer tests against the game's depth with).
 pub fn clip_matrix(scene: &Scene, aspect: f32) -> [[f32; 4]; 4] {
-    let (pitch, yaw) = (scene.rotation[0], scene.rotation[2]);
-    let forward = [-yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()];
-    let right = [yaw.cos(), yaw.sin(), 0.0];
-    let up = [
-        right[1] * forward[2] - right[2] * forward[1],
-        right[2] * forward[0] - right[0] * forward[2],
-        right[0] * forward[1] - right[1] * forward[0],
-    ];
+    let [right, up, forward] = larp_modmenu::scene::axes(scene.rotation);
     let sy = 1.0 / (scene.fov.clamp(1.0, 170.0).to_radians() * 0.5).tan();
     let sx = sy / aspect.max(0.1);
     let near = scene.near.clamp(0.01, 10.0);
