@@ -306,7 +306,7 @@ static PENDING_ARG: AtomicUsize = AtomicUsize::new(0);
 /// it for its code) and its identification branch writes that code (`mov rcx, code; mov [rax], rcx`) within its
 /// first 0x100 bytes. Arguments are 8-byte slots (an entity or a vector is two: 16 bytes; a float is its bits in the
 /// low half).
-const NATIVES: [(u64, usize); 250] = [
+const NATIVES: [(u64, usize); 252] = [
     (0x2DFE_46C8_D8A0_DAA1, 0x0450_13E0), // GET_PLAYER_PED (player 0) -> the player's character
     (0x3BD9_0347_5A3C_78C9, 0x03C1_4370), // SET_ENTITY_INVINCIBLE (entity, on)
     (0x7463_9FCA_8E43_717C, 0x04BD_5550), // RESURRECT_PED (character)
@@ -684,6 +684,9 @@ const NATIVES: [(u64, usize); 250] = [
     (0xBF8D_B170_0AE9_3DC1, 0x04A9_4660), // SET_VEHICLE_SIREN (vehicle, on)
     (0xF11E_7CCD_193A_47CC, 0x04A9_5A40), // _STOP_VEHICLE_HORN (vehicle)
     (0x3374_F139_34AF_2850, 0x03C0_C570), // GET_SCREEN_COORD_FROM_WORLD_COORD (place, pointer to x, pointer to y: shares of the picture) -> seen
+    // The sun's hours (28/12, `modgame_sun`). Their places are not in our tables: 0, looked for by their codes at the start.
+    (0x60C3_ABAF_41CD_75E1, 0), // the hour the sun rises () -> hours, a float
+    (0xCEA3_CA9C_BC0E_6009, 0), // the hour it sets () -> hours, a float
 ];
 const N_PLAYER_PED: usize = 0;
 const N_INVINCIBLE: usize = 1;
@@ -937,6 +940,8 @@ const N_SIREN_ON: usize = 246;
 const N_SIREN: usize = 247;
 const N_HORN_OFF: usize = 248;
 const N_SCREEN: usize = 249;
+const N_SUNRISE: usize = 250;
+const N_SUNSET: usize = 251;
 /// The test menu's `run`, for the next script pass.
 static NATIVE_RUN: AtomicBool = AtomicBool::new(false);
 
@@ -3353,6 +3358,15 @@ impl Game {
                 known += ok as usize;
             }
             tracing::info!(known, of = NATIVES.len(), "mod menu: the title's natives");
+            // Those whose place is not known: looked for off this thread (the whole image is read).
+            let size = self.image_size;
+            let _ = std::thread::Builder::new().name("natives by code".into()).spawn(move || {
+                for (i, &(code, _)) in NATIVES.iter().enumerate().filter(|(_, n)| n.1 == 0) {
+                    let at = find_native(image, size, code);
+                    NATIVE_AT[i].store(at.unwrap_or(0), Ordering::Relaxed);
+                    tracing::info!(code = format_args!("{code:#018x}"), at = format_args!("{:#x}", at.map_or(0, |a| a - image)), "mod menu: a native looked for by its code");
+                }
+            });
             let checked = |rva: usize, bytes: &[u8]| {
                 let mut b = [0u8; 16];
                 let b = &mut b[..bytes.len()];
@@ -5367,7 +5381,12 @@ fn models_step() {
         held: 0,
         morphs: goku::morphs_now(),
         frame: native(N_FRAME_COUNT, &[]).map_or(0, |r| r[0] as u32),
+        sun: [0.0; 4],
+        lights: Vec::new(),
     };
+    if let (Some(&(c0, c1)), Some(his)) = (guards.first(), scene.skeletons.first()) {
+        scene.sun = sun::now(c0, c1, his[0], waypoint_clock());
+    }
     scene.props.extend(goku::things_now());
     let rival = goku::puppet();
     let (first, mut whose) = (scene.puppets.len(), Vec::new());
@@ -5395,6 +5414,7 @@ fn models_step() {
     } else {
         scene.cards = goku::cards_now(&scene.view(), [scene.skeletons.first(), its]);
     }
+    scene.lights = goku::lights_now(&scene.cards, &mut scene.orbs);
     static LOGGED: AtomicU32 = AtomicU32::new(0);
     if !scene.marks.is_empty() && LOGGED.fetch_add(1, Ordering::Relaxed) % 600 == 0 {
         tracing::info!(camera = ?scene.camera, rotation = ?scene.rotation, fov = scene.fov, near = scene.near, marks = ?scene.marks, skeletons = ?scene.skeletons, "mod menu: our models' scene");
@@ -8193,6 +8213,8 @@ static SUKUNA_KAI: AtomicU32 = AtomicU32::new(0);
 /// GOKU (11/12/2026): his techniques, in a file of their own beside this one.
 #[path = "modgame_goku.rs"]
 mod goku;
+#[path = "modgame_sun.rs"]
+mod sun;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use goku::arena;

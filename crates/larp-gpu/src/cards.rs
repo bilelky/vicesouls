@@ -40,9 +40,10 @@ ByteAddressBuffer quads : register(t0);
 ByteAddressBuffer scene : register(t1);
 ByteAddressBuffer sheet : register(t2);
 struct V {
-    float4 at : SV_Position; float2 uv : TEXCOORD0; float far : TEXCOORD1; float alpha : ALPHA;
+    float4 at : SV_Position; float3 across : TEXCOORD2; float2 uv : TEXCOORD0; float far : TEXCOORD1; float alpha : ALPHA;
     nointerpolation float3 colour : COLOR; nointerpolation float2 range : RANGE;
     nointerpolation uint sprite : SPRITE; nointerpolation uint blend : BLEND; nointerpolation float fade : FADE; nointerpolation float lum : LUMINANCE; nointerpolation float body : BODY;
+    nointerpolation float4 hot : HOT;   // x: it is light, y: how round it is (metres), z: how far its middle is, w: how much of the view it takes
 };
 // The log-average luminance of 8 x 8 points of the title's colour (pre-exposed, linear).
 float scene_luminance() {
@@ -65,6 +66,7 @@ V vs(uint id : SV_VertexID) {
     float3 p = asfloat(quads.Load3(base + k * 12)) - camera.xyz;
     float4 uv = asfloat(quads.Load4(base + 48));
     V v;
+    v.across = 0;
     float4 at = mul(clip, float4(p, 1));
     v.at = at + float4(jitter.xy * at.w, 0, 0);
     v.uv = float2((k & 1) ? uv.z : uv.x, (k >> 1) ? uv.w : uv.y);
@@ -72,17 +74,21 @@ V vs(uint id : SV_VertexID) {
     v.colour = asfloat(quads.Load3(base + 64));
     v.alpha = asfloat(quads.Load(base + 76 + k * 4));
     v.sprite = (uint)asfloat(quads.Load(base + 92));
-    uint how = (uint)asfloat(quads.Load(base + 96));
+    float told = asfloat(quads.Load(base + 96));
+    uint how = (uint)told;
     v.blend = how & 3;
     v.body = (how & 8) ? 1 : 0;
     v.fade = 0.25;
     v.far = at.w;
+    v.hot = float4((how & 16) ? 1 : 0, 0, at.w, 0);
     if (how & 4) {
         // The whole square at the depth of its middle: a sprite is not cut by the ground it faces.
         float3 m = asfloat(quads.Load3(base + 100)) - camera.xyz;
         // A burst of ten metres has a body, which its flat picture has not: brought nearer by some of its size, and
         // fading into the ground over as much, or the ground before it cuts it along a line.
         float half_size = length(asfloat(quads.Load3(base + 36)) - asfloat(quads.Load3(base))) * 0.35;
+        float whole = half_size / 0.35;
+        float away = length(m);
         float nearer = min(max(half_size - 0.8, 0) * 0.6, length(m) * 0.5);
         m *= 1 - nearer / max(length(m), 0.01);
         float4 c = mul(clip, float4(m, 1));
@@ -90,6 +96,25 @@ V vs(uint id : SV_VertexID) {
         if (c.w > 0.1) {
             v.at.z = saturate(c.z / c.w) * v.at.w;
             v.far = c.w;
+        }
+        // As wide as its corner is far from its middle (it may be one quarter of a picture), and never as far as the eye.
+        float3 middle = asfloat(quads.Load3(base + 100));
+        float round_ = max(length(asfloat(quads.Load3(base)) - middle), length(asfloat(quads.Load3(base + 36)) - middle)) * 0.7071;
+        v.across = (p + camera.xyz - middle) / max(round_, 0.01);
+        v.hot.y = min(round_ * 0.8, away * 0.75);
+        v.hot.z = c.w;
+        v.hot.w = whole * 0.35 / max(away, 0.1);
+    }
+    else if ((how & 16) && frac(told) > 0) {
+        // A facet of a picture that faces the eye.
+        float3 middle = asfloat(quads.Load3(base + 100));
+        float round_ = frac(told) * 1024;
+        float4 c = mul(clip, float4(middle - camera.xyz, 1));
+        if (c.w > 0.1) {
+            v.across = (p + camera.xyz - middle) / round_;
+            v.hot.y = min(round_ * 0.8, c.w * 0.75);
+            v.hot.z = c.w;
+            v.hot.w = round_ / max(c.w, 0.1) * 0.7;
         }
     }
     v.lum = scene_luminance();
@@ -136,8 +161,18 @@ O ps(V v) {
     float soft = 1;
 #ifdef READS_DEPTH
     float there = title_depth.Load(int3(v.at.xy, 0));
-    if (v.at.z < there) discard;
     float behind = there - look.y;
+    bool ball = v.hot.x > 0 && v.hot.y > 0.05;
+    if (ball) {
+        // Light has no face: a ball of it, as deep as it is wide. The ground that goes through it takes what is behind the
+        // ground, little by little, where a flat picture was cut along a line.
+        float half_deep = v.hot.y * sqrt(max(1 - dot(v.across, v.across), 0.09));
+        float metres = abs(behind) > 1e-7 ? look.z / behind : 1e6;
+        if (metres <= 0) metres = 1e6;
+        soft = smoothstep(0, 1, saturate((metres - (v.hot.z - half_deep)) / (2 * half_deep)));
+    } else
+    if (v.at.z < there) discard;
+    if (!ball)
     if (abs(behind) > 1e-7) {
         float metres = look.z / behind;
         if (metres > 0) soft = saturate((metres - v.far) / v.fade);
@@ -150,6 +185,21 @@ O ps(V v) {
     // The pictures and their colours are the screen's: to light.
     float3 rgb = pow(saturate(c.rgb) * max(v.colour, 0), 2.2);
     float scale = max(v.lum, 0.02) * look.x;
+    if (v.hot.x > 0) {
+        // Its heart is brighter than the screen's white, for the title's own bloom to take; not what fills the view, which
+        // is a veil on everything: that one lets more of the fight through.
+        float top = max(rgb.r, max(rgb.g, rgb.b)), low = min(rgb.r, min(rgb.g, rgb.b));
+        float small = 1 - smoothstep(0.35, 0.9, v.hot.w);
+        float shines = v.blend == 1 ? 1 : (v.blend == 0 ? saturate((top - low) / max(top, 1e-3) * 1.4 - 0.4) * 0.6 : 0);
+        float gain = 1 + 2.2 * small * shines * smoothstep(0.45, 1.0, top * saturate(a));
+        if (v.blend == 0 && rgb.r >= rgb.g && rgb.g > rgb.b) {
+            // An orange or a gold pushed too far has its red and its green both at the screen's top: it was a flat yellow.
+            float mid = rgb.g, pure = saturate(1 - 2.5 * low / max(top, 1e-3)) * (1 - smoothstep(0.7, 0.95, mid / max(top, 1e-3)));
+            gain = lerp(gain, min(gain, 0.6 / max(mid, 1e-3)), pure);
+        }
+        rgb *= gain;
+        if (v.blend != 2) a *= lerp(1, 0.55, smoothstep(0.9, 2.2, v.hot.w));
+    }
     O o;
     if (v.blend == 0) {
         a = saturate(a);

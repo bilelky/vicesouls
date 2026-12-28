@@ -1134,6 +1134,25 @@ mod tests {
         assert!((pose[12][2] - pose[16][2]).abs() < 0.05, "both feet on the same ground");
     }
 
+    /// How far under the ground each clip of a folder (`LARP_TEST_ANIMS`) goes: its lowest joint, by picture (the ped's middle
+    /// is a metre up). For a look: what is under the ground is hidden by it.
+    #[test]
+    #[ignore]
+    fn how_far_under_the_ground_clips_go() {
+        let folder = std::env::var("LARP_TEST_ANIMS").expect("LARP_TEST_ANIMS");
+        let mut all: Vec<_> = std::fs::read_dir(folder).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "vanm")).collect();
+        all.sort();
+        for p in all {
+            let c = Clip::parse(&std::fs::read(&p).unwrap()).unwrap();
+            let low = |s: &Skeleton| s.iter().map(|j| j[2] + 1.0).fold(f32::MAX, f32::min);
+            let heights: Vec<f32> = c.frames.iter().map(low).collect();
+            let pelvis = c.frames.iter().map(|s| s[0][2] + 1.0).fold(f32::MAX, f32::min);
+            let back = c.frames.iter().map(|s| s[1][2] + 1.0).fold(f32::MAX, f32::min);
+            let under = heights.iter().filter(|h| **h < 0.0).count();
+            println!("{:40} lowest {:6.3}  pelvis {:6.3}  back {:6.3}  under {:3} of {}", p.file_stem().unwrap().to_string_lossy(), heights.iter().copied().fold(f32::MAX, f32::min), pelvis, back, under, heights.len());
+        }
+    }
+
     #[test]
     fn a_lying_pose_is_stood_up_and_its_limbs_kept() {
         let mut pose: Skeleton = [[0.0; 3]; JOINTS.len()];

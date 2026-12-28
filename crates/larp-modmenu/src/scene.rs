@@ -54,6 +54,8 @@ pub const ORB_ARC: f32 = 11.0;
 /// value is the sprite's index, its seconds 1 when it is blended over the scene (0: its light added), its axis the
 /// square's normal (zero: facing the camera) and its sixteenth float a turn in its plane (radians).
 pub const ORB_SPRITE: f32 = 12.0;
+/// Added to the seconds of a sprite that faces the camera: drawn as the light it is ([`crate::vfx::Quad::hot`]).
+pub const ORB_HOT: f32 = 2.0;
 /// Time stopped (15/12/2026): the world seen through it, drawn before our characters, who keep their colours. Its centre is
 /// whom it leaves; its colour is the bubble's radius, the radius of what it has reached (metres, 0: none) and the radius
 /// within which the colours are turned round; its strength how far they are drained; its own value how much the picture swells from its
@@ -578,6 +580,11 @@ pub struct Scene {
     pub morphs: Vec<crate::morphs::Morph>,
     /// GET_FRAME_COUNT when the scene was read (04/12: which of the title's frames it is; 0 unknown).
     pub frame: u32,
+    /// The way to the title's sun (unit) and how much of it reaches them, 0 to 1 (28/12, for the shadows they throw); all
+    /// zeros: not known, no shadow.
+    pub sun: [f32; 4],
+    /// What the effects light round them ([`crate::vfx::lights`]).
+    pub lights: Vec<crate::vfx::Light>,
 }
 
 /// The joints our models are bound to (scripts/prepare-model.py writes the first 18 into each .vmdl,

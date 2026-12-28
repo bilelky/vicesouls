@@ -160,11 +160,13 @@ impl Model {
                     let (p, n) = ([f(0), f(4), f(8)], [f(12), f(16), f(20)]);
                     let (s0, s1) = (v[28] as usize, v[29] as usize);
                     let (w0, w1) = (f32::from(v[30]) / 255.0, f32::from(v[31]) / 255.0);
-                    let at = [place(s0, bend(s0, p), 1.0), place(s1, bend(s1, p), 1.0)];
-                    let pos = std::array::from_fn(|c| at[0][c] * w0 + at[1][c] * w1);
-                    let nn = [place(s0, n, 0.0), place(s1, n, 0.0)];
-                    let normal = std::array::from_fn(|c| nn[0][c] * w0 + nn[1][c] * w1);
-                    (pos, normal)
+                    let mut by = vec![(s0, w0), (s1, w1)];
+                    // Two more, in the colour's place (the faces of the Storm games' and of JOJO's bodies).
+                    if v[43] & 1 == 1 {
+                        by.extend([(v[24] as usize, f32::from(v[26]) / 255.0), (v[25] as usize, f32::from(v[27]) / 255.0)]);
+                    }
+                    let sum = |of: &dyn Fn(usize) -> V3| by.iter().fold([0.0; 3], |a, (s, w)| add(a, of(*s), *w));
+                    (sum(&|s| place(s, bend(s, p), 1.0)), sum(&|s| place(s, n, 0.0)))
                 })
                 .collect()
     }
@@ -403,12 +405,21 @@ enum Look {
     Plain,
     Studio,
     Outdoor,
+    /// The launcher's portraits: the body's own colour, unlit, and its normal as the camera has it (right, up, to it).
+    Colour,
+    Normal,
 }
 
 const SUN: V3 = [0.35, -0.45, 0.82];
 
 /// The light on a point of a body (`albedo` linear).
 fn shade(look: Look, cam: &Camera, n: V3, p: V3, albedo: V3) -> V3 {
+    if look == Look::Colour {
+        return albedo;
+    }
+    if look == Look::Normal {
+        return [dot(n, cam.axes[0]), dot(n, cam.axes[1]), -dot(n, cam.axes[2])];
+    }
     if look == Look::Plain {
         let sun = dot(n, norm([0.3, -0.25, 0.92])).clamp(0.0, 1.0);
         let sky = 0.5 + 0.5 * n[2];
@@ -465,6 +476,7 @@ impl Panel {
             for x in 0..w {
                 let ray = cam.ray(x as f32 + 0.5, y as f32 + 0.5);
                 colour[y * w + x] = match look {
+                    Look::Colour | Look::Normal => [0.0; 3],
                     Look::Plain => {
                         if ray[2] < -1e-3 {
                             let t = -cam.eye[2] / ray[2];
@@ -2350,4 +2362,118 @@ fn other_bones() {
         }
         write_png(&format!("{out}/{name}_autres-os.png"), w * poses.len(), h * 2, &sheet, &labels);
     }
+}
+
+// LOCAL (28/12/2026): the launcher's characters, cut out. Each body on a moment of one of its own clips, as the game
+// draws it (`skinned::actor_rows`), from a camera framed on it; its colour, normals and depth are written raw, and
+// tools/launcher-art.py inks them into the picture.
+//   LARP_PORTRAITS=<file>, a line each: out|model.vmdl|clip.vanm|ms|yaw|pitch|field of view|height|share of the body
+// or, framed by the head: ...|height|covers|head under the top|on the head alone (0, 1)|width by height
+// yaw: degrees from its front, to its left; share: 1 the whole body, 0.5 its upper half. Writes <out>.raw (two u32: width and height;
+// then f32 rows of seven: the linear colour, the normal, the depth, infinite where nothing is).
+#[test]
+#[ignore = "the launcher's portraits: needs LARP_PORTRAITS"]
+fn launcher_portraits() {
+    use crate::skinned::{Posed, actor_rows};
+    use larp_modmenu::clips::{self, Clip, Turns};
+    let jobs = std::fs::read_to_string(std::env::var("LARP_PORTRAITS").expect("LARP_PORTRAITS")).unwrap();
+    let lines: Vec<&str> = jobs.lines().filter(|l| !l.trim().is_empty()).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let one = |line: &str| {
+        let f: Vec<&str> = line.split('|').collect();
+        let n = |i: usize| f[i].trim().parse::<f32>().unwrap_or_else(|_| panic!("{line}"));
+        let (out, path, clip_path, ms) = (f[0], std::path::Path::new(f[1]), std::path::Path::new(f[2]), n(3));
+        let model = Model::load(f[1]);
+        let clip = Clip::parse(&std::fs::read(clip_path).unwrap_or_else(|e| panic!("{}: {e}", f[2]))).unwrap();
+        let name = clip_path.file_stem().unwrap().to_string_lossy().into_owned();
+        let nodes = std::fs::read(path.with_extension("vtrn")).ok().and_then(|b| larp_modmenu::nodes::Nodes::parse(&b).ok());
+        let s = clip.at(ms);
+        let joints: Skeleton = std::array::from_fn(|j| [s[j][0] - s[0][0], s[j][1] - s[0][1], s[j][2]]);
+        let skin = if let Some(own) = &model.vmdl.own {
+            let its = nodes.as_ref().and_then(|n| n.pose(&name, ms)).map(|p| (own.nodes.fk(&p).iter().map(|b| b.0).collect::<Vec<_>>(), 1.0));
+            if its.is_none() {
+                eprintln!("{out}: {name} has no turns for this body's own nodes");
+            }
+            let t = larp_modmenu::skel::Skeleton::vs64(&model.vmdl.joints).unwrap();
+            let world = t.fk(&t.rest());
+            let turned = its.map(|its| {
+                let bent = nodes.as_ref().unwrap().bent(&name, ms);
+                clips::turned(&Turns { rotations: std::array::from_fn(|j| world[j].0), moved: Vec::new(), nodes: Some(its), bent, face: Default::default() }, [0.0, 1.0], joints[0], 1.0)
+            });
+            let p = Posed { joints: &joints, turned: turned.as_ref(), camera: [0.0; 3] };
+            let r = actor_rows(&model.vmdl, &model.bind, p, p).expect("drawn");
+            model.skin_rows(&r.rows, &r.fit)
+        } else {
+            let skel = model.vmdl.skel.as_ref().or(model.vmdl.turning.as_ref().map(|t| &t.skel));
+            let by_turns = skel.zip(clip.rotations.as_ref()).and_then(|(sk, r)| model.skin_pose(&pose_on(sk, &r.skeleton, &clip.pose_at(ms)?)));
+            by_turns.or_else(|| model.skin(&s)).expect("drawn")
+        };
+        // Only what is drawn frames the picture.
+        let mut used = vec![false; skin.len()];
+        for (a, c) in model.vmdl.parts(Default::default()) {
+            model.vmdl.indices[a as usize..(a + c) as usize].iter().for_each(|i| used[*i as usize] = true);
+        }
+        let points: Vec<V3> = skin.iter().zip(&used).filter(|(p, u)| **u && p.0.iter().all(|v| v.is_finite())).map(|(p, _)| p.0).collect();
+        let (yaw, pitch) = (n(4).to_radians(), n(5).to_radians());
+        let way = [yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin()];
+        let mut at = scale(points.iter().fold([0.0; 3], |a, p| add(a, *p, 1.0)), 1.0 / points.len() as f32);
+        let tall = points.iter().map(|p| p[2]).fold(f32::MIN, f32::max) - points.iter().map(|p| p[2]).fold(f32::MAX, f32::min);
+        let h = n(7) as usize;
+        // Framed by his own size (from the ankles to the middle of the head, standing): what the picture covers, how far
+        // under its top the head is, whether it is centred on the head alone, how wide. Hair, capes and wings count for nothing.
+        let by_head = f.get(9).map(|_| {
+            let bind = &model.vmdl.joints;
+            let size = (bind[3][2] - bind[12][2]).abs();
+            let bound = |i: usize| -> V3 { std::array::from_fn(|k| f32::from_le_bytes(model.vmdl.vertices[i * VERTEX_BYTES + k * 4..][..4].try_into().unwrap())) };
+            let near: Vec<V3> = (0..skin.len()).filter(|i| used[*i] && { let d = sub(bound(*i), bind[3]); dot(d, d).sqrt() < 0.09 * size }).map(|i| skin[i].0).collect();
+            assert!(!near.is_empty(), "{out}: no head");
+            (scale(near.iter().fold([0.0; 3], |a, p| add(a, *p, 1.0)), 1.0 / near.len() as f32), size)
+        });
+        let share = if by_head.is_some() { 1.0 } else { n(8) };
+        let eye_from = tall.max(0.5) * 0.62 / (n(6).to_radians() / 2.0).tan();
+        let mut cam = Camera::looking(add(at, way, eye_from), at, n(6), h, h);
+        for _ in 0..6 {
+            cam = Camera { eye: add(at, way, eye_from), focal: cam.focal, w: cam.w, ..Camera::looking(add(at, way, eye_from), at, n(6), cam.w, h) };
+            let on: Vec<(f32, f32, f32)> = points.iter().filter_map(|p| cam.project(*p)).collect();
+            let (x0, x1) = (on.iter().map(|p| p.0).fold(f32::MAX, f32::min), on.iter().map(|p| p.0).fold(f32::MIN, f32::max));
+            let (y0, y1) = (on.iter().map(|p| p.1).fold(f32::MAX, f32::min), on.iter().map(|p| p.1).fold(f32::MIN, f32::max));
+            let y1 = y0 + (y1 - y0) * share;
+            let k = 0.97 * h as f32 / (y1 - y0);
+            let metres = eye_from / (cam.focal * h as f32 / 2.0);
+            at = add(add(at, cam.axes[0], ((x0 + x1) / 2.0 - cam.w as f32 / 2.0) * metres), cam.axes[1], (h as f32 / 2.0 - (y0 + y1) / 2.0) * metres);
+            cam.focal *= k;
+            cam.w = (((x1 - x0) * k / 0.97) as usize).clamp(16, h * 3);
+        }
+        let cam = match by_head {
+            Some((head, size)) => {
+                let (covers, over, alone, wide) = (n(8) * size, n(9) * size, n(10), n(11));
+                let from = covers * 0.5 / (n(6).to_radians() / 2.0).tan();
+                let side = Camera::looking(add(head, way, from), head, n(6), h, h).axes[0];
+                // The middle: his head's, or half way to his hips'.
+                let mid = if alone > 0.5 { 0.0 } else { dot(sub(joints[0], head), side) * 0.5 };
+                let up = Camera::looking(add(head, way, from), head, n(6), h, h).axes[1];
+                let at = add(add(head, side, mid), up, over - covers / 2.0);
+                Camera::looking(add(at, way, from), at, n(6), (h as f32 * wide) as usize, h)
+            }
+            None => Camera { eye: add(at, way, eye_from), ..cam },
+        };
+        let mut panels = [Look::Colour, Look::Normal].map(|look| {
+            let mut p = Panel::new(&cam, look, &[]);
+            p.draw(&cam, &model, &skin, [1.0; 3]);
+            p
+        });
+        let mut b = Vec::with_capacity(8 + cam.w * h * 28);
+        b.extend((cam.w as u32).to_le_bytes());
+        b.extend((h as u32).to_le_bytes());
+        let normal = std::mem::take(&mut panels[1].colour);
+        for (i, c) in panels[0].colour.iter().enumerate() {
+            c.iter().chain(&normal[i]).chain([&panels[0].depth[i]]).for_each(|v| b.extend(v.to_le_bytes()));
+        }
+        std::fs::write(format!("{out}.raw"), b).unwrap();
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..6 {
+            scope.spawn(|| while let Some(l) = lines.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { one(l) });
+        }
+    });
 }

@@ -280,6 +280,8 @@ mod tests {
         let h = side * 0.5;
         let c = |x: f32, z: f32| [at[0] + x * h, at[1], at[2] + z * h];
         Quad {
+            ball: None,
+            hot: false,
             at: [c(-1.0, 1.0), c(1.0, 1.0), c(-1.0, -1.0), c(1.0, -1.0)],
             uv: [0.0, 0.0, 1.0, 1.0],
             colour,

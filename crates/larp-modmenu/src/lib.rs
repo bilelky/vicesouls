@@ -38,6 +38,8 @@ pub mod garments;
 pub mod keys;
 pub mod hud;
 pub mod kame;
+pub mod letters;
+pub(crate) mod look;
 pub mod morphs;
 pub mod nodes;
 pub mod perf;
@@ -65,13 +67,13 @@ pub use catalogue::{Category, Vehicle};
 pub use features::Feature;
 
 /// What the menu says it is.
-pub const VERSION: &str = "1.8.0";
+pub const VERSION: &str = "1.9.0";
 /// Characters per line (the dot font of `larp-gpu` has capitals, digits and `./-><*:_=()+,!?`).
 pub const COLUMNS: usize = 46;
 /// Item lines shown at once (the others scroll).
 pub const ROWS: usize = 15;
 /// The characters the dot font can draw.
-pub const CHARSET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ./-><*:_=()+,!? ";
+pub const CHARSET: &str = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ./-><*:_=()+,!?@ ";
 /// How long a notice stays.
 const NOTICE: Duration = Duration::from_secs(4);
 
@@ -617,22 +619,22 @@ impl Menu {
             InfoId::Made(_) => "CHARACTERS BELONG TO THEIR OWNERS".to_owned(),
             InfoId::Played => format!("PLAYED NOW : {}", features::played()),
             InfoId::Keys => "KEYS : F4, ARROWS, ENTER, BACKSPACE, ESC".to_owned(),
-            InfoId::KeyColumns => columns("COMMAND", "KEY", ""),
+            InfoId::KeyColumns => tabbed("COMMAND", "KEY", ""),
             InfoId::KeyHelp => "ENTER ON A LINE, THEN ITS NEW KEY".to_owned(),
-            InfoId::GojoColumns => columns("TECHNIQUE", "KEYBOARD", "PAD"),
-            InfoId::GokuRecharge => columns("RECHARGE KI", &format!("{} (HOLD)", controls::written_key(controls::recharge_key())), "LB+RB"),
-            InfoId::Guard => columns("GUARD / PARRY", &controls::written_key(controls::guard_key()), "L2+L1"),
-            InfoId::Grab => columns("GRAB", &format!("GUARD+{}", controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Fun(features::FunAction::GokuCombo)).unwrap_or(0) as u8)), "L2+L1+X"),
-            InfoId::Lock => columns("LOCK ON / LET GO", &controls::written_key(controls::lock_key()), "L2+R1"),
-            InfoId::FastFlight => columns("FAST FLIGHT (FLYING)", &controls::fast_key(), if controls::FAST.get() == 0 { "L3" } else { "L2+CROSS (HOLD)" }),
-            InfoId::LockNext => columns("OTHER TARGET", &controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Held(7)).unwrap_or(0) as u8), "L2+LEFT/RIGHT"),
+            InfoId::GojoColumns => tabbed("TECHNIQUE", "KEYBOARD", "PAD"),
+            InfoId::GokuRecharge => tabbed("RECHARGE KI", &format!("{} (HOLD)", controls::written_key(controls::recharge_key())), "LB+RB"),
+            InfoId::Guard => tabbed("GUARD / PARRY", &controls::written_key(controls::guard_key()), "L2+L1"),
+            InfoId::Grab => tabbed("GRAB", &format!("GUARD+{}", controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Fun(features::FunAction::GokuCombo)).unwrap_or(0) as u8)), "L2+L1+X"),
+            InfoId::Lock => tabbed("LOCK ON / LET GO", &controls::written_key(controls::lock_key()), "L2+R1"),
+            InfoId::FastFlight => tabbed("FAST FLIGHT (FLYING)", &controls::fast_key(), if controls::FAST.get() == 0 { "L3" } else { "L2+CROSS (HOLD)" }),
+            InfoId::LockNext => tabbed("OTHER TARGET", &controls::written_key(keys::of(keys::GOKU_AT, keys::Power::Held(7)).unwrap_or(0) as u8), "L2+LEFT/RIGHT"),
             // The commands as they are now: from the layout and the keys themselves.
             InfoId::Command(i) => {
                 let written = |signs: &[controls::Sign]| signs.iter().map(controls::Sign::written).collect::<Vec<_>>().join("+");
                 let name = ["SPECIAL 1", "SPECIAL 2", "ULTIMATE", "SUPPORT 1", "SUPPORT 2"][i as usize % 5];
                 // The column is short: the longest sign is cut to its first letters.
                 let pad = format!("L2+{}", written(&controls::slot_signs(u32::from(i), controls::Signs::PlayStation))).replace("R2+TRIANGLE", "R2+TRIANG.");
-                columns(name, &written(&controls::slot_signs(u32::from(i), controls::Signs::Keyboard)), if controls::LAYOUT.get() == 0 { &pad } else { "-" })
+                tabbed(name, &written(&controls::slot_signs(u32::from(i), controls::Signs::Keyboard)), if controls::LAYOUT.get() == 0 { &pad } else { "-" })
             }
             InfoId::Pad => "PAD : L3+R3, D-PAD, A, B".to_owned(),
             InfoId::Status => {
@@ -686,7 +688,14 @@ impl Menu {
                 Kind::Toggle(id) => (if self.toggled(id) { "(X)".to_owned() } else { "( )".to_owned() }, Style::Normal),
             };
             let text = match item.kind {
-                Kind::Info(id) => format!("{cursor} {}", self.info(id)),
+                Kind::Info(id) => {
+                    let said = self.info(id);
+                    let mut parts = said.split('\t');
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some(name), Some(key), pad) => format!("{cursor} {}", columns(name, key, pad.unwrap_or(""))),
+                        _ => format!("{cursor} {said}"),
+                    }
+                }
                 // `NAME\tKEY\tPAD`: in columns, under the page's heading (the GOJO page).
                 _ if item.label.contains('\t') => {
                     let mut parts = item.label.split('\t');
@@ -710,7 +719,7 @@ impl Menu {
         while lines.len() < 3 + ROWS {
             lines.push((String::new(), Style::Normal));
         }
-        lines.push((String::new(), Style::Normal));
+        lines.push((fit(look::BY), Style::Footer));
         match &self.notice {
             Some((text, _)) => lines.push((text.clone(), Style::Notice)),
             None if self.waiting.is_some() => lines.push((fit("PRESS A KEY  (DEL : NO KEY, ESC : CANCEL)"), Style::Notice)),
@@ -720,6 +729,49 @@ impl Menu {
             }
         }
         View { lines, scale: self.config.scale, anchor: self.config.anchor, generation: self.generation }
+    }
+
+    /// The page as [`look`] draws it: the same lines as [`Menu::view`]'s, their parts apart.
+    fn sheet(&mut self) -> look::Sheet {
+        if self.notice.as_ref().is_some_and(|(_, at)| at.elapsed() > NOTICE) {
+            self.notice = None;
+            self.generation += 1;
+        }
+        let (page, at) = self.page();
+        let items = pages::rows(page);
+        let first = at.saturating_sub(ROWS / 2).min(items.len().saturating_sub(ROWS));
+        let line = |(row, item): (usize, &pages::Row)| {
+            let value = match item.kind {
+                Kind::Page(_) => look::Value::Page,
+                Kind::Unavailable(_) => look::Value::NotYet,
+                Kind::Setting(id) => look::Value::Setting(self.setting_text(id)),
+                Kind::Action(_) | Kind::Info(_) => look::Value::None,
+                Kind::Toggle(id) => look::Value::On(self.toggled(id)),
+            };
+            let (text, said) = if let Kind::Info(id) = item.kind { (self.info(id), true) } else { (item.label.clone(), false) };
+            let mut parts = text.split('\t').map(str::to_owned);
+            let label = parts.next().unwrap_or_default();
+            let mut keys = parts.next().map(|k| (k, parts.next().unwrap_or_default()));
+            if let (Some(k), Kind::Action(ActionId::Key(who, n))) = (&mut keys, item.kind)
+                && self.waiting == Some((who, n))
+            {
+                k.0 = "PRESS A KEY".to_owned();
+            }
+            look::Line { label, keys, value, said, picked: row == at }
+        };
+        let lines = items.iter().enumerate().skip(first).take(ROWS).map(line).collect();
+        let notice = self.notice.as_ref().map(|n| n.0.clone()).or_else(|| self.waiting.map(|_| "PRESS A KEY  (DEL : NO KEY, ESC : CANCEL)".to_owned()));
+        look::Sheet {
+            path: self.stack.iter().map(|(p, _)| pages::title(*p)).collect(),
+            lines,
+            first,
+            total: items.len(),
+            notice,
+            hint: items.get(at).map_or("", |i| pages::hint(i.kind)).to_owned(),
+            clock: if clock_wanted() { clock_text().0 } else { String::new() },
+            scale: self.config.scale,
+            anchor: self.config.anchor,
+        }
     }
 
     fn toggled(&self, id: ToggleId) -> bool {
@@ -765,6 +817,11 @@ impl Menu {
 /// A row's three columns (technique, keyboard key, pad buttons), each at its place so the page reads as a table.
 fn columns(name: &str, key: &str, pad: &str) -> String {
     format!("{name:<17} {key:<12} {pad}")
+}
+
+/// The same three, before they are put in columns.
+fn tabbed(name: &str, key: &str, pad: &str) -> String {
+    format!("{name}\t{key}\t{pad}")
 }
 
 /// A line made drawable: capitals, no character the font lacks, no longer than a line.
@@ -1502,6 +1559,34 @@ pub fn set_status(text: &str) {
 }
 
 /// What to draw now; `None` while the menu is closed (nothing is drawn, nothing is painted).
+/// The open menu as shapes, for a drawer that has them ([`hud::shapes`]).
+pub(crate) fn menu_shapes(width: u32, height: u32) -> Vec<hud::Shape> {
+    let sheet = menu().sheet();
+    look::drawn(&sheet, look::worn(), controls::signs(), (width as f32, height as f32))
+}
+
+/// The menu off the game, for a look at it: the lines gone into one after the other, the last one only pointed at; `folder`:
+/// in whose colours; `signs` as [`hud::sample`]'s.
+pub fn sample_menu(width: u32, height: u32, lines: &[usize], folder: &str, signs: Option<&str>, notice: Option<&str>) -> Vec<hud::Shape> {
+    let mut m = Menu::new(Config::default());
+    let Some((last, before)) = lines.split_last() else { return Vec::new() };
+    for (i, n) in before.iter().chain([last]).enumerate() {
+        for _ in 0..*n {
+            m.handle(Event::Down, true);
+        }
+        if i < before.len() {
+            m.handle(Event::Select, true);
+        }
+    }
+    m.notice = notice.map(|n| (n.to_owned(), Instant::now()));
+    let signs = match signs {
+        Some("xbox") => controls::Signs::Xbox,
+        Some("keyboard") => controls::Signs::Keyboard,
+        _ => controls::Signs::PlayStation,
+    };
+    look::drawn(&m.sheet(), look::of(folder), signs, (width as f32, height as f32))
+}
+
 pub fn view() -> Option<View> {
     if !enabled() || !is_open() {
         return None;
@@ -1809,6 +1894,31 @@ mod tests {
                 for (line, _) in &v.lines {
                     assert!(line.len() <= COLUMNS, "{line}");
                     assert!(line.chars().all(|c| CHARSET.contains(c)), "{line}");
+                }
+            }
+        }
+    }
+
+    /// The drawn menu says what the plain one says, whole and in the picture, on every page and line; who made it at its foot.
+    #[test]
+    fn the_drawn_menu_shows_every_page_whole() {
+        let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = Menu::new(Config::default());
+        for page in pages::ALL {
+            let n = pages::rows(page).len().max(1);
+            for at in (0..n).step_by(5).chain([n - 1]) {
+                m.stack = vec![(PageId::Main, 0), (page, at)];
+                let sheet = m.sheet();
+                assert!(sheet.lines.len() <= ROWS && sheet.lines.iter().filter(|l| l.picked).count() <= 1);
+                for (w, h, scale) in [(640.0f32, 360.0f32, 1), (1920.0, 1080.0, 1), (3440.0, 1440.0, 4), (3840.0, 2160.0, 2)] {
+                    for anchor in [Anchor::Left, Anchor::Center, Anchor::Right] {
+                        let all = look::drawn(&look::Sheet { scale, anchor, ..sheet.clone() }, look::of("sasuke"), controls::Signs::Keyboard, (w, h));
+                        assert!(all.iter().any(|s| matches!(s, hud::Shape::Text { text, .. } if text == "@bilelky")));
+                        for s in &all {
+                            let (hud::Shape::Box { at, .. } | hud::Shape::Slab { at, .. } | hud::Shape::Dots { at, .. } | hud::Shape::Arrow { at, .. }) = s else { continue };
+                            assert!(at.iter().all(|v| v.is_finite()) && at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= w + 0.5 && at[1] + at[3] <= h + 0.5, "{page:?} {w}x{h}: {s:?}");
+                        }
+                    }
                 }
             }
         }

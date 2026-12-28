@@ -344,6 +344,8 @@ float sparks(float3 q, float cells, float share, float tm) {
 // ROW(4).y the seconds, ROW(4).z the radius in metres, ROW(4).w a look's own value.
 // How deep the title's picture is there (its own depth, reversed). Here none is read: nothing nearer than the far plane.
 float seen_depth(float2 at) { return 0; }
+// How much of a ball of light about `centre`, seen `t` along the ray, is before what the title has there.
+float before_it(float2 at, float t, float deep) { return 1; }
 // The title's colour there, from its copy.
 float3 title_at(float2 p) {
     int2 at = clamp(int2(p), 0, int2(copied.yz) - 1);
@@ -451,6 +453,14 @@ O glow(V v) {
             uint px = atlas.Load(base + ((uint)at.y * w + (uint)at.x) * 4);
             float4 c4 = float4(px & 255, (px >> 8) & 255, (px >> 16) & 255, px >> 24) / 255.0;
             s += c4 * ((k & 1) ? fr.x : 1 - fr.x) * ((k >> 1) ? fr.y : 1 - fr.y);
+        }
+        if (tm > 1.5) {
+            // Drawn as the light it is (`scene::ORB_HOT`): a ball, that the ground takes little by little; and what is all
+            // round the eye is a thinner veil.
+            tm -= 2;
+            float far_ = length(centre);
+            s.a *= before_it(v.at.xy, t, min(radius * 0.8, far_ * 0.75) * sqrt(max(1 - dot(local, local) / (radius * radius), 0.09)));
+            s.a *= lerp(0.45, 1, saturate(far_ / radius - 0.4));
         }
         light = s.rgb * col * s.a;
         dark = tm > 0.5 ? s.a : 0;

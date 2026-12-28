@@ -112,7 +112,7 @@ mod curse;
 /// The layered effects of his forms.
 #[path = "modgame_goku_cards.rs"]
 mod cards;
-pub(super) use cards::now as cards_now;
+pub(super) use cards::{lights as lights_now, now as cards_now};
 
 /// The ultimate SUKUNA (the player, 20/12): those of his own techniques (modgame.rs) that are SUKUNA (CURSED CLASH MOD)'s say
 /// that fighter's lines and show his game's effects, from his files (`characters\sukunatest`): his first form, when there.

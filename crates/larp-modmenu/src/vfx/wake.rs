@@ -236,6 +236,8 @@ impl Band {
                 anchor: None,
                 body: false,
                 beam: false,
+                hot: false,
+                ball: None,
             });
         }
     }

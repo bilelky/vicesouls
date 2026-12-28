@@ -247,6 +247,10 @@ impl Flock {
                         continue;
                     }
                     let moved = |v: [f32; 3]| -> V3 { std::array::from_fn(|r| piece[r * 3] * v[0] + piece[r * 3 + 1] * v[1] + piece[r * 3 + 2] * v[2] + piece[9 + r]) };
+                    // A picture that faces the eye is a ball of light to the ground, whatever its facets.
+                    let far = |f: &[f32; 20]| (0..4).map(|k| (f[k * 3] * s[0]).hypot(f[k * 3 + 1] * s[1])).fold(0.0, f32::max);
+                    let wide = if self.pose == Pose::Face { mesh.iter().map(far).fold(0.0, f32::max) } else { 0.0 };
+                    let first = out.len();
                     for f in mesh.iter() {
                         let on = |k: usize| {
                             let p = moved([f[k * 3], f[k * 3 + 1], f[k * 3 + 2]]);
@@ -254,6 +258,9 @@ impl Flock {
                         };
                         let uv = [sheet[0] + f[12] * w, sheet[1] + f[13] * h, sheet[0] + f[14] * w, sheet[1] + f[15] * h];
                         d.push(out, [on(0), on(1), on(2), on(3)], uv, colour, std::array::from_fn(|k| f[16 + k] * c[3] * piece[12]), sprite, d.part.blend, None);
+                    }
+                    if wide > 0.3 {
+                        out[first..].iter_mut().for_each(|q| q.ball = Some([m.at, add(m.at, mul(across, wide))]));
                     }
                 }
             } else {

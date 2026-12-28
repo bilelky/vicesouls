@@ -59,6 +59,11 @@ pub struct Quad {
     pub body: bool,
     /// One of the beam itself: whatever lights up round it, it is never put out.
     pub beam: bool,
+    /// Drawn as the light it is (28/12, NARUTO, HOKAGE and SASUKE): round, so that the ground does not cut it along a line, its
+    /// heart brighter than the screen's white, and lighting what stands round it ([`lights`]).
+    pub hot: bool,
+    /// One facet of a picture that faces the eye: the picture's middle and a point of its rim. Its depth stays its own.
+    pub ball: Option<[V3; 2]>,
 }
 
 /// The floats of a [`Quad`] as the card reads it.
@@ -74,8 +79,12 @@ impl Quad {
         f[16..19].copy_from_slice(&self.colour);
         f[19..23].copy_from_slice(&self.alpha);
         f[23] = self.sprite as f32;
-        f[24] = self.blend as u8 as f32 + if self.anchor.is_some() { 4.0 } else { 0.0 } + if self.body { 8.0 } else { 0.0 };
-        f[25..28].copy_from_slice(&self.anchor.unwrap_or([0.0; 3]));
+        f[24] = self.blend as u8 as f32 + if self.anchor.is_some() { 4.0 } else { 0.0 } + if self.body { 8.0 } else { 0.0 } + if self.hot { 16.0 } else { 0.0 };
+        f[25..28].copy_from_slice(&self.anchor.or(self.ball.map(|b| b[0])).unwrap_or([0.0; 3]));
+        // How wide it is, after the point of the number above (1/1024 for a metre).
+        if let (None, Some([middle, rim])) = (self.anchor, self.ball) {
+            f[24] += (length(sub(rim, middle)) / 1024.0).clamp(0.0, 0.99);
+        }
         f
     }
 }
@@ -942,6 +951,7 @@ impl Play {
         for q in &mut out[from..] {
             q.at = q.at.map(into_world);
             q.anchor = q.anchor.map(into_world);
+            q.ball = q.ball.map(|b| b.map(into_world));
             q.alpha = q.alpha.map(|a| (a * self.strength).clamp(0.0, 2.0));
         }
     }
@@ -1359,7 +1369,7 @@ impl Draw<'_> {
     #[allow(clippy::too_many_arguments)]
     fn push(&self, out: &mut Vec<Quad>, at: [V3; 4], uv: [f32; 4], colour: [f32; 3], alpha: [f32; 4], sprite: u32, blend: Blend, anchor: Option<V3>) {
         if out.len() < MOST_QUADS && at.iter().flatten().all(|v| v.is_finite()) {
-            out.push(Quad { at, uv, colour, alpha, sprite, blend, anchor, body: self.body, beam: self.part.kind == Kind::Ribbon && self.part.shape == 0 });
+            out.push(Quad { at, uv, colour, alpha, sprite, blend, anchor, body: self.body, beam: self.part.kind == Kind::Ribbon && self.part.shape == 0, hot: false, ball: None });
         }
     }
 
@@ -1991,6 +2001,8 @@ impl Aura {
                 anchor: None,
                 body: false,
                 beam: false,
+                hot: false,
+                ball: None,
             });
         }
     }
@@ -2029,6 +2041,8 @@ impl Aura {
                 anchor: None,
                 body: false,
                 beam: false,
+                hot: false,
+                ball: None,
             });
         }
     }
@@ -2125,6 +2139,8 @@ impl Arcs {
                     anchor: None,
                     body: false,
                     beam: false,
+                    hot: false,
+                    ball: None,
                 });
             }
             if a.age < 0.35 {
@@ -2142,6 +2158,8 @@ impl Arcs {
                     anchor: None,
                     body: false,
                     beam: false,
+                    hot: false,
+                    ball: None,
                 });
             }
         }
@@ -2225,6 +2243,91 @@ pub fn temper(quads: &mut [Quad], eye: V3) {
             }
         }
     }
+}
+
+/// The most lights the drawing takes, and the numbers of each: where, how wide it is, its colour (linear, times how much of it
+/// there is, in square metres of white), 0.
+pub const LIGHTS: usize = 8;
+pub type Light = [f32; 8];
+
+/// What picture `i` of a sheet is on the whole: its colour (the screen's, weighed by what shows of it) and how much of it
+/// shows. Read once, at the first time it is drawn (a few hundred of its points say it).
+fn mean(sheet: &Sheet, i: u32, known: &mut HashMap<u32, [f32; 4]>) -> [f32; 4] {
+    if i >= sheet.count() {
+        // A thin ray of light.
+        return [1.0, 1.0, 1.0, 0.3];
+    }
+    *known.entry(i).or_insert_with(|| {
+        let u = |at: usize| u32::from_le_bytes(sheet.bytes[at..at + 4].try_into().unwrap());
+        let (at, wh) = (u(12 + i as usize * 8) as usize, u(16 + i as usize * 8) as usize);
+        let many = (wh & 0xFFFF) * (wh >> 16);
+        let (mut sum, mut n) = ([0f32; 4], 0.0);
+        for p in (0..many).step_by((many / 400).max(1)) {
+            let px = &sheet.bytes[at + p * 4..at + p * 4 + 4];
+            let a = px[3] as f32 / 255.0;
+            (0..3).for_each(|c| sum[c] += px[c] as f32 / 255.0 * a);
+            sum[3] += a;
+            n += 1.0;
+        }
+        let shows = sum[3].max(1.0e-3);
+        [sum[0] / shows, sum[1] / shows, sum[2] / shows, sum[3] / n]
+    })
+}
+
+/// The light that the [`Quad::hot`] squares throw on what stands round them: gathered in a few lamps, each where most of its
+/// squares are. What is painted (smoke, stones) throws little, and the more its colour is a colour the more it does: fire.
+pub fn lights(quads: &[Quad], library: &Library, orbs: &[[f32; crate::scene::ORB_FLOATS]]) -> Vec<Light> {
+    type Known = [HashMap<u32, [f32; 4]>; 2];
+    static KNOWN: std::sync::Mutex<Option<Known>> = std::sync::Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let [of_quads, of_orbs] = known.get_or_insert_with(Default::default);
+    // Where, how wide, its picture's mean, its colour, how much of it, whether its light is added.
+    let mut shown: Vec<(V3, f32, f32, [f32; 4], [f32; 3], f32, bool)> = Vec::new();
+    for q in quads.iter().filter(|q| q.hot && q.blend != Blend::Under) {
+        let (a, b) = (length(sub(q.at[1], q.at[0])), length(sub(q.at[2], q.at[0])));
+        let at = q.anchor.unwrap_or_else(|| mul(add(add(q.at[0], q.at[1]), add(q.at[2], q.at[3])), 0.25));
+        shown.push((at, 0.5 * a.min(b), a * b, mean(&library.sheet, q.sprite, of_quads), q.colour, q.alpha.iter().sum::<f32>() / 4.0, q.blend == Blend::Add));
+    }
+    if let Some(sheet) = crate::sprites::sheet() {
+        for o in orbs.iter().filter(|o| o[8] == crate::scene::ORB_SPRITE && o[9] >= crate::scene::ORB_HOT && o[3] > 0.0) {
+            shown.push(([o[0], o[1], o[2]], o[3] * 0.6, 4.0 * o[3] * o[3], mean(sheet, o[11] as u32, of_orbs), [o[4], o[5], o[6]], o[7], o[9] < crate::scene::ORB_HOT + 0.5));
+        }
+    }
+    struct Lamp {
+        at: V3,
+        wide: f32,
+        colour: V3,
+        weight: f32,
+    }
+    let mut lamps: Vec<Lamp> = Vec::with_capacity(LIGHTS);
+    for (at, wide, area, mean, colour, alpha, added) in shown {
+        let c: V3 = std::array::from_fn(|i| (mean[i] * colour[i].max(0.0)).min(1.0).powf(2.2));
+        let (most, least) = (c.iter().copied().fold(0.0, f32::max), c.iter().copied().fold(1.0, f32::min));
+        let shines = if added { 1.0 } else { ((most - least) / most.max(1.0e-3)).powi(2) * 0.6 };
+        // A veil of ten metres over the whole view is no lamp of a hundred square metres.
+        let weight = most * shines * mean[3] * alpha.clamp(0.0, 1.0) * area.min(9.0);
+        if !(weight > 1.0e-4) || !at.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let full = lamps.len() == LIGHTS;
+        let near = lamps.iter_mut().map(|l| (length(sub(l.at, at)) - l.wide, l)).min_by(|a, b| a.0.total_cmp(&b.0));
+        match near {
+            Some((far, l)) if far < 1.5 || full => {
+                let k = weight / (l.weight + weight);
+                l.wide += (wide.max(length(sub(l.at, at)) * 0.7) - l.wide) * k;
+                l.at = add(l.at, mul(sub(at, l.at), k));
+                l.colour = std::array::from_fn(|i| l.colour[i] + c[i] / most * weight);
+                l.weight += weight;
+            }
+            _ => lamps.push(Lamp { at, wide, colour: c.map(|c| c / most * weight), weight }),
+        }
+    }
+    // They lie many deep, and what is behind another shines no more: a lamp's own surface is the most it has.
+    lamps.iter().map(|l| {
+        let most = 2.0 + 3.0 * l.wide * l.wide;
+        let k = most * (1.0 - (-l.weight / most).exp()) / l.weight;
+        [l.at[0], l.at[1], l.at[2], l.wide.clamp(0.15, 6.0), l.colour[0] * k, l.colour[1] * k, l.colour[2] * k, 0.0]
+    }).collect()
 }
 
 /// The squares sorted far to near, as they must be painted.
@@ -2510,6 +2613,8 @@ layers = [{ picture = 2, blend = "add", speed = 1, length = 0.2, facing = true, 
             anchor: None,
             body: false,
             beam: false,
+            hot: false,
+            ball: None,
         };
         let mut q = vec![quad(10.0, 5.0); 6];
         q.push(quad(0.2, 5.0));
@@ -2532,6 +2637,8 @@ layers = [{ picture = 2, blend = "add", speed = 1, length = 0.2, facing = true, 
             anchor: Some([0.0, far, 0.0]),
             body,
             beam: false,
+            hot: false,
+            ball: None,
         };
         // Twelve layers of a ball ten metres round, seen from nine: whole; the flashes there at the same time are not.
         let mut q: Vec<Quad> = (0..12).map(|_| quad(10.0, 9.0, true)).chain((0..12).map(|_| quad(10.0, 9.0, false))).collect();

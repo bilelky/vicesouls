@@ -93,6 +93,7 @@ const fn glyph(c: u8) -> [u8; 7] {
         b'+' => [0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0],
         b',' => [0, 0, 0, 0, 0b01100, 0b00100, 0b01000],
         b'!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0, 0b00100],
+        b'@' => [0b01110, 0b10001, 0b10111, 0b10101, 0b10111, 0b10000, 0b01110],
         b'?' => [0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0, 0b00100],
         b' ' => [0; 7],
         _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
@@ -366,6 +367,13 @@ pub(crate) fn draw(host: &Host, list: &ID3D12GraphicsCommandList, back: &ID3D12R
     }
     draw_gauges(host, list, back, size, format);
     if !larp_modmenu::is_open() {
+        return;
+    }
+    // LOCAL (28/12/2026): a drawer of shapes has put the menu there already, in the launcher's look.
+    if larp_modmenu::hud::drawn() {
+        if let Some(line) = fps_text() {
+            larp_modmenu::set_status(&line);
+        }
         return;
     }
     let mut menu = MENU.lock().unwrap_or_else(|e| e.into_inner());

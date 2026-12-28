@@ -215,7 +215,7 @@ pub(crate) fn clips_now() -> [Option<String>; 2] {
 /// What the scene's pass would draw of them now, seen from `camera` with this `rotation` (radians, as the scene has it).
 pub(crate) fn picture(camera: [f32; 3], rotation: [f32; 3], fov: f32) -> Scene {
     let now = waypoint_clock();
-    let mut scene = Scene { camera, rotation, fov, near: 0.15, orbs: GOKU_ORBS.lock().unwrap().clone(), morphs: morphs_now(), ..Default::default() };
+    let mut scene = Scene { camera, rotation, fov, near: 0.15, orbs: GOKU_ORBS.lock().unwrap().clone(), morphs: morphs_now(), sun: [0.488, -0.390, 0.781, 1.0], ..Default::default() };
     // What washes the view is round the eye that looks here, not the fight's own.
     scene.orbs.iter_mut().filter(|o| o[8] == larp_modmenu::scene::ORB_FLASH).for_each(|o| o[..3].copy_from_slice(&camera));
     let at = TITLE.lock().unwrap().0;
@@ -242,6 +242,7 @@ pub(crate) fn picture(camera: [f32; 3], rotation: [f32; 3], fov: f32) -> Scene {
     scene.held = held(0, &whose);
     scene.props = things_now();
     scene.cards = cards_now(&scene.view(), [scene.skeletons.first(), its.as_ref().map(|r| &r.1)]);
+    scene.lights = lights_now(&scene.cards, &mut scene.orbs);
     scene
 }
 

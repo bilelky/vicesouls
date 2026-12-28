@@ -77,6 +77,8 @@ struct Stage {
     loose: Vec<(Play, Hold, Places, usize)>,
     lit: [Lit; 2],
     seed: u32,
+    /// Whether his effects are drawn as light ([`shines`]), then the other's.
+    hot: [bool; 2],
     last: u64,
     /// The most squares, for the log.
     most: usize,
@@ -86,6 +88,23 @@ struct Stage {
     /// What each of them was seen to be, for the log; when they were last written together.
     ledger: Ledger,
     summed: u64,
+}
+
+/// Whose effects are drawn as the light they are (the player, 28/12: "améliorer visuellement les VFX de Naruto, Naruto adulte et
+/// Sasuke"), by what he plays. `LARP_MOD_HOT=0`: nobody's, all as before.
+fn shines(clip: &str) -> bool {
+    static WANTED: OnceLock<bool> = OnceLock::new();
+    *WANTED.get_or_init(|| std::env::var("LARP_MOD_HOT").as_deref() != Ok("0")) && ["gk_naruto", "gk_hokage", "gk_sasuke"].iter().any(|w| clip.starts_with(w))
+}
+
+/// What the effects of a pass light round them; the explosions among `orbs` are light too while one of those fights.
+pub(in crate::modgame) fn lights(quads: &[vfx::Quad], orbs: &mut [[f32; larp_modmenu::scene::ORB_FLOATS]]) -> Vec<vfx::Light> {
+    use larp_modmenu::scene::{ORB_HOT, ORB_SPRITE};
+    if stage(|s| s.hot != [false; 2]) {
+        // (Those that face the eye: a mark on the ground lies on it.)
+        orbs.iter_mut().filter(|o| o[8] == ORB_SPRITE && o[9] < ORB_HOT && o[12..15] == [0.0; 3]).for_each(|o| o[9] += ORB_HOT);
+    }
+    vfx::library().map_or(Vec::new(), |l| vfx::lights(quads, l, orbs))
 }
 
 static STAGE: std::sync::Mutex<Option<Stage>> = std::sync::Mutex::new(None);
@@ -377,9 +396,14 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
     let doing = |who: usize| does[who].as_ref().map_or(("", 0.0), |(clip, ms, _)| (&**clip, *ms));
     let middle = |body: usize| if body < 2 { pelvis[body] } else { stands.iter().find(|s| 2 + s.0 == body).map(|s| s.4[0]) };
     let full = |q: &Vec<vfx::Quad>| q.len() >= vfx::MOST_QUADS;
+    // (Kept between two movements: what is still out does not change its look when he stops.)
+    (s.hot.iter_mut().zip(&does)).for_each(|(h, d)| if let Some((clip, ..)) = d { *h = shines(clip) });
+    let hot = s.hot;
+    let heat = |quads: &mut [vfx::Quad], hot: bool| quads.iter_mut().for_each(|q| q.hot = hot);
 
     for (who, (lit, b)) in s.lit.iter_mut().zip(joints.map(|j| j.and_then(Body::of))).enumerate() {
         let w = &lit.wish;
+        let first = quads.len();
         let alive = now.saturating_sub(w.seen) < FORGOTTEN_MS && larp_modmenu::features::bt3_effects();
         let Some(b) = &b else { continue };
         if lit.aura.is_none() && alive && w.lit {
@@ -404,6 +428,7 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
             a.step(dt, b, alive && w.bolts, w.peak);
             a.draw(view, 1.0, &mut quads);
         }
+        heat(&mut quads[first..], hot[who]);
     }
     for h in &mut s.held {
         if now.saturating_sub(h.seen) > FORGOTTEN_MS {
@@ -429,6 +454,7 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
         if h.key & !RIVAL == RECHARGE {
             vfx::dim(&mut quads[before..], larp_modmenu::prefs::aura().powf(vfx::GATHERED));
         }
+        heat(&mut quads[before..], hot[who]);
         let (clip, ms) = doing(who);
         let on = match h.hold {
             Hold::Body => "body",
@@ -447,6 +473,7 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
         play.step(dt, places);
         let before = quads.len();
         play.draw(view, &mut quads);
+        heat(&mut quads[before..], hot[*who]);
         let (clip, ms) = doing(*who);
         s.ledger.note(&Of { id: play.id(), name: play.name(), body: *who, clip, ms, on: if *hold == Hold::Body { "body" } else { "burst" }, at: play.at(), motes: play.motes(), full: full(&quads) }, &quads[before..], pelvis[*who], view.eye, now);
     }
@@ -465,7 +492,16 @@ pub(in crate::modgame) fn now(view: &View, joints: [Option<&Skeleton>; 2]) -> Ve
         all.extend(sent.iter().map(|(id, clip, ms, ended, joints, front)| vfx::Bearer { id: *id, clip, ms: *ms, ended: *ended, joints, front: *front }));
         s.wakes.step(library, &all, dt);
         let ledger = &mut s.ledger;
-        s.wakes.draw_told(view, &mut quads, &mut |of, its| ledger.note(of, its, middle(of.body), view.eye, now));
+        let (from, mut whose) = (quads.len(), Vec::new());
+        s.wakes.draw_told(view, &mut quads, &mut |of, its| {
+            whose.push((its.len(), shines(of.clip)));
+            ledger.note(of, its, middle(of.body), view.eye, now)
+        });
+        let mut at = from;
+        for (many, hot) in whose {
+            heat(&mut quads[at..at + many], hot);
+            at += many;
+        }
     }
     s.ledger.close(now, false);
     quads.truncate(vfx::MOST_QUADS);

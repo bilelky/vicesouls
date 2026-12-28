@@ -8,6 +8,7 @@
 //! Nothing is drawn once the adapter says nothing any more (a loading, the skin off). The drawing is ours.
 
 use crate::controls::{self, Part, Sign, Signs, Skin};
+use crate::look::{self, ASH, COAL, INK, PAPER, SMOKE, WRONG, faint};
 use crate::remote::{Tank, Technique, why};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -150,6 +151,11 @@ pub fn drawn_by_shapes() {
     DRAWN.store(true, Ordering::Relaxed);
 }
 
+/// Whether one is there: the menu of L3 + R3 is then [`shapes`] too, not the plain box.
+pub fn drawn() -> bool {
+    DRAWN.load(Ordering::Relaxed)
+}
+
 /// Seen at `now`, unless `LARP_GOKU_HUD=0`.
 fn on(s: &Shown, now: u64) -> bool {
     hud_wished()
@@ -162,6 +168,9 @@ fn on(s: &Shown, now: u64) -> bool {
 }
 
 pub fn wanted() -> bool {
+    if crate::enabled() && crate::is_open() {
+        return true;
+    }
     shown(|s| on(s, controls::clock())) || skin_seen().is_some()
 }
 
@@ -216,35 +225,38 @@ pub enum Shape {
     Cross { at: [f32; 4], thick: f32, ink: Ink },
     Triangle { at: [f32; 4], thick: f32, ink: Ink },
     /// Letters `size` pixels high whose line has its middle at `y`, from `x`, about it or up to it.
-    Text { x: f32, y: f32, size: u32, side: Side, text: String, ink: Ink },
+    /// `cut`: in the mod's own letters ([`crate::letters`]), `size` then being how high a capital is.
+    Text { x: f32, y: f32, size: u32, side: Side, text: String, cut: bool, ink: Ink },
+    /// A box leaning: its top pushed right by `lean`, both within `at`; its corner at the bottom right taken off by `corner`;
+    /// filled, or only a rim this thick.
+    Slab { at: [f32; 4], lean: f32, corner: f32, rim: f32, ink: Ink },
+    /// A printer's dots `step` apart, their size (0 to 1) from the left to the right.
+    Dots { at: [f32; 4], step: f32, sizes: [f32; 2], ink: Ink },
+    /// A filled triangle pointing right, or left.
+    Arrow { at: [f32; 4], right: bool, ink: Ink },
+    Tick { at: [f32; 4], thick: f32, ink: Ink },
 }
 
-const DARK: Ink = [10, 13, 22, 176];
 const WHITE: Ink = [240, 244, 250, 255];
-const GREY: Ink = [142, 150, 166, 255];
-const KI: Ink = [64, 168, 255, 255];
-const KI_LIGHT: Ink = [168, 224, 255, 255];
-const KI_NONE: Ink = [255, 255, 255, 46];
 const GOLD: Ink = [255, 206, 72, 255];
-const STOCK: Ink = [255, 146, 44, 255];
-const RED: Ink = [255, 92, 84, 255];
 const GREEN: Ink = [92, 214, 112, 255];
 
 /// The whole of his ki is five bars, as the source game shows it.
 const BARS: f32 = 5.0;
 
 /// What draws itself in a scale and an opacity.
-struct Page {
-    s: f32,
-    fade: f32,
-    out: Vec<Shape>,
+pub(crate) struct Page {
+    pub(crate) s: f32,
+    pub(crate) fade: f32,
+    pub(crate) out: Vec<Shape>,
+    pub(crate) theme: look::Theme,
 }
 
 impl Page {
     fn ink(&self, i: Ink) -> Ink {
         [i[0], i[1], i[2], (f32::from(i[3]) * self.fade) as u8]
     }
-    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, ink: Ink) {
+    pub(crate) fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, ink: Ink) {
         if w > 0.0 && h > 0.0 {
             let ink = self.ink(ink);
             self.out.push(Shape::Box { at: [x, y, w, h], radius: radius.min(w / 2.0).min(h / 2.0), rim: 0.0, ink });
@@ -254,9 +266,53 @@ impl Page {
         let ink = self.ink(ink);
         self.out.push(Shape::Box { at: [x, y, w, h], radius, rim, ink });
     }
-    fn text(&mut self, x: f32, y: f32, size: f32, side: Side, text: &str, ink: Ink) {
+    pub(crate) fn text(&mut self, x: f32, y: f32, size: f32, side: Side, text: &str, ink: Ink) {
         let ink = self.ink(ink);
-        self.out.push(Shape::Text { x, y, size: ((size * self.s).round() as u32).max(8), side, text: text.to_owned(), ink });
+        self.out.push(Shape::Text { x, y, size: ((size * self.s).round() as u32).max(8), side, text: text.to_owned(), cut: false, ink });
+    }
+    /// In the mod's own letters, `tall` high.
+    pub(crate) fn cut(&mut self, x: f32, y: f32, tall: f32, side: Side, text: &str, ink: Ink) {
+        let ink = self.ink(ink);
+        self.out.push(Shape::Text { x, y, size: ((tall * self.s).round() as u32).max(7), side, text: text.to_owned(), cut: true, ink });
+    }
+    /// The same over the game's own picture: its shadow first.
+    fn cut_over(&mut self, x: f32, y: f32, tall: f32, side: Side, text: &str, ink: Ink) {
+        let off = (1.6 * self.s).max(1.0);
+        self.cut(x + off, y + off, tall, side, text, faint(INK, 215));
+        self.cut(x, y, tall, side, text, ink);
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn slab(&mut self, x: f32, y: f32, w: f32, h: f32, lean: f32, corner: f32, ink: Ink) {
+        if w > 0.0 && h > 0.0 {
+            let ink = self.ink(ink);
+            self.out.push(Shape::Slab { at: [x, y, w, h], lean: lean.min(w), corner, rim: 0.0, ink });
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn slab_rim(&mut self, x: f32, y: f32, w: f32, h: f32, lean: f32, rim: f32, ink: Ink) {
+        let ink = self.ink(ink);
+        self.out.push(Shape::Slab { at: [x, y, w, h], lean, corner: 0.0, rim, ink });
+    }
+    /// A leaning gauge: its empty room, then `share` of it.
+    #[allow(clippy::too_many_arguments)]
+    fn gauge(&mut self, x: f32, y: f32, w: f32, h: f32, lean: f32, share: f32, empty: Ink, full: Ink) {
+        self.slab(x, y, w, h, lean, 0.0, empty);
+        if share > 0.0 {
+            self.slab(x, y, lean + (w - lean) * share.min(1.0), h, lean, 0.0, full);
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn dots(&mut self, x: f32, y: f32, w: f32, h: f32, step: f32, sizes: [f32; 2], ink: Ink) {
+        let ink = self.ink(ink);
+        self.out.push(Shape::Dots { at: [x, y, w, h], step, sizes, ink });
+    }
+    pub(crate) fn arrow(&mut self, x: f32, y: f32, w: f32, h: f32, right: bool, ink: Ink) {
+        let ink = self.ink(ink);
+        self.out.push(Shape::Arrow { at: [x, y, w, h], right, ink });
+    }
+    pub(crate) fn tick(&mut self, x: f32, y: f32, w: f32, h: f32, thick: f32, ink: Ink) {
+        let ink = self.ink(ink);
+        self.out.push(Shape::Tick { at: [x, y, w, h], thick, ink });
     }
 
     /// A command's sign with its middle at `y`, from `x`; where it ends.
@@ -268,14 +324,15 @@ impl Page {
         let inner = [x + 6.5 * s, top + 6.5 * s, d - 13.0 * s, d - 13.0 * s];
         match sign {
             Sign::Word(w) => {
-                let wide = 10.5 * w.chars().count() as f32 * s;
-                self.text(x + wide / 2.0, y, 14.0, Side::Centre, w, GREY);
+                let wide = 8.6 * w.chars().count() as f32 * s;
+                self.text(x + wide / 2.0, y, 16.0, Side::Centre, w, SMOKE);
                 return x + wide;
             }
             Sign::Key(k) => {
-                let w = (14.0 + 9.0 * k.chars().count() as f32).max(24.0) * s;
-                self.rect(x, top + 1.0 * s, w, d - 2.0 * s, 5.0 * s, tint([222, 228, 238]));
-                self.text(x + w / 2.0, y, 15.0, Side::Centre, k, [16, 20, 30, if dim { 150 } else { 255 }]);
+                let w = (13.0 + 8.0 * k.chars().count() as f32).max(24.0) * s;
+                let w = w + 4.0 * s;
+                self.slab(x, top + 1.0 * s, w, d - 2.0 * s, 5.0 * s, 0.0, if dim { SMOKE } else { PAPER });
+                self.text(x + w / 2.0, y, 17.0, Side::Centre, k, INK);
                 return x + w;
             }
             Sign::Letter(c) => {
@@ -317,14 +374,14 @@ impl Page {
     }
 
     /// Several signs, a plus between them; where they end.
-    fn signs(&mut self, x: f32, y: f32, signs: &[Sign], dim: bool) -> f32 {
+    pub(crate) fn signs(&mut self, x: f32, y: f32, signs: &[Sign], dim: bool) -> f32 {
         let mut x = x;
         for (i, sign) in signs.iter().enumerate() {
             let word = |s: &Sign| matches!(s, Sign::Word(_));
             if i > 0 && (word(sign) || word(&signs[i - 1])) {
                 x += 6.0 * self.s;
             } else if i > 0 {
-                self.text(x + 6.0 * self.s, y, 14.0, Side::Centre, "+", GREY);
+                self.text(x + 6.0 * self.s, y, 14.0, Side::Centre, "+", SMOKE);
                 x += 12.0 * self.s;
             }
             x = self.sign(x, y, sign, dim);
@@ -334,12 +391,12 @@ impl Page {
 }
 
 /// The panel's width, its lines' heights: a technique, its head, a part's title, another command, the last line.
-const PANEL_W: f32 = 520.0;
-const ROW: f32 = 40.0;
-const HEAD: f32 = 34.0;
-const TITLE: f32 = 22.0;
+const PANEL_W: f32 = 540.0;
+const ROW: f32 = 42.0;
+const HEAD: f32 = 50.0;
+const TITLE: f32 = 26.0;
 const LINE: f32 = 24.0;
-const TIP: f32 = 26.0;
+const TIP: f32 = 30.0;
 
 /// How high `parts` are, two commands to a line.
 fn parts_high(parts: &[Part]) -> f32 {
@@ -350,9 +407,10 @@ fn parts_high(parts: &[Part]) -> f32 {
 fn parts_drawn(page: &mut Page, parts: &[Part], x: f32, mut y: f32, w: f32) {
     let s = page.s;
     for (title, commands) in parts {
-        page.text(x + 16.0 * s, y + TITLE * 0.55 * s, 12.0, Side::Left, title, KI_LIGHT);
-        let from = x + (28.0 + 8.6 * title.chars().count() as f32) * s;
-        page.rect(from, y + TITLE * 0.55 * s - 0.5 * s, x + w - 14.0 * s - from, s.max(1.0), 0.0, KI_NONE);
+        let accent = page.theme.accent;
+        page.cut(x + 18.0 * s, y + TITLE * 0.58 * s, 11.0, Side::Left, title, accent);
+        let from = x + 30.0 * s + crate::letters::width(title, 11.0 * s);
+        page.slab(from, y + TITLE * 0.58 * s - 1.5 * s, x + w - 16.0 * s - from, 3.0 * s, 1.0 * s, 0.0, ASH);
         y += TITLE * s;
         let lines = commands.len().div_ceil(2);
         let half = (w - 32.0 * s) / 2.0;
@@ -364,10 +422,10 @@ fn parts_drawn(page: &mut Page, parts: &[Part], x: f32, mut y: f32, w: f32) {
             page.s = s;
             let state = if c.on.is_some() { 32.0 * s } else { 0.0 };
             let room = (left + half - 8.0 * s - end - state) / s;
-            let size = (room / (0.76 * c.name.chars().count().max(1) as f32)).clamp(8.0, 13.5);
-            page.text(end, at, size, Side::Left, &c.name, WHITE);
+            let size = (room / (0.56 * c.name.chars().count().max(1) as f32)).clamp(8.0, 15.5);
+            page.text(end, at, size, Side::Left, &c.name, PAPER);
             if let Some(on) = c.on {
-                page.text(left + half - 10.0 * s, at, 12.0, Side::Right, if on { "ON" } else { "OFF" }, if on { GREEN } else { GREY });
+                page.text(left + half - 10.0 * s, at, 12.0, Side::Right, if on { "ON" } else { "OFF" }, if on { accent } else { SMOKE });
             }
         }
         y += LINE * s * lines as f32;
@@ -376,11 +434,13 @@ fn parts_drawn(page: &mut Page, parts: &[Part], x: f32, mut y: f32, w: f32) {
 
 /// Something worth knowing, on the panel's last line.
 fn tip(page: &mut Page, said: &str, x: f32, bottom: f32) {
-    let size = ((PANEL_W - 32.0) / (0.76 * said.chars().count() as f32)).min(12.0);
-    page.text(x + 16.0 * page.s, bottom - TIP / 2.0 * page.s, size, Side::Left, said, GREY);
+    let (s, accent) = (page.s, page.theme.accent);
+    let size = ((PANEL_W - 50.0) / (0.52 * said.chars().count() as f32)).min(14.5);
+    page.slab(x + 16.0 * s, bottom - (TIP / 2.0 + 6.0) * s, 7.0 * s, 12.0 * s, 3.0 * s, 0.0, accent);
+    page.text(x + 30.0 * s, bottom - TIP / 2.0 * s, size, Side::Left, said, SMOKE);
 }
 
-/// The few words where the panel stands once its button is held: white, small, over a shadow.
+/// The few words where the panel stands once its button is held: small, over a shadow.
 fn hint(page: &mut Page, signs: Signs, (width, height): (f32, f32)) {
     let s = page.s;
     let Sign::Key(key) = controls::layer_sign(signs) else { return };
@@ -388,10 +448,25 @@ fn hint(page: &mut Page, signs: Signs, (width, height): (f32, f32)) {
         return;
     }
     let (x, y) = (place(0) * width + 4.0 * s, (place(1) * height - 12.0 * s).max(12.0 * s));
-    let said = format!("HOLD {key} FOR MENU");
-    let off = (1.2 * s).max(1.0);
-    page.text(x + off, y + off, 15.0, Side::Left, &said, [0, 0, 0, 210]);
-    page.text(x, y, 15.0, Side::Left, &said, WHITE);
+    page.cut_over(x, y, 13.0, Side::Left, &format!("HOLD {key} FOR MENU"), PAPER);
+}
+
+/// A panel's ground and its head: his colour under dots, his name on paper; where what follows the name goes.
+fn ground(page: &mut Page, name: &str, room: f32, (x, top, w, h): (f32, f32, f32, f32)) -> f32 {
+    let (s, theme) = (page.s, page.theme);
+    let high = (HEAD - 8.0) * s;
+    page.rect(x, top, w, h, 0.0, faint(INK, 232));
+    page.rect(x, top, w, high, 0.0, theme.slab);
+    page.dots(x + w * 0.45, top, w * 0.55, high, 7.0 * s, [0.1, 1.0], theme.deep);
+    let tall = crate::letters::fit(name, 20.0, room);
+    let long = crate::letters::width(name, tall * s);
+    // His colour's edge beside the paper.
+    page.slab(x + 10.0 * s, top, long + 50.0 * s, high, 14.0 * s, 0.0, theme.accent);
+    page.rect(x, top, 24.0 * s, high, 0.0, PAPER);
+    page.slab(x, top, long + 50.0 * s, high, 14.0 * s, 0.0, PAPER);
+    page.cut(x + 18.0 * s, top + high / 2.0, tall, Side::Left, name, INK);
+    page.rect(x, top + high, 4.0 * s, h - high, 0.0, theme.accent);
+    x + long + 72.0 * s
 }
 
 /// GOJO's panel, SUKUNA's: his name, what each button does; nothing runs out, so no price and no gauge.
@@ -402,13 +477,12 @@ fn skin_panel(page: &mut Page, skin: Skin, parts: &[Part], (width, height): (f32
     let (w, h) = (PANEL_W * s, high * s);
     let x = (place(0) * width).min(width - w).max(0.0) - 14.0 * s * (1.0 - page.fade);
     let top = (place(1) * height - h).clamp(0.0, (height - h).max(0.0));
-    let (name, ink, said) = match skin {
-        Skin::Gojo => ("GOJO SATORU", KI, "INFINITY STOPS WHAT COMES AT HIM"),
-        Skin::Sukuna => ("RYOMEN SUKUNA", RED, "A DOMAIN ASKED AGAIN CLOSES.  WHEEL, 4 TURNS : WORLD CUT"),
+    let (name, folder, said) = match skin {
+        Skin::Gojo => ("GOJO SATORU", "gojo", "INFINITY STOPS WHAT COMES AT HIM"),
+        Skin::Sukuna => ("RYOMEN SUKUNA", "sukuna", "A DOMAIN ASKED AGAIN CLOSES.  WHEEL, 4 TURNS : WORLD CUT"),
     };
-    page.rect(x, top, w, h, 10.0 * s, DARK);
-    page.rect(x, top + 8.0 * s, 3.0 * s, h - 16.0 * s, 1.5 * s, ink);
-    page.text(x + 16.0 * s, top + HEAD / 2.0 * s, 18.0, Side::Left, name, WHITE);
+    page.theme = look::of(folder);
+    ground(page, name, 420.0, (x, top, w, h));
     parts_drawn(page, parts, x, top + HEAD * s, w);
     tip(page, said, x, top + h);
 }
@@ -424,18 +498,20 @@ fn panel(page: &mut Page, seen: &Seen, tank: &Tank, free: bool, signs: Signs, pa
     // He slides in by a little from the side.
     let x = (place(0) * width).min(width - w).max(0.0) - 14.0 * s * (1.0 - page.fade);
     let top = (place(1) * height - h).clamp(0.0, (height - h).max(0.0));
-    page.rect(x, top, w, h, 10.0 * s, DARK);
-    page.rect(x, top + 8.0 * s, 3.0 * s, h - 16.0 * s, 1.5 * s, if tank.powered { GOLD } else { KI });
-    let y = top + head / 2.0 + 1.0 * s;
-    page.text(x + pad + 4.0 * s, y, 18.0, Side::Left, &seen.form, if tank.powered { GOLD } else { WHITE });
-    if free {
-        let left = x + pad + (14.0 + 11.5 * seen.form.chars().count() as f32) * s;
-        let right = page.endless(left, y, 11.0, KI_LIGHT);
-        page.text(right + 6.0 * s, y, 13.0, Side::Left, "NO COST", KI_LIGHT);
+    let theme = page.theme;
+    let holds = signs != Signs::Keyboard;
+    let after = ground(page, &seen.form, if holds { 300.0 } else { 360.0 }, (x, top, w, h));
+    let y = top + (head - 8.0 * s) / 2.0;
+    let mut end = x + w - pad;
+    if holds {
+        end = x + w - pad - 32.0 * s;
+        page.sign(end, y, &controls::layer_sign(signs), false);
+        page.cut(end - 8.0 * s, y, 11.0, Side::Right, "HOLD", PAPER);
+        end -= 62.0 * s;
     }
-    if signs != Signs::Keyboard {
-        page.text(x + w - pad - 34.0 * s, y, 13.0, Side::Right, "HOLD", GREY);
-        page.sign(x + w - pad - 30.0 * s, y, &controls::layer_sign(signs), false);
+    if free && end - after > 90.0 * s {
+        let right = page.endless(after, y, 11.0, PAPER);
+        page.cut(right + 7.0 * s, y, 11.0, Side::Left, "NO COST", PAPER);
     }
     for (i, t) in seen.techniques.iter().enumerate() {
         let y0 = top + head + row * i as f32;
@@ -444,13 +520,23 @@ fn panel(page: &mut Page, seen: &Seen, tank: &Tank, free: bool, signs: Signs, pa
         let refused = t.why & !why::BUSY != 0;
         let off = refused || seen.old;
         let ultimate = t.kind == "ultimate";
-        let fill = if t.running { [64, 168, 255, 84] } else if ultimate && !off { [255, 206, 72, 40] } else { [255, 255, 255, 14] };
-        page.rect(x + 8.0 * s, y0 + 2.0 * s, w - 16.0 * s, row - 4.0 * s, 6.0 * s, fill);
-        page.signs(x + pad + 4.0 * s, y, &controls::slot_signs(t.slot, signs), off);
-        let left = x + 106.0 * s;
-        let name = if off { GREY } else if ultimate { GOLD } else { WHITE };
+        let fill = if t.running { PAPER } else if off { COAL } else if ultimate { theme.accent } else { ASH };
+        let (at, wide, high) = (x + 12.0 * s, w - 24.0 * s, row - 5.0 * s);
+        page.slab(at, y0 + 2.0 * s, wide, high, 9.0 * s, 9.0 * s, fill);
+        // Its button on his colour, as wide as it needs.
+        let asks = controls::slot_signs(t.slot, signs);
+        let before = page.out.len();
+        let ends = page.signs(at + 14.0 * s, y, &asks, off);
+        let drawn = page.out.split_off(before);
+        let block = (ends - at + 14.0 * s).max(96.0 * s);
+        page.slab(at, y0 + 2.0 * s, block, high, 9.0 * s, 0.0, if off { faint(theme.deep, 150) } else { theme.slab });
+        page.out.extend(drawn);
+        let left = at + block + 8.0 * s;
+        let name = if off { SMOKE } else { look::on(fill) };
         // What it costs: its bars of ki, its stocks; what it needs besides.
-        let mut right = x + w - pad - 4.0 * s;
+        let (bar, stock) = if off { (faint(theme.accent, 190), faint(theme.light, 190)) } else if fill == ASH { (theme.accent, theme.light) } else { (name, name) };
+        let empty = faint(if off || fill == ASH { WHITE } else { name }, 56);
+        let mut right = at + wide - 16.0 * s;
         let costs = right;
         if t.energy > 0.0 && tank.energy_most > 0.0 {
             let one = tank.energy_most / BARS;
@@ -458,43 +544,43 @@ fn panel(page: &mut Page, seen: &Seen, tank: &Tank, free: bool, signs: Signs, pa
             for k in (0..n).rev() {
                 right -= 9.0 * s;
                 let has = free || tank.energy + 0.5 >= one * (k + 1) as f32;
-                page.rect(right, y - 8.0 * s, 7.0 * s, 16.0 * s, 2.0 * s, if has { KI } else { KI_NONE });
+                page.slab(right, y - 9.0 * s, 10.0 * s, 18.0 * s, 3.5 * s, 0.0, if has { bar } else { empty });
             }
-            right -= 5.0 * s;
+            right -= 6.0 * s;
         }
         if t.stocks > 0.0 {
             for k in (0..t.stocks.ceil().min(9.0) as u32).rev() {
-                right -= 15.0 * s;
+                right -= 14.0 * s;
                 let has = free || tank.stocks + 0.001 >= (k + 1) as f32;
-                page.rect(right, y - 6.5 * s, 13.0 * s, 13.0 * s, 3.0 * s, if has { STOCK } else { KI_NONE });
+                page.slab(right, y - 6.0 * s, 15.0 * s, 12.0 * s, 3.0 * s, 0.0, if has { stock } else { empty });
             }
-            right -= 5.0 * s;
+            right -= 6.0 * s;
         }
         if t.powered {
-            let wide = 34.0 * s;
+            let wide = 40.0 * s;
             right -= wide;
-            let ink = if tank.powered || free { GOLD } else { GREY };
-            page.rim(right, y - 8.5 * s, wide, 17.0 * s, 4.0 * s, 1.5 * s, ink);
-            page.text(right + wide / 2.0, y, 12.0, Side::Centre, "MAX", ink);
-            right -= 5.0 * s;
+            let ink = if off { SMOKE } else if tank.powered || free { name } else { faint(name, 165) };
+            page.slab_rim(right, y - 9.0 * s, wide, 18.0 * s, 5.0 * s, 1.5 * s, ink);
+            page.cut(right + wide / 2.0, y, 10.0, Side::Centre, "MAX", ink);
+            right -= 6.0 * s;
         }
         // Its price is there, struck out: nothing of it is taken.
         if free && right < costs {
-            page.rect(right + 3.0 * s, y - 1.2 * s, costs - right - 1.0 * s, 2.4 * s, 1.2 * s, WHITE);
+            page.rect(right + 2.0 * s, y - 1.2 * s, costs - right + 1.0 * s, 2.4 * s, 0.0, if off { SMOKE } else { name });
         }
         if t.target {
             // Somebody is needed: a small sight.
             right -= 15.0 * s;
-            let ink = if t.why & (why::TARGET | why::FAR) == 0 { WHITE } else { RED };
+            let ink = if t.why & (why::TARGET | why::FAR) == 0 { name } else { WRONG };
             page.rim(right, y - 7.0 * s, 14.0 * s, 14.0 * s, 7.0 * s, 1.5 * s, ink);
             page.rect(right + 5.5 * s, y - 1.5 * s, 3.0 * s, 3.0 * s, 1.5 * s, ink);
         }
         // Its name in what room is left: a long one is written smaller.
-        let room = (right - left) / s - 8.0;
-        let size = (room / (0.76 * t.name.chars().count().max(1) as f32)).clamp(11.0, if off { 17.0 } else { 18.0 });
-        page.text(left, if refused { y - 8.0 * s } else { y }, size, Side::Left, &t.name.to_uppercase(), name);
+        let said = t.name.to_uppercase();
+        let tall = crate::letters::fit(&said, if refused { 13.0 } else { 16.0 }, (right - left) / s - 8.0);
+        page.cut(left, if refused { y - 8.0 * s } else { y }, tall, Side::Left, &said, name);
         if refused {
-            page.text(left, y + 10.0 * s, 13.0, Side::Left, why::said(t.why), RED);
+            page.text(left, y + 9.5 * s, 14.5, Side::Left, why::said(t.why), WRONG);
         }
     }
     parts_drawn(page, parts, x, top + head + row * seen.techniques.len() as f32, w);
@@ -521,80 +607,76 @@ fn gauges(page: &mut Page, g: &Gauges, seen: &Seen, refused: Option<u64>, clock:
     let (x, y) = ((width - w) / 2.0, height - 92.0 * s);
     let share = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
     let blink = clock / 120 % 2 == 0;
-    page.rect(x - 10.0 * s, y - 8.0 * s, w + 20.0 * s, 62.0 * s, 9.0 * s, [10, 13, 22, 132]);
+    let theme = page.theme;
+    let empty = faint(WHITE, 50);
+    page.slab(x - 26.0 * s, y - 9.0 * s, w + 52.0 * s, 65.0 * s, 16.0 * s, 0.0, faint(INK, 168));
+    page.slab(x - 33.0 * s, y - 9.0 * s, 21.0 * s, 65.0 * s, 16.0 * s, 0.0, theme.accent);
     // Life.
-    page.rect(x, y, w, 7.0 * s, 3.5 * s, KI_NONE);
-    page.rect(x, y, w * share(g.life), 7.0 * s, 3.5 * s, if g.life < 0.25 { RED } else { GREEN });
+    page.gauge(x, y, w, 8.0 * s, 3.0 * s, share(g.life), empty, if g.life < 0.25 { WRONG } else { GREEN });
     // Ki, bar by bar.
     let lacks = refused.is_some_and(|ms| ms < 600 && ms / 100 % 2 == 0);
-    let gap = 4.0 * s;
+    let gap = 2.0 * s;
     let bar = (w - gap * (BARS - 1.0)) / BARS;
     let has = if g.free { BARS } else { share(t.energy / t.energy_most) * BARS };
     for i in 0..BARS as u32 {
         let (at, part) = (x + i as f32 * (bar + gap), (has - i as f32).clamp(0.0, 1.0));
-        page.rect(at, y + 12.0 * s, bar, 13.0 * s, 3.0 * s, if lacks { [255, 92, 84, 190] } else { KI_NONE });
-        let full = part >= 0.999;
-        let ink = if t.powered { if blink { GOLD } else { [255, 236, 170, 255] } } else if t.recharging && blink { KI_LIGHT } else if full { KI } else { [64, 168, 255, 150] };
-        page.rect(at, y + 12.0 * s, bar * part, 13.0 * s, 3.0 * s, ink);
+        let ink = if t.powered { if blink { GOLD } else { PAPER } } else if t.recharging && blink { PAPER } else if part >= 0.999 { theme.accent } else { faint(theme.accent, 160) };
+        page.gauge(at, y + 13.0 * s, bar, 14.0 * s, 5.0 * s, part, if lacks { faint(PAPER, 230) } else { empty }, ink);
     }
     // Under it: his stocks, another thing than the bars; his powered-up mode, filling or running out.
-    let y2 = y + 41.0 * s;
-    let side = 13.0 * s;
+    let y2 = y + 43.0 * s;
+    let side = 12.0 * s;
     let most = (t.stocks_most as u32).min(12);
     for i in 0..most {
-        let at = x + i as f32 * (side + 5.0 * s);
-        page.rect(at, y2 - side / 2.0, side, side, 3.0 * s, KI_NONE);
         let part = if g.free { 1.0 } else { (t.stocks - i as f32).clamp(0.0, 1.0) };
-        page.rect(at, y2 - side / 2.0, side * part, side, 3.0 * s, if part >= 0.999 { STOCK } else { [255, 146, 44, 120] });
+        page.gauge(x + i as f32 * (side + 5.0 * s), y2 - side / 2.0, side + 4.0 * s, side, 3.5 * s, part, empty, if part >= 0.999 { theme.light } else { faint(theme.light, 120) });
     }
     // After them those of another kind (substitutions), round, with their word; the strength of his guard under the bars.
-    let after = x + most as f32 * (side + 5.0 * s) + if most > 0 { 10.0 * s } else { 0.0 };
+    let after = x + most as f32 * (side + 5.0 * s) + if most > 0 { 12.0 * s } else { 0.0 };
     let spares = (t.spares_most as u32).min(8);
     for i in 0..spares {
         let at = after + i as f32 * (side + 5.0 * s);
-        page.rect(at, y2 - side / 2.0, side, side, side / 2.0, KI_NONE);
+        page.rect(at, y2 - side / 2.0, side, side, side / 2.0, empty);
         let part = if g.free { 1.0 } else { (t.spares - i as f32).clamp(0.0, 1.0) };
-        page.rect(at, y2 - side / 2.0 + side * (1.0 - part), side, side * part, side / 2.0 * part, if part >= 0.999 { WHITE } else { GREY });
+        page.rect(at, y2 - side / 2.0 + side * (1.0 - part), side, side * part, side / 2.0 * part, if part >= 0.999 { PAPER } else { SMOKE });
     }
     if t.guard_most > 0.0 && t.guard < t.guard_most {
         let left = share(t.guard / t.guard_most);
-        page.rect(x, y + 28.0 * s, w, 3.0 * s, 1.5 * s, KI_NONE);
-        page.rect(x, y + 28.0 * s, w * left, 3.0 * s, 1.5 * s, if left < 0.3 { RED } else { WHITE });
+        page.gauge(x, y + 30.0 * s, w, 3.0 * s, 1.0 * s, left, empty, if left < 0.3 { WRONG } else { PAPER });
     }
     // Who has no such mode has no gauge of it.
     let pw = if t.plain { 0.0 } else { 150.0 * s };
     let px = x + w - pw;
     if !t.plain {
-        page.rect(px, y2 - 2.5 * s, pw, 5.0 * s, 2.5 * s, KI_NONE);
-        page.rect(px, y2 - 2.5 * s, pw * share(t.power), 5.0 * s, 2.5 * s, GOLD);
+        page.gauge(px, y2 - 3.0 * s, pw, 6.0 * s, 2.0 * s, share(t.power), empty, GOLD);
     }
     let said = if t.powered { format!("MAX POWER {:.0}", t.power_s.ceil()) } else if t.recharging { gauge_name(&seen.words).to_owned() } else { String::new() };
-    page.text(px - 8.0 * s, y2, 14.0, Side::Right, &said, if t.powered { GOLD } else { KI_LIGHT });
+    page.cut(px - 10.0 * s, y2, 11.0, Side::Right, &said, if t.powered { GOLD } else { PAPER });
     if g.free {
-        page.endless(x + w + 18.0 * s, y + 18.5 * s, 14.0, KI_LIGHT);
+        page.endless(x + w + 30.0 * s, y + 20.0 * s, 14.0, PAPER);
     }
     // Over it: the one he is locked on to, his ultimate when it can be done.
-    let y3 = y - 19.0 * s;
+    let y3 = y - 24.0 * s;
     if let Some(metres) = seen.locked {
-        page.text(x, y3, 14.0, Side::Left, &format!("LOCKED ON  {metres:.0} M"), RED);
+        page.cut_over(x, y3, 12.0, Side::Left, &format!("LOCKED ON  {metres:.0} M"), WRONG);
     }
     if !seen.state.is_empty() {
-        page.text(x, if seen.locked.is_some() { y3 - 20.0 * s } else { y3 }, 14.0, Side::Left, &seen.state, KI_LIGHT);
+        page.cut_over(x, if seen.locked.is_some() { y3 - 20.0 * s } else { y3 }, 12.0, Side::Left, &seen.state, PAPER);
     }
     let mut y4 = y3 - 20.0 * s;
     for (left, what) in [(seen.boost_s, "POWER UP"), (seen.sense_s, "WILD SENSE")] {
         if left > 0.0 {
             // What waits until it serves has no count to show.
             let said = if left > 99.0 { format!("{what} READY") } else { format!("{what} {:.0}", left.ceil()) };
-            page.text(x + w, y4, 14.0, Side::Right, &said, GREEN);
+            page.cut_over(x + w, y4, 12.0, Side::Right, &said, GREEN);
             y4 -= 20.0 * s;
         }
     }
     if seen.combo > 1 {
-        page.text(x + w / 2.0, y3, 16.0, Side::Centre, &format!("{} HITS", seen.combo), WHITE);
+        page.cut_over(x + w / 2.0, y3 - 4.0 * s, 20.0, Side::Centre, &format!("{} HITS", seen.combo), PAPER);
     }
     if seen.techniques.iter().any(|t| t.kind == "ultimate" && t.why & !why::BUSY == 0) {
-        page.text(x + w, y3, 14.0, Side::Right, "ULTIMATE READY", GOLD);
+        page.cut_over(x + w, y3, 12.0, Side::Right, "ULTIMATE READY", GOLD);
     }
 }
 
@@ -631,6 +713,9 @@ fn told(st: &Shown, asked: bool, known: bool, now: u64) {
 
 /// The drawing for a picture of `width` by `height`, back to front; empty when nothing is to be seen.
 pub fn shapes(width: u32, height: u32) -> Vec<Shape> {
+    if crate::enabled() && crate::is_open() {
+        return crate::menu_shapes(width, height);
+    }
     let now = controls::clock();
     shown(|st| {
         if let Some(skin) = skin_seen() {
@@ -672,15 +757,16 @@ const LIFE_BAR: f32 = 10_000.0;
 fn clash(share: f32, clock: u64, width: u32, height: u32) -> Vec<Shape> {
     let (w0, h0) = (width as f32, height as f32);
     let s = (h0 / 1080.0).min(w0 / 1100.0).max(0.3) * place(2);
-    let mut page = Page { s, fade: 1.0, out: Vec::new() };
+    let mut page = Page { s, fade: 1.0, out: Vec::new(), theme: look::worn() };
     let (w, h) = (560.0 * s, 16.0 * s);
     let (x, y) = ((w0 - w) / 2.0, h0 * 0.74);
     let part = w * if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.5 };
-    page.rect(x - 12.0 * s, y - 34.0 * s, w + 24.0 * s, h + 46.0 * s, 9.0 * s, DARK);
-    page.text(w0 / 2.0, y - 17.0 * s, 18.0, Side::Centre, "PUSH!  PRESS THE BUTTONS OR TURN THE STICK", if clock / 160 % 2 == 0 { GOLD } else { WHITE });
-    page.rect(x, y, w, h, 5.0 * s, RED);
-    page.rect(x, y, part, h, 5.0 * s, KI_LIGHT);
-    page.rect(x + part - 4.0 * s, y - 5.0 * s, 8.0 * s, h + 10.0 * s, 3.0 * s, WHITE);
+    page.slab(x - 24.0 * s, y - 36.0 * s, w + 48.0 * s, h + 48.0 * s, 14.0 * s, 0.0, faint(INK, 200));
+    page.cut(w0 / 2.0, y - 18.0 * s, 14.0, Side::Centre, "PUSH!  PRESS THE BUTTONS OR TURN THE STICK", if clock / 160 % 2 == 0 { GOLD } else { WHITE });
+    let accent = page.theme.accent;
+    page.slab(x, y, w, h, 5.0 * s, 0.0, ASH);
+    page.slab(x, y, part, h, 5.0 * s, 0.0, accent);
+    page.slab(x + part - 8.0 * s, y - 5.0 * s, 14.0 * s, h + 10.0 * s, 7.0 * s, 0.0, PAPER);
     page.out
 }
 
@@ -688,24 +774,27 @@ fn clash(share: f32, clock: u64, width: u32, height: u32) -> Vec<Shape> {
 fn rival(r: &Rival, clock: u64, width: u32, height: u32) -> Vec<Shape> {
     let (w0, h0) = (width as f32, height as f32);
     let s = (h0 / 1080.0).min(w0 / 1100.0).max(0.3) * place(2);
-    let mut page = Page { s, fade: 1.0, out: Vec::new() };
+    let mut page = Page { s, fade: 1.0, out: Vec::new(), theme: look::worn() };
     let w = 520.0 * s;
     let (x, y) = ((w0 - w) / 2.0, 46.0 * s);
-    page.rect(x - 12.0 * s, y - 30.0 * s, w + 24.0 * s, 84.0 * s, 9.0 * s, [10, 13, 22, 150]);
-    page.text(x, y - 15.0 * s, 17.0, Side::Left, &r.name, if r.tank.powered { GOLD } else { WHITE });
-    page.text(x + w, y - 15.0 * s, 14.0, Side::Right, &format!("{:.0} M{}{}", r.metres, if r.state.is_empty() { "" } else { "  " }, r.state), KI_LIGHT);
+    page.theme = look::of(crate::fighters::FIGHTERS.iter().filter(|f| r.name.starts_with(f.name)).max_by_key(|f| f.name.len()).map_or("", |f| f.folder));
+    let theme = page.theme;
+    let empty = faint(WHITE, 50);
+    page.slab(x - 26.0 * s, y - 33.0 * s, w + 52.0 * s, 86.0 * s, 20.0 * s, 0.0, faint(INK, 178));
+    page.slab(x - 34.0 * s, y - 33.0 * s, 25.0 * s, 86.0 * s, 20.0 * s, 0.0, theme.accent);
+    page.cut(x, y - 16.0 * s, crate::letters::fit(&r.name, 15.0, 400.0), Side::Left, &r.name, if r.tank.powered { GOLD } else { PAPER });
+    page.cut(x + w, y - 16.0 * s, 11.0, Side::Right, &format!("{:.0} M{}{}", r.metres, if r.state.is_empty() { "" } else { "  " }, r.state), SMOKE);
     // Its life: the bar under way over the colour of the one behind it, then how many whole ones are left.
     let left = if r.life.is_finite() { r.life.max(0.0) } else { 0.0 };
     let whole = (left / LIFE_BAR).ceil().max(1.0) as u32 - 1;
     let part = (left - whole as f32 * LIFE_BAR) / LIFE_BAR.min(r.life_most.max(1.0));
     const SHADES: [Ink; 4] = [[236, 74, 52, 255], [255, 176, 48, 255], [92, 214, 112, 255], [64, 168, 255, 255]];
     let shade = |k: u32| SHADES[(k as usize).min(3)];
-    page.rect(x, y, w, 12.0 * s, 4.0 * s, if whole > 0 { let c = shade(whole - 1); [c[0] / 2, c[1] / 2, c[2] / 2, 255] } else { KI_NONE });
-    page.rect(x, y, w * part.clamp(0.0, 1.0), 12.0 * s, 4.0 * s, shade(whole));
+    page.gauge(x, y, w, 12.0 * s, 4.0 * s, part, if whole > 0 { let c = shade(whole - 1); [c[0] / 2, c[1] / 2, c[2] / 2, 255] } else { empty }, shade(whole));
     for k in 0..whole.min(11) {
-        page.rect(x + k as f32 * 13.0 * s, y + 17.0 * s, 10.0 * s, 6.0 * s, 2.0 * s, shade(k));
+        page.slab(x + k as f32 * 13.0 * s, y + 17.0 * s, 13.0 * s, 6.0 * s, 2.0 * s, 0.0, shade(k));
     }
-    page.text(x + w, y + 20.0 * s, 12.0, Side::Right, &format!("{left:.0}"), GREY);
+    page.text(x + w, y + 20.0 * s, 12.0, Side::Right, &format!("{left:.0}"), SMOKE);
     // Its ki by bars, its stocks, its powered-up mode.
     let t = &r.tank;
     let (y2, gap) = (y + 33.0 * s, 3.0 * s);
@@ -713,26 +802,24 @@ fn rival(r: &Rival, clock: u64, width: u32, height: u32) -> Vec<Shape> {
     let has = if t.energy_most > 0.0 { (t.energy / t.energy_most).clamp(0.0, 1.0) * BARS } else { 0.0 };
     for i in 0..BARS as u32 {
         let (at, part) = (x + i as f32 * (bar + gap), (has - i as f32).clamp(0.0, 1.0));
-        page.rect(at, y2, bar, 8.0 * s, 2.0 * s, KI_NONE);
-        page.rect(at, y2, bar * part, 8.0 * s, 2.0 * s, if t.powered { GOLD } else if t.recharging && clock / 120 % 2 == 0 { KI_LIGHT } else { KI });
+        page.gauge(at, y2, bar, 9.0 * s, 3.0 * s, part, empty, if t.powered { GOLD } else if t.recharging && clock / 120 % 2 == 0 { PAPER } else { theme.accent });
     }
     let side = 9.0 * s;
     for i in 0..(t.stocks_most as u32).min(12) {
         let at = x + w * 0.6 + 14.0 * s + i as f32 * (side + 3.5 * s);
-        page.rect(at, y2 - 0.5 * s, side, side, 2.0 * s, KI_NONE);
-        page.rect(at, y2 - 0.5 * s, side * (t.stocks - i as f32).clamp(0.0, 1.0), side, 2.0 * s, STOCK);
+        page.gauge(at, y2, side + 3.0 * s, side, 3.0 * s, (t.stocks - i as f32).clamp(0.0, 1.0), empty, theme.light);
     }
     let y3 = y + 68.0 * s;
     if r.his.0 > 1 {
-        page.text(x, y3, 17.0, Side::Left, &format!("{} HITS  {:.0}", r.his.0, r.his.1), GOLD);
+        page.cut_over(x, y3, 16.0, Side::Left, &format!("{} HITS  {:.0}", r.his.0, r.his.1), GOLD);
     }
     if r.its.0 > 1 {
-        page.text(x + w, y3, 17.0, Side::Right, &format!("{} HITS  {:.0}", r.its.0, r.its.1), RED);
+        page.cut_over(x + w, y3, 16.0, Side::Right, &format!("{} HITS  {:.0}", r.its.0, r.its.1), WRONG);
     }
     if let Some(won) = r.won {
-        let (line, ink) = if won { ("YOU WIN", GOLD) } else { ("YOU LOSE", RED) };
-        page.rect(w0 / 2.0 - 150.0 * s, h0 * 0.36 - 34.0 * s, 300.0 * s, 68.0 * s, 10.0 * s, DARK);
-        page.text(w0 / 2.0, h0 * 0.36, 40.0, Side::Centre, line, ink);
+        let (line, ink) = if won { ("YOU WIN", GOLD) } else { ("YOU LOSE", WRONG) };
+        page.slab(w0 / 2.0 - 190.0 * s, h0 * 0.36 - 42.0 * s, 380.0 * s, 84.0 * s, 24.0 * s, 0.0, faint(INK, 225));
+        page.cut(w0 / 2.0, h0 * 0.36, 48.0, Side::Centre, line, ink);
     }
     page.out
 }
@@ -749,7 +836,7 @@ fn scale(width: u32, height: u32) -> f32 {
 
 fn skin_drawing(skin: Skin, open: f32, signs: Signs, hinted: bool, width: u32, height: u32) -> Vec<Shape> {
     let size = (width as f32, height as f32);
-    let mut page = Page { s: scale(width, height), fade: 1.0 - open, out: Vec::new() };
+    let mut page = Page { s: scale(width, height), fade: 1.0 - open, out: Vec::new(), theme: look::worn() };
     if hinted && open < 1.0 {
         hint(&mut page, signs, size);
     }
@@ -764,14 +851,15 @@ fn skin_drawing(skin: Skin, open: f32, signs: Signs, hinted: bool, width: u32, h
 fn drawing(g: &Gauges, seen: &Seen, refused: Option<(u64, &str)>, open: f32, signs: Signs, hinted: bool, clock: u64, width: u32, height: u32) -> Vec<Shape> {
     let size = (width as f32, height as f32);
     let s = scale(width, height);
-    let mut page = Page { s, fade: 1.0, out: Vec::new() };
+    let mut page = Page { s, fade: 1.0, out: Vec::new(), theme: look::worn() };
     gauges(&mut page, g, seen, refused.filter(|r| r.1.contains(gauge_name(&seen.words))).map(|r| r.0), clock, size);
     if let Some((ms, line)) = refused.filter(|r| r.0 < SAID_MS && !r.1.is_empty()) {
         page.fade = ((SAID_MS - ms) as f32 / 400.0).min(1.0);
         let y = size.1 - 178.0 * s;
-        let w = (10.5 * line.len() as f32 + 34.0) * s;
-        page.rect((size.0 - w) / 2.0, y - 14.0 * s, w, 28.0 * s, 8.0 * s, DARK);
-        page.text(size.0 / 2.0, y, 17.0, Side::Centre, line, RED);
+        let w = crate::letters::width(line, 14.0 * s) + 50.0 * s;
+        page.slab((size.0 - w) / 2.0, y - 15.0 * s, w, 30.0 * s, 9.0 * s, 0.0, faint(INK, 225));
+        page.slab((size.0 - w) / 2.0, y - 15.0 * s, 15.0 * s, 30.0 * s, 9.0 * s, 0.0, WRONG);
+        page.cut(size.0 / 2.0 + 4.0 * s, y, 14.0, Side::Centre, line, PAPER);
     }
     if hinted && open < 1.0 {
         page.fade = 1.0 - open;
@@ -878,6 +966,12 @@ pub fn sample_of(width: u32, height: u32, signs: Option<&str>, free: bool, of: O
     drawing(&Gauges { life: 0.8, tank, free }, &seen, Some(note).filter(|n| !n.1.is_empty()), open, signs, true, 0, width, height)
 }
 
+/// The gauges of the one he fights, off the game.
+pub fn sample_rival(width: u32, height: u32, name: &str) -> Vec<Shape> {
+    let tank = Tank { energy: 60_000.0, energy_most: 100_000.0, stocks: 2.5, stocks_most: 5.0, ..Default::default() };
+    rival(&Rival { name: name.into(), life: 25_000.0, life_most: 40_000.0, tank, state: "GUARD".into(), metres: 12.0, his: (14, 5_230.0), its: (3, 900.0), won: None, words: Default::default() }, 0, width, height)
+}
+
 /// GOJO's panel or SUKUNA's (`open` 1), or only the few words of before it (0), off the game.
 pub fn sample_skin(width: u32, height: u32, signs: Option<&str>, skin: Skin, open: f32) -> Vec<Shape> {
     let signs = match signs {
@@ -896,6 +990,13 @@ mod tests {
         all.iter().filter_map(|s| if let Shape::Text { text, .. } = s { Some(text.as_str()) } else { None }).collect()
     }
 
+    fn place_of(s: &Shape) -> Option<[f32; 4]> {
+        match s {
+            Shape::Box { at, .. } | Shape::Cross { at, .. } | Shape::Triangle { at, .. } | Shape::Slab { at, .. } | Shape::Dots { at, .. } | Shape::Arrow { at, .. } | Shape::Tick { at, .. } => Some(*at),
+            Shape::Text { .. } => None,
+        }
+    }
+
     /// Closed: the few words, and nothing else of the panel. Held: everything each can do, in the picture, no gauge.
     #[test]
     fn gojo_s_and_sukuna_s_panels_say_every_technique_of_theirs() {
@@ -911,7 +1012,7 @@ mod tests {
                     }
                     assert!(!texts(&all).contains(&hint));
                     for s in &all {
-                        let Shape::Box { at, .. } = s else { continue };
+                        let Some(at) = place_of(&s) else { continue };
                         assert!(at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= w as f32 + 0.5 && at[1] + at[3] <= h as f32 + 0.5, "{w}x{h}: {at:?}");
                     }
                 }
@@ -936,7 +1037,7 @@ mod tests {
             for (signs, free) in [(None, false), (Some("xbox"), true), (Some("keyboard"), false)] {
                 let all = sample(w, h, signs, free);
                 for s in &all {
-                    let (Shape::Box { at, .. } | Shape::Cross { at, .. } | Shape::Triangle { at, .. }) = s else { continue };
+                    let Some(at) = place_of(s) else { continue };
                     assert!(at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= w as f32 + 0.5 && at[1] + at[3] <= h as f32 + 0.5, "{w}x{h}: {s:?}");
                 }
                 let texts: Vec<&str> = all.iter().filter_map(|s| if let Shape::Text { text, .. } = s { Some(text.as_str()) } else { None }).collect();
@@ -959,12 +1060,12 @@ mod tests {
         for (w, h) in [(640u32, 360u32), (1920, 1080), (3440, 1440)] {
             for life in [0.0, 1.0, 10_000.0, 25_000.0, 40_000.0, f32::NAN] {
                 for s in rival(&of(life, (life == 0.0).then_some(true)), 0, w, h) {
-                    let Shape::Box { at, .. } = s else { continue };
+                    let Some(at) = place_of(&s) else { continue };
                     assert!(at.iter().all(|v| v.is_finite()) && at[0] >= 0.0 && at[1] >= 0.0 && at[0] + at[2] <= w as f32 + 0.5 && at[1] + at[3] <= h as f32 + 0.5, "{w}x{h} {life}: {at:?}");
                 }
             }
         }
-        let squares = |life| rival(&of(life, None), 0, 1920, 1080).iter().filter(|s| matches!(s, Shape::Box { at, .. } if (at[2] - 10.0).abs() < 0.01 && (at[3] - 6.0).abs() < 0.01)).count();
+        let squares = |life| rival(&of(life, None), 0, 1920, 1080).iter().filter(|s| matches!(s, Shape::Slab { at, .. } if (at[2] - 13.0).abs() < 0.01 && (at[3] - 6.0).abs() < 0.01)).count();
         assert_eq!([40_000.0, 25_000.0, 10_000.0, 500.0].map(squares), [3, 2, 0, 0]);
     }
 
