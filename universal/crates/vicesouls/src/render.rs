@@ -131,6 +131,18 @@ pub fn picture_barrier(resource: &ID3D12Resource, to_target: bool) -> D3D12_TEXT
     }
 }
 
+/// The depth plane of a depth texture taken from the layout the upscaler is handed it in to the one it is written in, and
+/// back (`crate::deep`).
+pub fn depth_barrier(resource: &ID3D12Resource, to_write: bool) -> D3D12_TEXTURE_BARRIER {
+    let (sync, access, layout) = (
+        [D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_SYNC_DEPTH_STENCIL],
+        [D3D12_BARRIER_ACCESS_COMMON, D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE],
+        [LAYOUT_PICTURE, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE],
+    );
+    let (a, b) = if to_write { (0, 1) } else { (1, 0) };
+    D3D12_TEXTURE_BARRIER { SyncBefore: sync[a], SyncAfter: sync[b], AccessBefore: access[a], AccessAfter: access[b], LayoutBefore: layout[a], LayoutAfter: layout[b], ..picture_barrier(resource, to_write) }
+}
+
 /// What one draw needs from the upscaler's call.
 pub struct Frame<'a> {
     pub picture: &'a ID3D12Resource,

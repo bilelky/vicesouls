@@ -207,7 +207,9 @@ impl Studio {
             let (mut cpu, mut card) = (Vec::new(), Vec::new());
             for _ in 0..24 {
                 self.gpu.clear_colour(&self.picture, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.2, 0.2, 0.2, 1.0]);
-                self.gpu.clear_depth(&self.depth, &[(0, 0, N as i32, N as i32, 0.0)]);
+                // A ground under them: the shadows and the lamps fall on it.
+                let ground: Vec<_> = (0..N as i32).map(|y| (0, y, N as i32, y + 1, (0.05 * (y as f32 / SIZE[1] as f32 * 2.0 - 1.0)).clamp(0.0, 1.0))).collect();
+                self.gpu.clear_depth(&self.depth, &ground);
                 for (r, from) in [(&self.picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&self.motion, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&self.depth, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)] {
                     self.gpu.to_layout(r, from, D3D12_BARRIER_LAYOUT_GENERIC_READ);
                 }
@@ -330,6 +332,13 @@ fn duel() {
         let (x, y) = stick.split_once(',').expect("x,y");
         (at, blows.parse().expect("blows"), x.parse().expect("x"), y.parse().expect("y"), strike)
     }).collect();
+    // His steps aside: `<second>:<stick x>,<stick y> ...` (L2 + X with the stick that way).
+    let dodges = std::env::var("VICESOULS_DUEL_DODGES").unwrap_or_default();
+    let dodges: Vec<(u32, f32, f32)> = dodges.split_whitespace().map(|w| {
+        let (t, stick) = w.split_once(':').expect("second:x,y");
+        let (x, y) = stick.split_once(',').expect("x,y");
+        ((t.parse::<f32>().expect("a second") * 60.0) as u32, x.parse().expect("x"), y.parse().expect("y"))
+    }).collect();
     let (mut row, mut struck, mut last) = (None, 0, String::new());
     for n in 0..((from + seconds) * 60.0) as u32 {
         use larp_modmenu::{controls, features, remote};
@@ -355,6 +364,14 @@ fn duel() {
                 features::noclip_sticks_in(x, y, 0.0);
                 controls::press(if strike { remote::STRIKE } else { remote::KI });
             }
+        }
+        if let Some(d) = dodges.iter().find(|d| (d.0..d.0 + 8).contains(&n)) {
+            features::noclip_sticks_in(d.1, d.2, 0.0);
+            if n == d.0 + 2 {
+                controls::press(remote::DODGE);
+            }
+        } else if dodges.iter().any(|d| d.0 + 8 == n) {
+            features::noclip_sticks_in(0.0, 0.0, 0.0);
         }
         for a in asks.iter().filter(|a| a.0 == n) {
             *if a.2 { &arena::ITS_ASK } else { &arena::ASKED }.lock().unwrap() = Some(a.1);
@@ -407,6 +424,9 @@ fn duel() {
             if let Ok(many) = std::env::var("VICESOULS_DUEL_BODIES") {
                 for k in many.split_whitespace().map(|k| k.parse::<usize>().expect("how many")) {
                     let mut more = scene.clone();
+                    // As many lamps as an attack has at its brightest.
+                    let at = scene.puppets[0].1[0];
+                    more.lights = (0..larp_modmenu::vfx::LIGHTS).map(|i| [at[0] + i as f32 * 0.5 - 2.0, at[1], at[2], 0.4, 2.0, 1.0, 0.4, 0.0]).collect();
                     let (one, how) = (scene.puppets[0], scene.puppets_turned.first().cloned().flatten());
                     for i in 0..k {
                         let mut b = one;
@@ -589,6 +609,8 @@ fn film() {
             near: 0.15,
             skeletons: vec![joints],
             turned: vec![turned],
+            // The place's own (`PLACE`).
+            sun: [0.488, -0.390, 0.781, f32::from(u8::from(!night))],
             ..Default::default()
         };
         let view: View = scene.view();

@@ -1,5 +1,24 @@
 # Changes
 
+## 1.9.0
+
+Private. With pictures of every form: [patch notes](patch-notes/1.9.0/README.md).
+
+- Three new fighters. Naruto Uzumaki, Naruto Hokage and Sasuke Uchiha, with all thirteen forms of the patch notes.
+- Custom Battle. All three can also be picked as your opponent, in any of their forms.
+- Normal camera on every technique. The new fighters never cut to a cinematic shot, ultimates included.
+- Better integration. Characters are now part of the game's own depth, so they blend into the scene with upscaling and frame generation on.
+- Flickering fixed. Characters no longer flicker or lose body parts.
+- Feet stay visible. Feet and capes no longer disappear when a move dips just below the ground.
+- Ground shadows. Every character casts a shadow that follows the game's sun, wings and tails included.
+- Attacks light the scene. Fire, lightning and energy balls from the new fighters light the ground and the characters around them.
+- Brighter effects. The heart of their attacks shines more, without washing out the screen.
+- Explosions repaired. They fade into the ground instead of being cut off in a straight line.
+- Colors repaired. Naruto Hokage's Bijudama has its orange chakra back instead of a green glow.
+- New launcher. It is now a fighter select screen, with a portrait for every character and form.
+- New in-game menus. The L2 panel and the L3 + R3 menu are redrawn to match the launcher.
+- Smaller L3 + R3 menu. You can still resize it in SETTINGS, MENU SIZE.
+
 ## 1.8.0
 
 - JOTARO KUJO and DIO, for everyone, each with his Stand.

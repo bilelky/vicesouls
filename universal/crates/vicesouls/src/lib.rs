@@ -20,6 +20,7 @@ mod hud;
 mod log;
 mod natives;
 
+mod deep;
 mod fsr;
 mod ngx;
 mod pad;
@@ -28,6 +29,8 @@ mod probe;
 mod render;
 mod runtime;
 mod scene;
+mod lamps;
+mod shade;
 #[cfg(test)]
 mod testgpu;
 mod vise;

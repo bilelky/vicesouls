@@ -23,7 +23,7 @@ VISE: https://github.com/letilav0/VISE at 26157f7, with CMake and `-DVISE_BUILD_
 The launcher, with the compiler every Windows has:
 
 ```powershell
-C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+ /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /out:vicesouls.exe launcher\vicesouls.cs
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+ '/lib:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF' '/reference:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll' '/reference:System.Web.Extensions.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll' /out:vicesouls.exe 'launcher\*.cs'
 ```
 
 ## Where things are

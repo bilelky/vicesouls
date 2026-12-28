@@ -4,8 +4,12 @@
 //
 // Build (any Windows 10/11, no SDK needed):
 //   C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:winexe /optimize+
-//     /reference:System.Web.Extensions.dll /reference:System.IO.Compression.dll
-//     /reference:System.IO.Compression.FileSystem.dll /out:vicesouls.exe vicesouls.cs
+//     /lib:C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF
+//     /reference:PresentationFramework.dll,PresentationCore.dll,WindowsBase.dll,System.Xaml.dll
+//     /reference:System.Web.Extensions.dll,System.IO.Compression.dll,System.IO.Compression.FileSystem.dll
+//     /out:vicesouls.exe *.cs
+// The window is in window.cs (WPF, part of Windows), what it is drawn with in art.cs and type.cs, each character's
+// colours in themes.cs; this file is all the rest.
 //
 // What it does, nothing more:
 //  - copies the vicesouls build (builds\vodka\vodka-vicesouls.exe or builds\darner\darner-vicesouls.exe, beside this
@@ -142,57 +146,63 @@ static class Program
         }
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        // --shot <dir>: draw the window and the options into main.png and options.png (checking the layout).
-        if (args.Length == 2 && args[0] == "--shot")
+        // --shot <dir> [width height scale [name,name...]]: the window drawn into pictures without being shown: main.png, each character, each
+        // of his outfits (<name>-<outfit>.png), an installation under way, the button under the mouse, the options; or those named.
+        if ((args.Length == 2 || args.Length == 5 || args.Length == 6) && args[0] == "--shot")
         {
             Settings.Quiet = true;
-            using (var w = new MainWindow())
+            Directory.CreateDirectory(args[1]);
+            double wide = 1200, high = 750, scale = 1;
+            if (args.Length >= 5)
             {
-                w.Show();
-                Application.DoEvents();
-                // With VICESOULS_UPDATE_URL: the update banner drawn too (read at once, not in the background).
-                if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VICESOULS_UPDATE_URL")))
-                {
-                    string error;
-                    var r = Updater.Latest(out error);
-                    if (r != null) w.ShowUpdate(r);
-                    Application.DoEvents();
-                }
-                Shot(w, Path.Combine(args[1], "main.png"));
-                // Each character's side, when the package has him.
-                foreach (var c in Characters.All())
-                {
-                    var his = w.Controls.Find(c.Folder, true).OfType<Button>().FirstOrDefault(b => b.Visible);
-                    if (his == null) continue;
-                    his.PerformClick();
-                    Application.DoEvents();
-                    Shot(w, Path.Combine(args[1], c.Folder + ".png"));
-                }
-                using (var o = new OptionsDialog(w.Current))
-                {
-                    o.Show();
-                    Application.DoEvents();
-                    Shot(o, Path.Combine(args[1], "options.png"));
-                }
+                var plain = System.Globalization.CultureInfo.InvariantCulture;
+                wide = double.Parse(args[2], plain);
+                high = double.Parse(args[3], plain);
+                scale = double.Parse(args[4], plain);
             }
+            var w = new MainWindow(true);
+            var only = args.Length == 6 ? args[5].Split(',') : null;
+            Action<string> shot = name => w.Picture(wide, high, scale, only == null || only.Contains(name) ? Path.Combine(args[1], name + ".png") : null);
+            // With VICESOULS_UPDATE_URL: the update banner drawn too (read at once, not in the background).
+            if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("VICESOULS_UPDATE_URL")))
+            {
+                string error;
+                var r = Updater.Latest(out error);
+                if (r != null) w.ShowUpdate(r);
+            }
+            shot("main");
+            w.Pretend(63, false);
+            shot("installing");
+            w.Pretend(-1, true);
+            shot("hover");
+            w.Pretend(-1, false);
+            for (int i = 0; i < w.Shown_.Count; i++)
+            {
+                w.Pick(i);
+                shot(w.Shown_[i].Folder);
+                for (int k = 1; w.Outfit(k); k++) shot(w.Shown_[i].Folder + "-" + (k + 1));
+            }
+            var o = new OptionsDialog(w.Current);
+            o.Picture(660, OptionsDialog.Tall, scale, Path.Combine(args[1], "options.png"));
+            Ask.Picture(scale, Path.Combine(args[1], "question.png"));
             return 0;
         }
-        Application.ThreadException += (o, e) =>
+        // --try <dir>: the window's movements and choices checked by itself, out of the screen (MainWindow.Try).
+        if (args.Length == 2 && args[0] == "--try")
+        {
+            Directory.CreateDirectory(args[1]);
+            File.WriteAllText(Path.Combine(args[1], "try.txt"), new MainWindow().Try(args[1]), new UTF8Encoding(false));
+            return 0;
+        }
+        var app = new System.Windows.Application { ShutdownMode = System.Windows.ShutdownMode.OnMainWindowClose };
+        app.DispatcherUnhandledException += (o, e) =>
         {
             string f = Note("in the window", e.Exception);
+            e.Handled = true;
             MessageBox.Show("Something went wrong: " + e.Exception.Message + (f != null ? "\r\n\r\nThe details are in " + f : ""), "vicesouls", MessageBoxButtons.OK, MessageBoxIcon.Error);
         };
-        Application.Run(new MainWindow());
+        app.Run(new MainWindow());
         return 0;
-    }
-
-    static void Shot(Form f, string file)
-    {
-        using (var bmp = new Bitmap(f.Width, f.Height))
-        {
-            f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height));
-            bmp.Save(file, System.Drawing.Imaging.ImageFormat.Png);
-        }
     }
 }
 
@@ -228,6 +238,8 @@ class Settings
     /// The latest release looked for when the window opens (update_check=0: never).
     public bool UpdateCheck = true;
 
+    /// The player's own package, never published: the marker the game's menu reads too (characters.rs, drafts).
+    public static bool Local { get { return File.Exists(Path.Combine(Here, "builds", "universal", "DEV-ONLY-NEVER-PUBLISH.txt")); } }
     public static string Here { get { return AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'); } }
     static string File_ { get { return Path.Combine(Here, "vicesouls.ini"); } }
     /// The settings file of the launcher before its name (GojoLauncher, v1.1.0): read when vicesouls.ini is not there yet.
@@ -392,25 +404,6 @@ static class Files
         return null;
     }
 
-    /// A look's preview: `previews\<name>.png` of the character's folder (v1.6.1), else the old `models\<name>.png`; read
-    /// into memory, the file left free (Image.FromFile kept it open: v1.5.0 and v1.6.0 could not update over it).
-    public static Image Preview(string characterDir, string vmdl)
-    {
-        string name = Path.GetFileNameWithoutExtension(vmdl) + ".png";
-        foreach (var png in new[] { Path.Combine(characterDir, "previews", name), Path.Combine(characterDir, "models", name) })
-        {
-            if (!File.Exists(png)) continue;
-            try
-            {
-                using (var ms = new MemoryStream(File.ReadAllBytes(png)))
-                using (var img = Image.FromStream(ms))
-                    return new Bitmap(img);
-            }
-            catch { }
-        }
-        return null;
-    }
-
     public static string Sha256(string path)
     {
         using (var sha = SHA256.Create())
@@ -434,10 +427,14 @@ class Character
     public string Folder, Name, Pick, Info;
     /// Still being made: never the one picked by itself.
     public bool Draft;
-    /// His models' names and what to write under their previews.
+    /// His models' names and what to call them (GOJO: those he cannot start with, after Files.Looks). One is shown when its
+    /// picture is there: characters\<folder>\portraits, else previews.
     public string[][] Shots;
 
     public string Dir { get { return Path.Combine(Settings.Here, "characters", Folder); } }
+    /// Offered in the window: those that are ready; in the local package (Settings.Local), those not published too, but for
+    /// SUKUNA (CURSED CLASH MOD), there for SUKUNA's attacks alone.
+    public bool Offered { get { return There && (!Draft || Settings.Local && Folder != "sukunatest"); } }
     public bool There { get { return Directory.Exists(Path.Combine(Dir, "models")); } }
 }
 
@@ -458,32 +455,91 @@ static class Characters
         const string alone = "In the game, F4 opens his menu: powers, keys, CUSTOM BATTLE.\r\n";
         return new List<Character>
         {
-            new Character { Folder = "gojo", Name = "GOJO SATORU", Shots = new string[0][],
-                Pick = "Click a look to start with it (LOOK in his menu switches in game)",
+            new Character { Folder = "gojo", Name = "GOJO SATORU", Shots = new[]
+                {
+                    new[] { "gojo-jjk", "Cursed Clash" },
+                    new[] { "gojo-jjk-yeux", "Cursed Clash, eyes" },
+                },
+                Pick = "He starts with this look (LOOK in his menu switches in game)",
                 Info = alone + "{LEFT} Blue   X Red   C Hollow Purple   V Teleport   F2 Infinity   (Shift and Ctrl: the stronger ones)" },
             new Character { Folder = "sukuna", Name = "RYOMEN SUKUNA",
-                Shots = new[] { new[] { "sukuna", "Uniform" }, new[] { "sukuna-bare", "Shirt torn" }, new[] { "sukuna-jjk", "Kimono (CC)" }, new[] { "sukuna-jjk-heian", "Heian (CC)" } },
+                Shots = new[]
+                {
+                    new[] { "sukuna", "Uniform" },
+                    new[] { "sukuna-bare", "Shirt torn" },
+                    new[] { "sukuna-megumi-black", "Megumi, black" },
+                    new[] { "sukuna-megumi-white", "Megumi, white" },
+                    new[] { "sukuna-jjk", "Base kimono" },
+                    new[] { "sukuna-jjk-heian", "Heian" },
+                },
                 Pick = "His looks: LOOK in his menu picks one",
                 Info = alone + "{LEFT} Dismantle   X Cleave   C Open (Fuga)   Shift+C Malevolent Shrine   V Teleport   Ctrl+Shift+X Dash" },
             new Character { Folder = "goku", Name = "SON GOKU",
-                Shots = new[] { new[] { "goku", "Base" }, new[] { "goku-ssj", "Super Saiyan" }, new[] { "goku-blue", "Blue" }, new[] { "goku-mui", "Ultra Instinct" } },
+                Shots = new[]
+                {
+                    new[] { "goku", "Base" },
+                    new[] { "goku-ssj", "Super Saiyan" },
+                    new[] { "goku-ssj2", "Super Saiyan 2" },
+                    new[] { "goku-ssj3", "Super Saiyan 3" },
+                    new[] { "goku-ssj4", "Super Saiyan 4" },
+                    new[] { "goku-god", "Super Saiyan God" },
+                    new[] { "goku-blue", "Super Saiyan Blue" },
+                    new[] { "goku-ui", "Ultra Instinct Sign" },
+                    new[] { "goku-mui", "Mastered Ultra Instinct" },
+                },
                 Pick = "His forms: his menu, or TRANSFORM in game, picks one",
                 Info = alone + "V Combo   {LEFT} Ki Blast   1 to 5 Techniques   Shift+C Transform   Shift+V Flight   B Recharge" },
             new Character { Folder = "vegeta", Name = "VEGETA",
-                Shots = new[] { new[] { "vegeta", "Base" }, new[] { "vegeta-ssj", "Super Saiyan" }, new[] { "vegeta-evo", "Blue Evolution" }, new[] { "vegeta-ego", "Ultra Ego" } },
+                Shots = new[]
+                {
+                    new[] { "vegeta", "Base" },
+                    new[] { "vegeta-ssj", "Super Saiyan" },
+                    new[] { "vegeta-ssj2", "Super Saiyan 2" },
+                    new[] { "vegeta-god", "Super Saiyan God" },
+                    new[] { "vegeta-blue", "Super Saiyan Blue" },
+                    new[] { "vegeta-evo", "Blue Evolution" },
+                    new[] { "vegeta-ego", "Ultra Ego" },
+                },
                 Pick = "His forms: his menu, or TRANSFORM in game, picks one",
                 Info = alone + "V Combo   {LEFT} Ki Blast   1 to 5 Techniques   Shift+C Transform   Shift+V Flight   B Recharge" },
             new Character { Folder = "jotaro", Name = "JOTARO KUJO",
-                Shots = new[] { new[] { "jotaro", "Stardust Crusaders" }, new[] { "jotaro-2", "Sand, with a scarf" }, new[] { "jotaro-3", "Violet" }, new[] { "jotaro-6", "Without his coat" } },
+                Shots = new[]
+                {
+                    new[] { "jotaro", "Stardust Crusaders" },
+                    new[] { "jotaro-2", "Sand, with a scarf" },
+                    new[] { "jotaro-3", "Violet" },
+                    new[] { "jotaro-4", "Green" },
+                    new[] { "jotaro-5", "Brown, gold chains" },
+                    new[] { "jotaro-6", "Without his coat" },
+                    new[] { "jotaro-7", "Magenta" },
+                },
                 Pick = "His looks: his menu, or the TRANSFORM key in game, picks one",
                 Info = alone + "V Combo   1 to 4 Techniques   5 Star Platinum   Shift+C Look   Shift+V Flight   B Recharge" },
             new Character { Folder = "dio", Name = "DIO",
-                Shots = new[] { new[] { "dio", "Stardust Crusaders" }, new[] { "dio-4", "With a red cape" }, new[] { "dio-3", "Purple feathers" }, new[] { "dio-7", "Dark blue straps" } },
+                Shots = new[]
+                {
+                    new[] { "dio", "Stardust Crusaders" },
+                    new[] { "dio-2", "Sleeveless" },
+                    new[] { "dio-3", "Purple, with feathers" },
+                    new[] { "dio-4", "With a red cape" },
+                    new[] { "dio-5", "Bare chest, in shadow" },
+                    new[] { "dio-6", "Pink tunic, in shadow" },
+                    new[] { "dio-7", "Dark blue straps" },
+                    new[] { "dio-8", "Orange cloth, in shadow" },
+                    new[] { "dio-9", "Sleeveless, hair down" },
+                },
                 Pick = "His looks: his menu, or the TRANSFORM key in game, picks one",
                 Info = alone + "V Combo   1 to 4 Techniques   5 The World   Shift+C Look   Shift+V Flight   B Recharge" },
             // (He does not fly: it is not offered. His techniques are those of the form he is in.)
             new Character { Folder = "naruto", Draft = true, Name = "NARUTO UZUMAKI",
-                Shots = new[] { new[] { "naruto", "Shippuden" }, new[] { "narutosage", "Sage Mode" }, new[] { "narutokurama", "Kurama Mode" }, new[] { "narutosix", "Six Paths" } },
+                Shots = new[]
+                {
+                    new[] { "naruto", "Shippuden" },
+                    new[] { "narutosage", "Sage Mode" },
+                    new[] { "narutokurama", "Kurama Mode" },
+                    new[] { "narutosix", "Six Paths Sage Mode" },
+                    new[] { "narutofox", "Six Paths Kurama" },
+                },
                 Pick = "His forms: his menu, or TRANSFORM in game, picks one",
                 Info = alone + "V Combo   1 to 5 Techniques (Rasengan, Rasenshuriken...)   Shift+C Transform   B Recharge" },
             new Character { Folder = "hokage", Draft = true, Name = "NARUTO HOKAGE",
@@ -493,7 +549,14 @@ static class Characters
             // (In the order the player chose, 18/12: SHIPPUDEN first (his white shirt, in place of the Eternal Mangekyo since 19/12), his
             // perfect Susanoo last.)
             new Character { Folder = "sasuke", Draft = true, Name = "SASUKE UCHIHA",
-                Shots = new[] { new[] { "sasuke", "Shippuden" }, new[] { "sasukewings", "Wings" }, new[] { "sasukerinnegan", "Rinnegan" }, new[] { "sasukeadult", "The Cape" }, new[] { "sasukesusanoo", "Susanoo" } },
+                Shots = new[]
+                {
+                    new[] { "sasuke", "Shippuden" },
+                    new[] { "sasukewings", "Cursed Seal, wings" },
+                    new[] { "sasukerinnegan", "Rinnegan" },
+                    new[] { "sasukeadult", "The Cape" },
+                    new[] { "sasukesusanoo", "Perfect Susanoo" },
+                },
                 Pick = "His forms: his menu, or TRANSFORM in game, picks one",
                 Info = alone + "V Combo   1 to 5 Techniques (Chidori, Amaterasu, Kagutsuchi...)   Shift+C Transform   B Recharge" },
             // SUKUNA as Jujutsu Kaisen Cursed Clash moves him (the player, 19/12): its story mode's moveset, its two looks of SUKUNA.
@@ -1300,12 +1363,11 @@ static class Picker
     }
 }
 
-/// The window: the characters on the left (GOJO SATORU; more later), INSTALL or PLAY on the right.
 /// The releases of bilelky/vicesouls on GitHub: the latest one read, and installed over this folder on request.
 static class Updater
 {
     /// This launcher's version: the tag of the release it is part of (to be raised with every release).
-    public const string Version = "1.8.0";
+    public const string Version = "1.9.0";
     const string Api = "https://api.github.com/repos/bilelky/vicesouls/releases/latest";
 
     public class Release
@@ -1486,573 +1548,5 @@ static class Updater
             if (File.Exists(old)) File.Delete(old);
         }
         catch { }
-    }
-}
-
-class MainWindow : Form
-{
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    static extern uint MapVirtualKey(uint code, uint kind);
-
-    /// Z on a QWERTY keyboard, W on an AZERTY one, Y on a QWERTZ one (scan code 0x2C).
-    static string LeftOfX()
-    {
-        uint k = MapVirtualKey(0x2C, 1);
-        return k >= 'A' && k <= 'Z' && k != 'X' && k != 'C' && k != 'V' ? ((char)k).ToString() : "Z";
-    }
-
-    public static readonly Color Bg = Color.FromArgb(14, 14, 20), Card = Color.FromArgb(26, 26, 38), Fg = Color.FromArgb(238, 238, 248),
-        Dim = Color.FromArgb(150, 150, 172), Accent = Color.FromArgb(110, 165, 255), Red = Color.FromArgb(255, 95, 85), Good = Color.FromArgb(120, 220, 140);
-
-    readonly Settings s = Settings.Load();
-    readonly Build build = Files.PackageBuild();
-    readonly Button big = new Button(), options = new Button(), uninstall = new Button();
-    readonly ProgressBar bar = new ProgressBar();
-    readonly Label step = new Label(), info = new Label();
-    // The list's title and the words under it: they say whether the game's menu has all of them or the one picked (Refresh_).
-    Label listHead, listHint;
-    int listCount;
-    readonly List<Panel> lookFrames = new List<Panel>();
-    readonly List<string> lookKeys = new List<string>();
-    bool busy, updateShown;
-
-    public Settings Current { get { return s; } }
-
-    public MainWindow()
-    {
-        Text = "vicesouls";
-        ClientSize = new Size(820, 620);
-        FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Bg;
-        ForeColor = Fg;
-        Font = new Font("Segoe UI", 10f);
-        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-        s.Build = build;
-
-        var title = new Label { Text = "vicesouls", Font = new Font("Segoe UI", 20f, FontStyle.Bold), ForeColor = Accent };
-        title.SetBounds(24, 14, 400, 40);
-        var sub = new Label { Text = "for " + (build == Build.Darner ? "Darner v2026.12.04.01" : Files.UseUniversal(s) ? "your own Vodka or larp (universal, VISE plugin)" : "Vodka v0.4.15 (and larp)") + "  ·  offline, single player",
-            ForeColor = Dim, Font = new Font("Segoe UI", 9.5f) };
-        sub.SetBounds(27, 54, 500, 20);
-        Controls.AddRange(new Control[] { title, sub });
-        // Bottom right: the author and this launcher's version (the player, 11/12: to see that an update took).
-        var credit = new Label { Text = "@kyoda   v" + Updater.Version, ForeColor = Dim, Font = new Font("Segoe UI", 8.5f), TextAlign = ContentAlignment.MiddleRight };
-        credit.SetBounds(ClientSize.Width - 224, ClientSize.Height - 22, 210, 18);
-        Controls.Add(credit);
-
-        // Characters.
-        var list = new Panel { BackColor = Card };
-        list.SetBounds(24, 88, 230, 508);
-        Controls.Add(list);
-        var head = listHead = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-        head.SetBounds(14, 10, 210, 20);
-        list.Controls.Add(head);
-        // Every character installed (`characters\\<name>\\models`), each apart from the others.
-        // Not those not ready yet (Draft): SUKUNA (CURSED CLASH MOD) is there for SUKUNA's attacks alone (1.8.0).
-        var shown = Characters.All().Where(c => c.There && !c.Draft).ToList();
-        var buttons = new List<Button>();
-        // From seven on they stand closer: no scroll bar.
-        int y = 36, row = Math.Min(54, Math.Max(40, 360 / Math.Max(1, shown.Count)));
-        foreach (var c in shown)
-        {
-            var button = new Button { Name = c.Folder, Text = c.Name, FlatStyle = FlatStyle.Flat, BackColor = Card, ForeColor = Dim,
-                Font = new Font("Segoe UI", 12f, FontStyle.Bold), TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
-            button.FlatAppearance.BorderSize = 0;
-            button.SetBounds(10, y, 210, row - 6);
-            button.Padding = new Padding(10, 0, 0, 0);
-            list.Controls.Add(button);
-            buttons.Add(button);
-            y += row;
-        }
-        var soon = listHint = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 9f) };
-        listCount = shown.Count;
-        soon.SetBounds(14, y + 8, 200, 100);
-        list.Controls.Add(soon);
-        list.AutoScroll = true;
-
-        // GOJO: his looks side by side, from the front; a click picks the one he starts with.
-        var right = new Panel { BackColor = Card };
-        right.SetBounds(270, 88, 526, 508);
-        Controls.Add(right);
-        var name = new Label { Font = new Font("Segoe UI", 18f, FontStyle.Bold), ForeColor = Fg };
-        name.SetBounds(14, 10, 300, 36);
-        right.Controls.Add(name);
-        var pick = new Label { ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) };
-        pick.SetBounds(16, 46, 494, 18);
-        right.Controls.Add(pick);
-        int x = 16;
-        for (int i = 0; i < Files.Looks.GetLength(0); i++)
-        {
-            string key = Files.Looks[i, 0], label = Files.Looks[i, 2];
-            string vmdl = Path.Combine(Files.ModDir, "models", Files.Looks[i, 1]);
-            if (!File.Exists(vmdl)) continue;
-            var frame = new Panel { BackColor = Card, Cursor = Cursors.Hand };
-            frame.SetBounds(x, 68, 118, 226);
-            var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Cursor = Cursors.Hand };
-            pic.SetBounds(3, 3, 112, 196);
-            var image = Files.Preview(Files.ModDir, Files.Looks[i, 1]);
-            if (image != null) pic.Image = image;
-            var text = new Label { Text = label, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI", 9f, FontStyle.Bold), Cursor = Cursors.Hand };
-            text.SetBounds(3, 201, 112, 22);
-            frame.Controls.Add(pic);
-            frame.Controls.Add(text);
-            EventHandler choose = delegate { s.Look = key; s.Save(); ShowLook(); };
-            frame.Click += choose; pic.Click += choose; text.Click += choose;
-            right.Controls.Add(frame);
-            lookFrames.Add(frame);
-            lookKeys.Add(key);
-            x += 124;
-        }
-        ShowLook();
-        // The others' looks, shown only: the menu, or a key in game, picks one.
-        var frames = new Dictionary<string, List<Control>> { { "gojo", lookFrames.Cast<Control>().ToList() } };
-        foreach (var c in shown.Where(c => c.Folder != "gojo"))
-        {
-            var his = frames[c.Folder] = new List<Control>();
-            // Four looks side by side; up to six, narrower, in the same width (SASUKE's six forms, 18/12/2026).
-            // (Counted among those with a picture: one without leaves no narrow gap.)
-            int most = Math.Min(c.Shots.Count(l => Files.Preview(c.Dir, l[0] + ".vmdl") != null), 6), apart = most > 4 ? 83 : 124, wide = apart - 6;
-            foreach (var look in c.Shots)
-            {
-                var image = his.Count == most ? null : Files.Preview(c.Dir, look[0] + ".vmdl");
-                if (image == null) continue;
-                var frame = new Panel { BackColor = Card, Visible = false };
-                frame.SetBounds(16 + apart * his.Count, 68, wide, 226);
-                var pic = new PictureBox { SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Image = image };
-                pic.SetBounds(3, 3, wide - 6, 196);
-                var text = new Label { Text = look[1], TextAlign = ContentAlignment.MiddleCenter, ForeColor = Dim, Font = new Font("Segoe UI", most > 4 ? 7f : 9f, FontStyle.Bold) };
-                text.SetBounds(3, 201, wide - 6, 22);
-                frame.Controls.Add(pic);
-                frame.Controls.Add(text);
-                right.Controls.Add(frame);
-                his.Add(frame);
-            }
-        }
-        // The one shown is the one played, and remembered.
-        Action<int> showCharacter = who =>
-        {
-            for (int i = 0; i < shown.Count; i++)
-            {
-                buttons[i].BackColor = i == who ? Accent : Card;
-                buttons[i].ForeColor = i == who ? Bg : Dim;
-                foreach (var f in frames[shown[i].Folder]) f.Visible = i == who;
-            }
-            name.Text = shown[who].Name;
-            pick.Text = shown[who].Pick;
-            info.Text = shown[who].Info.Replace("{LEFT}", LeftOfX());
-            if (s.Character != shown[who].Folder) { s.Character = shown[who].Folder; s.Save(); }
-            Refresh_();
-        };
-        for (int i = 0; i < shown.Count; i++)
-        {
-            int who = i;
-            buttons[i].Click += delegate { if (!busy) showCharacter(who); };
-        }
-        if (shown.Count > 0) showCharacter(Math.Max(0, shown.FindIndex(c => c.Folder == Characters.Chosen(s).Folder)));
-        else
-        {
-            name.Text = "NO CHARACTER";
-            pick.Text = "The characters' files are not in this package.";
-            info.Text = "Each goes in characters\\<name>\\ beside vicesouls.exe (see README.txt).\r\nPLAY still opens the game with the menu (F4).";
-        }
-        info.ForeColor = Dim;
-        info.Font = new Font("Segoe UI", 9f);
-        info.SetBounds(16, 300, 494, 50);
-        right.Controls.Add(info);
-
-        step.SetBounds(16, 352, 494, 40);
-        step.ForeColor = Fg;
-        step.Font = new Font("Segoe UI", 9.5f);
-        right.Controls.Add(step);
-        bar.SetBounds(16, 394, 494, 10);
-        bar.Style = ProgressBarStyle.Continuous;
-        bar.Visible = false;
-        right.Controls.Add(bar);
-
-        big.SetBounds(16, 414, 494, 52);
-        big.FlatStyle = FlatStyle.Flat;
-        big.FlatAppearance.BorderSize = 0;
-        big.BackColor = Accent;
-        big.ForeColor = Bg;
-        big.Font = new Font("Segoe UI", 15f, FontStyle.Bold);
-        big.Cursor = Cursors.Hand;
-        big.Click += delegate { if (!busy) { if (Launch.Installed(s)) Play(); else Install(); } };
-        right.Controls.Add(big);
-
-        Small(options, "Options", 16, right);
-        options.Click += delegate
-        {
-            using (var o = new OptionsDialog(s))
-                if (o.ShowDialog(this) == DialogResult.OK) { s.Save(); Refresh_(); }
-        };
-        Small(uninstall, "Uninstall", 110, right);
-        uninstall.Click += delegate
-        {
-            if (string.IsNullOrEmpty(s.EmulatorDir)) { MessageBox.Show(this, "Nothing is installed.", Text); return; }
-            if (MessageBox.Show(this, "Remove " + Files.ShownName(s) + " from " + s.EmulatorDir + "?\r\nYour emulator, game and saves are not touched.",
-                Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            MessageBox.Show(this, Launch.Remove(s), Text);
-            Refresh_();
-        };
-        Refresh_();
-        if (s.UpdateCheck)
-            Shown += delegate
-            {
-                new Thread(() =>
-                {
-                    string error;
-                    var r = Updater.Latest(out error);
-                    if (r != null && Updater.Newer(r.Tag, Updater.Version))
-                        try { BeginInvoke((Action)(() => ShowUpdate(r))); } catch { }
-                }) { IsBackground = true }.Start();
-            };
-    }
-
-    /// The banner of a newer release across the top (the window grown to make room): its version, UPDATE (installs it
-    /// here and restarts), and the release page on the text.
-    public void ShowUpdate(Updater.Release r)
-    {
-        if (updateShown) return;
-        updateShown = true;
-        const int high = 52;
-        foreach (Control c in Controls) c.Top += high;
-        ClientSize = new Size(ClientSize.Width, ClientSize.Height + high);
-        var band = new Panel { BackColor = Color.FromArgb(34, 52, 96) };
-        band.SetBounds(0, 0, ClientSize.Width, high);
-        var head = new Label { Text = "A new update is available: vicesouls " + r.Tag, ForeColor = Fg, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Cursor = Cursors.Hand };
-        head.SetBounds(24, 7, 640, 20);
-        var line = new Label { Text = "You have v" + Updater.Version + ". One click installs it here; your settings are kept. (Click here for what is new.)", ForeColor = Dim, Font = new Font("Segoe UI", 8.5f), Cursor = Cursors.Hand };
-        line.SetBounds(24, 28, 640, 18);
-        EventHandler page = delegate { if (r.Page != "") try { Process.Start(r.Page); } catch { } };
-        head.Click += page;
-        line.Click += page;
-        var go = new Button { Text = "UPDATE", FlatStyle = FlatStyle.Flat, BackColor = Accent, ForeColor = Bg, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Cursor = Cursors.Hand };
-        go.FlatAppearance.BorderSize = 0;
-        go.SetBounds(ClientSize.Width - 24 - 110, 9, 110, 34);
-        go.Click += delegate
-        {
-            if (busy) return;
-            if (MessageBox.Show(this, "Download vicesouls " + r.Tag + (r.Size > 0 ? " (" + r.Size / 1048576 + " MB)" : "") + " from GitHub and install it in\r\n" + Settings.Here
-                + "?\r\nYour settings are kept; your emulator, game and saves are not touched.", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            busy = true;
-            go.Enabled = false;
-            new Thread(() =>
-            {
-                string error = Updater.Apply(r, (k, text) => { try { BeginInvoke((Action)(() => { line.Text = text; })); } catch { } });
-                BeginInvoke((Action)(() =>
-                {
-                    busy = false;
-                    if (error != null)
-                    {
-                        go.Enabled = true;
-                        line.Text = "Update failed.";
-                        MessageBox.Show(this, "The update failed: " + error + "\r\n\r\nYou can download it from " + r.Page, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        return;
-                    }
-                    MessageBox.Show(this, "vicesouls " + r.Tag + " is installed. It starts again now (PLAY copies the new plugin).", Text);
-                    try { Process.Start(Application.ExecutablePath); } catch { }
-                    Close();
-                }));
-            }) { IsBackground = true }.Start();
-        };
-        band.Controls.AddRange(new Control[] { head, line, go });
-        Controls.Add(band);
-        band.BringToFront();
-    }
-
-    /// The chosen look framed in the accent colour, its name in it; the others plain.
-    void ShowLook()
-    {
-        for (int i = 0; i < lookFrames.Count; i++)
-        {
-            bool on = lookKeys[i] == s.Look || (i == 0 && !lookKeys.Contains(s.Look));
-            lookFrames[i].BackColor = on ? Accent : Card;
-            foreach (Control c in lookFrames[i].Controls)
-                if (c is Label) { c.ForeColor = on ? Bg : Dim; }
-        }
-    }
-
-    void Small(Button b, string text, int x, Control parent)
-    {
-        b.Text = text;
-        b.SetBounds(x, 476, 86, 22);
-        b.FlatStyle = FlatStyle.Flat;
-        b.FlatAppearance.BorderSize = 0;
-        b.BackColor = Card;
-        b.ForeColor = Dim;
-        b.Font = new Font("Segoe UI", 8.5f, FontStyle.Underline);
-        b.Cursor = Cursors.Hand;
-        parent.Controls.Add(b);
-    }
-
-    void Refresh_()
-    {
-        bool installed = Launch.Installed(s);
-        // Every one of them in the game's menu at once (1.8.0): the list shows them, their looks and keys; it picks no one.
-        if (listHead != null)
-        {
-            listHead.Text = s.WholeMenu ? "IN THE GAME'S MENU" : "CHOOSE YOUR CHARACTER";
-            listHint.Text = listCount == 0 ? "None installed" : s.WholeMenu
-                ? "All of them, at once: in the game, F4 (or L3 + R3) and pick one. Switch whenever you like.\r\n\r\nCUSTOM BATTLE lets you fight any of the others."
-                : "You play the one picked here.\r\n\r\nIn the game, CUSTOM BATTLE lets you fight any of the others.";
-        }
-        var who = s.WholeMenu ? null : Characters.Chosen(s);
-        big.Text = !installed ? "INSTALL" : who == null ? "PLAY" : "PLAY AS " + who.Name;
-        if (!busy)
-        {
-            if (!Files.HasBuild(build)) { step.Text = "This package has no vicesouls build (" + Files.OurExeName(build) + "): extract the whole zip."; step.ForeColor = Red; }
-            else if (installed) { step.Text = "Ready.  " + (build == Build.Darner ? "Darner" : "Vodka") + (Files.UseUniversal(s) ? " (universal, your own)" : "") + ": " + s.EmulatorDir; step.ForeColor = Good; }
-            else { step.Text = "INSTALL finds " + (build == Build.Darner ? "Darner" : "Vodka") + ", the game, your saves and your shaders by itself."; step.ForeColor = Dim; }
-        }
-        uninstall.Visible = installed;
-    }
-
-    void Busy(bool on)
-    {
-        busy = on;
-        big.Enabled = options.Enabled = uninstall.Enabled = !on;
-        bar.Visible = on;
-        Cursor = on ? Cursors.AppStarting : Cursors.Default;
-    }
-
-    void Say(int percent, string text, Color? color = null)
-    {
-        bar.Value = Math.Max(0, Math.Min(100, percent));
-        step.Text = text;
-        step.ForeColor = color ?? Fg;
-    }
-
-    void Install()
-    {
-        if (!Files.HasBuild(build)) { Refresh_(); return; }
-        Busy(true);
-        var worker = new System.ComponentModel.BackgroundWorker { WorkerReportsProgress = true };
-        worker.DoWork += (o, e) => e.Result = Detect.Run(build, s, (p, t) => worker.ReportProgress(p, t));
-        worker.ProgressChanged += (o, e) => Say(e.ProgressPercentage, (string)e.UserState);
-        worker.RunWorkerCompleted += (o, e) =>
-        {
-            if (e.Error != null) Program.Note("searching", e.Error);
-            var f = e.Error == null ? (Found)e.Result : new Found();
-            try { Finish(f); }
-            catch (Exception x)
-            {
-                string note = Program.Note("installing", x);
-                Stop("Install stopped: " + x.Message + (note != null ? "  (details: vicesouls-error.txt)" : ""));
-            }
-        };
-        worker.RunWorkerAsync();
-    }
-
-    void Finish(Found f)
-    {
-        string emuName = build == Build.Darner ? "Darner (darner.exe)" : Files.UseUniversal(s) ? "Vodka or larp (vodka.exe or larp.exe)" : "Vodka (vodka.exe)";
-        // Only what was not found is asked.
-        if (f.EmulatorDir == null)
-        {
-            Say(96, "Could not find " + emuName + " by myself: please show me its exe.", Red);
-            f.EmulatorDir = Picker.Emulator(this, build, null);
-            if (f.EmulatorDir == null) { Stop("Install stopped: " + emuName + " was not found."); return; }
-        }
-        if (f.GameExe == null)
-        {
-            Say(97, "Could not find the game by myself: please show me game_scarlett_master.exe.", Red);
-            using (var d = new OpenFileDialog { Filter = "The game|game_scarlett_master.exe", Title = "Find game_scarlett_master.exe" })
-                if (d.ShowDialog(this) == DialogResult.OK) f.GameExe = d.FileName;
-            if (f.GameExe == null) { Stop("Install stopped: the game was not found."); return; }
-        }
-        s.Build = build;
-        s.EmulatorDir = f.EmulatorDir;
-        s.GameExe = f.GameExe;
-        if (build == Build.Vodka)
-        {
-            s.DataDir = f.DataDir ?? "";
-            s.CacheDir = f.CacheDir ?? "";
-        }
-        // The emulator's own pieces.
-        var missing = new List<string>();
-        if (!File.Exists(Path.Combine(s.EmulatorDir, "D3D12", "D3D12Core.dll"))) missing.Add("the D3D12 runtime (D3D12\\D3D12Core.dll): install it from your emulator's launcher");
-        if (build == Build.Vodka && Files.OwnShaderReplace() == null && !Directory.Exists(Path.Combine(s.EmulatorDir, "shader-replace"))) missing.Add("the shader-replace folder: extract the whole vodka-win64.zip");
-        Say(98, (Files.UseUniversal(s) ? "Making vicesouls-universal (VISE and the plugin) beside " : "Copying the vicesouls build beside ") + emuName + "...");
-        Application.DoEvents();
-        string error = Launch.Install(s);
-        if (error != null) { Stop(error); return; }
-        if (build == Build.Vodka) NvProfile();
-        s.Installed = 2;
-        s.Save();
-        Busy(false);
-        var sb = new StringBuilder("Installed.  ");
-        if (build == Build.Vodka)
-        {
-            sb.Append(f.DataDir != null ? "Saves found.  " : "No saves found: a new game.  ");
-            sb.Append(f.CacheDir != null ? "Shader cache found (" + f.CachedPipelines.ToString("N0") + "): no long compile." : "No shader cache yet: the first start compiles shaders once.");
-        }
-        Say(100, sb.ToString(), Good);
-        if (missing.Count > 0) MessageBox.Show(this, "Still needed before playing:\r\n\r\n- " + string.Join("\r\n- ", missing), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        big.Text = "PLAY";
-        uninstall.Visible = true;
-    }
-
-    void Stop(string why)
-    {
-        Busy(false);
-        Say(0, why, Red);
-    }
-
-    void NvProfile()
-    {
-        string exe = Files.PlayedExe(s);
-        if (Launch.NvProfile(exe, false) != 2) return;
-        var answer = MessageBox.Show(this, "Vodka sets NVIDIA's shader heap setting for each program name, once, which needs administrator rights " +
-            "(Windows will ask). Without it the game may crash on NVIDIA cards.\r\n\r\nSet it now for " + Path.GetFileName(exe) + "?",
-            Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-        if (answer == DialogResult.Yes) Launch.NvProfile(exe, true);
-    }
-
-    void Play()
-    {
-        string error;
-        var plan = Launch.MakePlan(s, out error);
-        if (plan == null) { Say(0, error + "  Press INSTALL again.", Red); big.Text = "INSTALL"; return; }
-        error = Launch.Install(s) ?? Launch.Start(plan);
-        if (error != null) { Say(0, error, Red); return; }
-        if (s.CloseAfterStart) Close();
-        else Say(100, "The game is starting. Have fun!", Good);
-    }
-}
-
-/// Options: GOJO's look, the console, and what INSTALL found (changeable).
-class OptionsDialog : Form
-{
-    readonly Settings s;
-    readonly ComboBox look = new ComboBox(), console = new ComboBox(), resolution = new ComboBox();
-    readonly CheckBox skip = new CheckBox(), close = new CheckBox(), universal = new CheckBox(), whole = new CheckBox();
-    readonly TextBox emu = new TextBox(), game = new TextBox(), data = new TextBox(), cache = new TextBox();
-
-    public OptionsDialog(Settings settings)
-    {
-        s = settings;
-        Text = "vicesouls: Options";
-        ClientSize = new Size(640, 532);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = MinimizeBox = false;
-        StartPosition = FormStartPosition.CenterParent;
-        BackColor = MainWindow.Bg;
-        ForeColor = MainWindow.Fg;
-        Font = new Font("Segoe UI", 9.5f);
-        bool vodka = s.Build == Build.Vodka;
-        int y = 16;
-        Row("GOJO's look at the start", look, ref y);
-        for (int i = 0; i < Files.Looks.GetLength(0); i++)
-            if (File.Exists(Path.Combine(Files.ModDir, "models", Files.Looks[i, 1]))) look.Items.Add(Files.Looks[i, 2]);
-        if (look.Items.Count == 0) look.Items.Add("Blindfold");
-        int at = 0;
-        for (int i = 0; i < Files.Looks.GetLength(0); i++) if (Files.Looks[i, 0] == s.Look) at = Math.Max(0, look.Items.IndexOf(Files.Looks[i, 2]));
-        look.SelectedIndex = at;
-        if (vodka)
-        {
-            Row("Console profile", console, ref y);
-            console.Items.AddRange(new object[] { "Series X (sharper)", "Series S (lighter)" });
-            console.SelectedIndex = s.Console == "series-s" ? 1 : 0;
-            Row("Resolution (Series X)", resolution, ref y);
-            resolution.Items.AddRange(new object[] { "Automatic", "Screen (" + (Launch.ScreenSize() ?? "?") + ")", "1920x1080", "2560x1440", "3840x2160" });
-            int ri = s.Resolution == "screen" ? 1 : Array.IndexOf(new[] { "", "", "1920x1080", "2560x1440", "3840x2160" }, s.Resolution);
-            resolution.SelectedIndex = s.Resolution == "" ? 0 : Math.Max(0, ri);
-        }
-        y += 6;
-        Path_("Emulator folder", emu, s.EmulatorDir, true, ref y);
-        Path_("The game (game_scarlett_master.exe)", game, s.GameExe, false, ref y);
-        if (vodka)
-        {
-            Path_("Saves folder (holds 7952987A)", data, s.DataDir, true, ref y);
-            Path_("Shader cache folder", cache, s.CacheDir, true, ref y);
-            skip.Text = "Skip the intro videos";
-            skip.Checked = s.SkipIntro;
-            skip.SetBounds(16, y, 300, 24);
-            Controls.Add(skip);
-            y += 28;
-        }
-        close.Text = "Close the launcher once the game starts";
-        close.Checked = s.CloseAfterStart;
-        close.SetBounds(16, y, 360, 24);
-        Controls.Add(close);
-        y += 28;
-        whole.Text = "Every character in the game's menu (unchecked: the one picked here alone)";
-        whole.Checked = s.WholeMenu;
-        whole.SetBounds(16, y, 600, 24);
-        Controls.Add(whole);
-        y += 28;
-        // Both ways in the package: the universal one (VISE plugin, the player's own Vodka) can be chosen.
-        if (vodka && Files.HasUniversal() && File.Exists(Files.Source(Build.Vodka)))
-        {
-            universal.Text = "Universal mode: your own Vodka with the vicesouls plugin (VISE)";
-            universal.Checked = s.Universal;
-            universal.SetBounds(16, y, 560, 24);
-            Controls.Add(universal);
-        }
-        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, FlatStyle = FlatStyle.Flat, BackColor = MainWindow.Accent, ForeColor = MainWindow.Bg };
-        ok.SetBounds(420, 486, 96, 32);
-        ok.Click += delegate { Save_(); };
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, FlatStyle = FlatStyle.Flat };
-        cancel.SetBounds(526, 486, 96, 32);
-        Controls.AddRange(new Control[] { ok, cancel });
-        AcceptButton = ok;
-        CancelButton = cancel;
-    }
-
-    void Row(string label, ComboBox box, ref int y)
-    {
-        var l = new Label { Text = label };
-        l.SetBounds(16, y + 3, 280, 22);
-        box.DropDownStyle = ComboBoxStyle.DropDownList;
-        box.SetBounds(300, y, 220, 26);
-        Controls.Add(l);
-        Controls.Add(box);
-        y += 34;
-    }
-
-    void Path_(string label, TextBox box, string value, bool folder, ref int y)
-    {
-        var l = new Label { Text = label, ForeColor = MainWindow.Dim };
-        l.SetBounds(16, y, 500, 20);
-        box.Text = value ?? "";
-        box.SetBounds(16, y + 21, 500, 24);
-        box.BackColor = MainWindow.Card;
-        box.ForeColor = MainWindow.Fg;
-        box.BorderStyle = BorderStyle.FixedSingle;
-        var b = new Button { Text = "Change...", FlatStyle = FlatStyle.Flat };
-        b.SetBounds(526, y + 20, 96, 26);
-        b.Click += delegate
-        {
-            if (folder)
-            {
-                string at = box.Text.Trim().Trim('"');
-                string to = box == emu ? Picker.Emulator(this, s.Build, at) : Picker.Folder(this, label, at);
-                if (to != null) box.Text = to;
-            }
-            else
-                using (var d = new OpenFileDialog { Filter = "The game|game_scarlett_master.exe" }) { if (d.ShowDialog(this) == DialogResult.OK) box.Text = d.FileName; }
-        };
-        Controls.AddRange(new Control[] { l, box, b });
-        y += 54;
-    }
-
-    void Save_()
-    {
-        for (int i = 0; i < Files.Looks.GetLength(0); i++) if (Files.Looks[i, 2] == (string)look.SelectedItem) s.Look = Files.Looks[i, 0];
-        if (s.Build == Build.Vodka)
-        {
-            s.Console = console.SelectedIndex == 1 ? "series-s" : "series-x";
-            s.Resolution = new[] { "", "screen", "1920x1080", "2560x1440", "3840x2160" }[Math.Max(0, resolution.SelectedIndex)];
-            s.DataDir = data.Text.Trim().Trim('"');
-            s.CacheDir = cache.Text.Trim().Trim('"');
-            s.SkipIntro = skip.Checked;
-        }
-        s.EmulatorDir = emu.Text.Trim().Trim('"');
-        s.GameExe = game.Text.Trim().Trim('"');
-        s.CloseAfterStart = close.Checked;
-        s.WholeMenu = whole.Checked;
-        if (universal.Parent != null) s.Universal = universal.Checked;
     }
 }

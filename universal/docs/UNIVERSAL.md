@@ -103,3 +103,18 @@ chain with the models on draws it and the menu (53 392 box pixels, device intact
 signature, detoured, passes its arguments and answer through. The fake VISE host loads the release DLL and ticks it.
 Not yet seen in game: neither the FSR path (the FidelityFX runtime is not installed on the test PC) nor the
 over-picture path.
+
+## The bodies in the game's depth (28/12/2026)
+
+`deep.rs`: after the bodies are drawn with a depth of their own, that depth is laid into the game's (greater wins, reversed depth), taken
+from GENERIC_READ to DEPTH_STENCIL_WRITE and back. DLSS, FSR and frame generation read it after us. The layout is assumed, as the
+picture's is; `the_body_is_told_to_the_games_depth` starts from GENERIC_READ, DIRECT_QUEUE_GENERIC_READ and SHADER_RESOURCE and finds
+the same result on an NVIDIA card. `build.rs` `JUST_UNDER`: what is at most 20 cm under a flat surface, low on a character, is drawn
+all the same. `VICESOULS_DEPTH=0` turns both off.
+
+## Shadows and lamps (28/12/2026)
+
+`shade.rs`: each body is drawn from the title's sun (`Scene.sun`) into a map, and the picture is darkened where the ground or a body lies
+behind it. `lamps.rs`: the hot squares of the effects are gathered into at most eight lamps, and the picture is multiplied by their light
+where a surface stands. `the_ground_takes_his_shadow_and_the_light_of_the_effects` checks both (it needs `VICESOULS_TEST_MODEL`).
+About 0.2 ms at most on the card. `VICESOULS_SHADOW=0` and `VICESOULS_LIGHT=0` turn them off. Not yet seen in the game.

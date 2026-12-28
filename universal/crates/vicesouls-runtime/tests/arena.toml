@@ -1,0 +1,237 @@
+# Two ways of fighting on foot, of our own (no game's fighter, no game's numbers): what the STORM family needs of the runtime,
+# each thing once. docs/MOVESET.md says what each word does.
+schema = 1
+start = [
+  { on = "out", to = "ko" },
+  { on = "struck", react = "launch", to = "sent" },
+  { on = "struck", react = "stagger", to = "hurt" },
+  { on = "held", button = "guard", to = "guard" },
+  { on = "hold", button = "ki", to = "gathers", target = true },
+  { on = "press", button = "dodge", dir = "up", target = true, to = "dash" },
+  { on = "press", button = "fly", to = "leap" },
+  { on = "tap", button = "strike", to = "one" },
+]
+technique = [
+  { slot = 0, name = "Doubles", kind = "special", energy = 200, to = "doubles", target = 40.0 },
+  { slot = 1, name = "Great hound", kind = "special", energy = 300, to = "summons", target = 40.0 },
+  { slot = 2, name = "Second wind", kind = "awakening", under = 0.4, to = "awakens" },
+  { slot = 3, name = "Calm eyes", kind = "awakening", energy = 900, to = "calms" },
+]
+[rules]
+seek = 12.0
+guarded = 0.1
+crush = 40.0
+[energy]
+name = "CHAKRA"
+spares_name = "SUBSTITUTION"
+most = 1000
+start = 600
+charge = 400
+spares_most = 4
+spares_start = 2
+spares_gain = 0.1
+[guard]
+most = 300
+regen = 100
+after_s = 1.0
+[lock]
+far = 60.0
+near = 60.0
+cone = -1.0
+[blow]
+quick = { damage = 60, push = 2, reach = 1.2, react = "stagger", stop_frames = 2, gain = 20 }
+last = { damage = 120, push = 18, reach = 1.2, react = "launch", stop_frames = 4 }
+orb_small = { damage = 150, push = 8, reach = 1.3, react = "launch" }
+orb_whole = { damage = 420, push = 24, reach = 1.3, react = "launch", stop_frames = 6 }
+double = { damage = 25, push = 1, reach = 1.2, react = "stagger" }
+paw = { damage = 300, push = 20, reach = 3.0, react = "launch" }
+
+[helper.double]
+comes = "appears"
+comes_frames = 12
+runs = "runs"
+does = "one"
+does_frames = 20
+goes = "vanishes"
+goes_frames = 12
+blows = [{ at = 8, blow = "double" }]
+rounds = 2
+life = 1
+lasts = 6.0
+pace = 11.0
+most = 4
+[helper.hound]
+comes = "hound_rises"
+comes_frames = 40
+does = "hound_strikes"
+does_frames = 50
+goes = "hound_leaves"
+goes_frames = 30
+blows = [{ at = 20, blow = "paw" }]
+around = 4.0
+lasts = 5.0
+most = 1
+
+# A row of three on the ground; let go at any blow for the dash, the leap or a technique.
+[action.one]
+clip = "one"
+frames = 24
+face = "target"
+seek = true
+lunge = 14.0
+wait = { at = 4, most = 60 }
+events = [{ at = 6, do = "strike", blow = ["quick"] }, { at = 9, do = "rest" }]
+links = [{ on = "press", button = "strike", to = "two", after = 12 }, { on = "press", button = "dodge", to = "dash", after = 10, landed = true }]
+[action.two]
+clip = "two"
+frames = 24
+face = "target"
+lunge = 14.0
+events = [{ at = 6, do = "strike", blow = ["quick"] }, { at = 9, do = "rest" }]
+links = [{ on = "press", button = "strike", to = "three", after = 12 }]
+[action.three]
+clip = "three"
+frames = 40
+face = "target"
+lunge = 14.0
+events = [{ at = 14, do = "strike", blow = ["last"] }, { at = 18, do = "rest" }]
+# Straight to the other, for a part of the gauge; a blow pressed on the way comes out of it.
+[action.dash]
+clip = "dash"
+frames = 10
+loop = true
+seek = true
+face = "target"
+lunge = 34.0
+cost = 80
+links = [{ on = "near", to = "one", button = "strike" }, { on = "press", button = "strike", to = "one" }, { on = "near", to = "brakes" }, { on = "after", after = 60, to = "brakes" }]
+[action.brakes]
+clip = "brakes"
+frames = 12
+links = [{ on = "press", button = "strike", to = "one" }]
+[action.leap]
+clip = "leap"
+frames = 12
+loop = true
+leap = [9.0, 6.0]
+falls = 22.0
+links = [{ on = "ground", to = "lands", after = 4 }, { on = "press", button = "fly", to = "leaps_again", after = 8 }, { on = "press", button = "strike", to = "air_blow" }, { on = "after", after = 300, to = "lands" }]
+[action.leaps_again]
+clip = "leaps_again"
+frames = 12
+loop = true
+leap = [10.0, 8.0]
+falls = 22.0
+cost = 60
+links = [{ on = "ground", to = "lands", after = 4 }, { on = "press", button = "strike", to = "air_blow" }, { on = "after", after = 300, to = "lands" }]
+[action.air_blow]
+clip = "air_blow"
+frames = 24
+air = true
+falls = 22.0
+face = "target"
+seek = true
+events = [{ at = 6, do = "strike", blow = ["quick"] }, { at = 12, do = "rest" }]
+links = [{ on = "ground", to = "lands" }, { on = "end", to = "falls" }]
+[action.falls]
+clip = "falls"
+frames = 12
+loop = true
+air = true
+falls = 22.0
+links = [{ on = "ground", to = "lands" }, { on = "after", after = 300, to = "lands" }]
+[action.lands]
+clip = "lands"
+frames = 10
+# A technique of the hand: gathered for as long as the button is down, then carried to the other.
+[action.gathers]
+clip = "gathers"
+frames = 20
+loop = true
+charge = 60
+needs = 200
+links = [{ on = "free", button = "ki", to = "carries" }]
+[action.carries]
+clip = "carries"
+frames = 10
+loop = true
+cost = 200
+charge = 100000
+commits = true
+seek = true
+face = "target"
+lunge = 22.0
+links = [{ on = "near", to = "lays" }, { on = "after", after = 120, to = "brakes" }]
+[action.lays]
+clip = "lays"
+frames = 40
+commits = true
+charge = 100000
+face = "target"
+levels = [0.9]
+events = [{ at = 6, do = "strike", blow = ["orb_small", "orb_whole"] }, { at = 12, do = "rest" }]
+[action.doubles]
+clip = "signs"
+frames = 30
+seek = true
+events = [{ at = 12, do = "call", helper = "double", right = 1.2 }, { at = 12, do = "call", helper = "double", right = -1.2 }, { at = 16, do = "call", helper = "double", right = 2.4, ahead = -0.6 }]
+[action.summons]
+clip = "signs"
+frames = 50
+commits = true
+seek = true
+events = [{ at = 20, do = "call", helper = "hound", ahead = 3.0 }]
+# Two awakenings, each its own way: nothing says one comes after the other.
+[action.awakens]
+clip = "awakens"
+frames = 60
+commits = true
+untouched = [0, 60]
+events = [{ at = 59, do = "form", form = "fierce" }]
+[action.calms]
+clip = "calms"
+frames = 60
+events = [{ at = 59, do = "form", form = "calm" }]
+[action.guard]
+clip = "guard"
+frames = 1000
+guards = true
+links = [{ on = "struck", hard = true, to = "opened" }, { on = "free", button = "guard", to = "lands" }]
+[action.opened]
+clip = "opened"
+frames = 70
+# Hurt, it can be elsewhere at once while it has a spare stock: behind who struck it.
+[action.hurt]
+clip = "hurt"
+frames = 26
+links = [{ on = "press", button = "dodge", to = "swaps" }]
+[action.swaps]
+clip = "swaps"
+frames = 20
+spares = 1
+untouched = [0, 14]
+events = [{ at = 2, do = "cue", cue = "log" }, { at = 4, do = "blink", gap = 1.2 }]
+links = [{ on = "press", button = "strike", to = "one", after = 12 }]
+[action.sent]
+clip = "sent"
+frames = 12
+loop = true
+flung = true
+falls = 12.0
+slows = 0.3
+links = [{ on = "ground", to = "lies", after = 6 }, { on = "after", after = 240, to = "lies" }]
+[action.lies]
+clip = "lies"
+frames = 40
+down = true
+untouched = [0, 1000]
+links = [{ on = "end", to = "rises" }]
+[action.rises]
+clip = "rises"
+frames = 20
+untouched = [0, 20]
+[action.ko]
+clip = "ko"
+frames = 20
+down = true
+untouched = [0, 1000]

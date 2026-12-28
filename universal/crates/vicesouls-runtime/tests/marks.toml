@@ -1,0 +1,173 @@
+# One way of fighting of our own (no game's fighter, no game's numbers): what the runtime has for what lasts on somebody, for
+# changing places, for a great body round its actor and for walls, each once. docs/MOVESET.md says what each word does.
+schema = 1
+start = [
+  { on = "out", to = "ko" },
+  { on = "struck", react = "stagger", to = "hurt" },
+  { on = "held", button = "guard", to = "guard" },
+  { on = "held", button = "charge", to = "rests" },
+  { on = "walled", button = "fly", to = "climbs", grounded = false },
+  { on = "press", button = "fly", to = "leaps" },
+  { on = "press", button = "strike", to = "cut" },
+]
+technique = [
+  { slot = 0, name = "Cold fire", kind = "special", to = "kindles", target = 40.0 },
+  { slot = 1, name = "Stare", kind = "special", to = "stares", target = 40.0 },
+  { slot = 2, name = "Trade places", kind = "special", to = "trades", target = 40.0 },
+  { slot = 3, name = "Guardian", kind = "awakening", to = "raises" },
+  { slot = 4, name = "Guardian's arm", kind = "special", to = "sweeps" },
+  { slot = 5, name = "Greater guardian", kind = "awakening", to = "grows" },
+  { slot = 6, name = "Doubles", kind = "special", to = "doubles" },
+  { slot = 7, name = "Trade with a double", kind = "special", to = "slips" },
+]
+[rules]
+seek = 20.0
+[energy]
+name = "BREATH"
+most = 1000
+charge = 400
+[lock]
+far = 60.0
+near = 60.0
+cone = -1.0
+[mark.cold_fire]
+lasts = 4.0
+every = 0.5
+damage = 20
+ends = ["recharge"]
+[mark.stare]
+lasts = 3.0
+holds = true
+clip = "stands"
+struggle = 0.1
+ends = ["hit", "owner"]
+[blow.cut]
+damage = 50
+reach = 1.2
+react = "stagger"
+[blow.kindle]
+damage = 10
+reach = 60.0
+react = "stagger"
+mark = "cold_fire"
+[blow.gaze]
+damage = 0
+reach = 60.0
+react = "stagger"
+mark = "stare"
+[blow.sweep]
+damage = 150
+push = 6
+reach = 4.0
+tall = 4.0
+react = "stagger"
+[helper.double]
+runs = "run"
+does = "cut"
+does_frames = 30
+goes = "gone"
+goes_frames = 12
+lasts = 6.0
+life = 10
+pace = 8.0
+most = 16
+blows = [{ at = 10, blow = "cut" }]
+[helper.guardian]
+comes = "rise"
+comes_frames = 30
+does = "stand_over"
+does_frames = 60
+goes = "gone"
+goes_frames = 12
+lasts = 20.0
+life = 200
+radius = 1.2
+half = 2.0
+follows = [0, -0.5, 1.5]
+shelters = 0.8
+orders = [{ name = "sweep", clip = "sweep", frames = 40, blows = [{ at = 20, blow = "sweep" }] }]
+[helper.greater]
+does = "stand_over"
+does_frames = 60
+lasts = 20.0
+life = 600
+radius = 2.0
+half = 4.0
+follows = [0, -1.0, 3.0]
+shelters = 1.0
+[action.ko]
+clip = "ko"
+frames = 60
+down = true
+commits = true
+[action.hurt]
+clip = "hurt"
+frames = 20
+[action.guard]
+clip = "guard"
+frames = 20
+loop = true
+guards = true
+links = [{ on = "free", button = "guard", to = "eases" }]
+[action.eases]
+clip = "guard"
+frames = 4
+[action.rests]
+clip = "rests"
+frames = 30
+loop = true
+recharge = true
+links = [{ on = "free", button = "charge", to = "eases" }]
+[action.leaps]
+clip = "leap"
+frames = 40
+leap = [6.0, 4.0]
+falls = 10.0
+links = [{ on = "walled", to = "climbs" }]
+[action.climbs]
+clip = "wall_run"
+frames = 30
+loop = true
+clings = 7.0
+links = [{ on = "unwalled", to = "eases" }, { on = "free", button = "fly", to = "eases" }]
+[action.cut]
+clip = "cut"
+frames = 24
+face = "target"
+seek = true
+events = [{ at = 8, do = "strike", blow = ["cut"] }, { at = 12, do = "rest" }]
+[action.kindles]
+clip = "looks"
+frames = 30
+face = "target"
+events = [{ at = 10, do = "hit", blow = "kindle" }]
+[action.stares]
+clip = "looks"
+frames = 30
+face = "target"
+events = [{ at = 10, do = "hit", blow = "gaze" }]
+[action.trades]
+clip = "sign"
+frames = 24
+face = "target"
+events = [{ at = 10, do = "swap" }, { at = 11, do = "cue", cue = "leaves dust" }]
+[action.raises]
+clip = "sign"
+frames = 40
+events = [{ at = 10, do = "call", helper = "guardian" }]
+[action.sweeps]
+clip = "sign"
+frames = 40
+events = [{ at = 1, do = "order", helper = "guardian", order = "sweep" }]
+[action.grows]
+clip = "sign"
+frames = 40
+events = [{ at = 10, do = "call", helper = "greater", instead = "guardian" }]
+[action.doubles]
+clip = "sign"
+frames = 30
+events = [{ at = 5, do = "call", helper = "double", right = 1 }, { at = 5, do = "call", helper = "double", right = -1 }, { at = 6, do = "call", helper = "double", right = 2 }, { at = 6, do = "call", helper = "double", right = -2 }, { at = 7, do = "call", helper = "double", right = 3 }, { at = 7, do = "call", helper = "double", right = -3 }, { at = 8, do = "call", helper = "double", right = 4 }]
+[action.slips]
+clip = "sign"
+frames = 20
+events = [{ at = 5, do = "swap", helper = "double" }]

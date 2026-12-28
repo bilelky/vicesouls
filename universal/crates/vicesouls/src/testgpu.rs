@@ -221,6 +221,14 @@ impl Gpu {
         (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| [0, 1, 2, 3].map(|c| half(raw[y * row + x * 4 + c]))).collect()
     }
 
+    /// A depth texture's values (in COPY_SOURCE).
+    pub fn read_r32f(&self, r: &ID3D12Resource) -> Vec<f32> {
+        let (all, step) = self.read(r, 4, DXGI_FORMAT_R32_TYPELESS);
+        // SAFETY: a live resource.
+        let (w, h) = unsafe { let d = r.GetDesc(); (d.Width as usize, d.Height as usize) };
+        (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).map(|(y, x)| f32::from_bits(u32::from(all[y * step + x * 2]) | u32::from(all[y * step + x * 2 + 1]) << 16)).collect()
+    }
+
     /// How many pixels of an R16G16 texture are not zero.
     pub fn read_rg16f_alpha_free(&self, r: &ID3D12Resource) -> usize {
         let w = unsafe { r.GetDesc() }.Width as usize;

@@ -24,7 +24,7 @@ struct V { float4 p : SV_Position; float2 px : PX; nointerpolation uint i : I; }
 V vs(uint v : SV_VertexID, uint i : SV_InstanceID) {
     Piece q = pieces[i];
     // A pixel more all round for the soft edge, none for a letter.
-    float more = q.how.x < 3.0 ? 1.0 : 0.0;
+    float more = q.how.x == 3.0 ? 0.0 : 1.0;
     float2 c = float2(v & 1, v >> 1);
     float2 px = q.at.xy - more + c * (q.at.zw + 2.0 * more);
     V o;
@@ -56,10 +56,36 @@ float4 ps(V v) : SV_Target {
             far = min(segment(v.px, top, r), min(segment(v.px, r, l), segment(v.px, l, top)));
         }
         cover = saturate(0.5 + q.how.z * 0.5 - far);
-    } else {
+    } else if (q.how.x < 3.5) {
         uint2 t = uint2(floor(v.px - q.at.xy)) + uint2(q.how.yz);
         uint n = t.y * wide + t.x;
         cover = ((letters.Load(n & ~3u) >> (8 * (n & 3))) & 255) / 255.0;
+    } else if (q.how.x < 4.5) {
+        // A leaning box: how far inside its four sides, and the corner taken off at the bottom right.
+        float2 p = v.px - q.at.xy;
+        float w = q.at.z, h = q.at.w, lean = q.how.y, across = h / sqrt(h * h + lean * lean);
+        float in_x = min(p.x - lean * (1.0 - p.y / h), w - lean * p.y / h - p.x) * across;
+        float in_all = min(in_x, min(p.y, h - p.y));
+        if (q.how.z > 0.0) in_all = min(in_all, ((w - lean - p.x) + (h - p.y) - q.how.z) * 0.7071);
+        if (q.how.w > 0.0) in_all = q.how.w * 0.5 - abs(in_all - q.how.w * 0.5);
+        cover = saturate(0.5 + in_all);
+    } else if (q.how.x < 5.5) {
+        // Dots on a slanted grid, larger to one side.
+        float2 p = v.px - q.at.xy;
+        float2 g = float2(p.x + p.y, p.x - p.y) * 0.7071 / q.how.y;
+        float r = lerp(q.how.z, q.how.w, saturate(p.x / q.at.z)) * 0.72;
+        cover = r > 0.02 ? saturate(0.5 + (r - length(frac(g) - 0.5)) * q.how.y) : 0.0;
+        cover *= all(p >= 0.0) && all(p <= q.at.zw);
+    } else if (q.how.x < 6.5) {
+        // A triangle: its point to the right, or to the left.
+        float2 p = v.px - q.at.xy;
+        if (q.how.y < 0.5) p.x = q.at.z - p.x;
+        float half_h = q.at.w * 0.5;
+        float side = (half_h * (1.0 - p.x / q.at.z) - abs(p.y - half_h)) * q.at.z / sqrt(q.at.z * q.at.z + half_h * half_h);
+        cover = saturate(0.5 + min(side, p.x));
+    } else {
+        float2 a = q.at.xy + q.at.zw * float2(0.0, 0.55), b = q.at.xy + q.at.zw * float2(0.36, 1.0), c = q.at.xy + q.at.zw * float2(1.0, 0.0);
+        cover = saturate(0.5 + q.how.z * 0.5 - min(segment(v.px, a, b), segment(v.px, b, c)));
     }
     float3 c = linear_out ? pow(q.ink.rgb, 2.2) : q.ink.rgb;
     return float4(c, q.ink.a * cover);
@@ -78,7 +104,7 @@ fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>, String> {
     }
 }
 
-/// A piece as the shader reads it: where; what it is (0 box, 1 cross, 2 triangle, 3 letter) with its radius and thickness
+/// A piece as the shader reads it: where; what it is (0 box, 1 cross, 2 triangle, 3 letter, 4 leaning box, 5 dots, 6 arrow, 7 tick) with its radius and thickness
 /// or its place among the letters; its colour.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -93,7 +119,7 @@ const MOST: usize = 2_048;
 pub const TURNS: usize = 8;
 /// The letters' room: a picture of one byte a pixel.
 const WIDE: usize = 1_024;
-const HIGH: usize = 1_024;
+const HIGH: usize = 4_096;
 
 #[derive(Clone, Copy)]
 struct Letter {
@@ -111,6 +137,10 @@ struct Letters {
     /// The next free place and how high its row is.
     next: [usize; 3],
     known: HashMap<(char, u32), Option<Letter>>,
+    /// The mod's own letters, at a quarter of a pixel (`larp_modmenu::letters`).
+    cut: HashMap<(char, u32, u8), Letter>,
+    /// No place was left: all are drawn anew from the next picture on.
+    full: bool,
     /// How high a capital is, by size.
     capitals: HashMap<u32, f32>,
 }
@@ -120,7 +150,7 @@ impl Letters {
         let (room, bytes) = host.upload_buffer(crate::hostmem::Pool::Upload, (WIDE * HIGH) as u64).ok_or("no room for the letters")?;
         // SAFETY: the buffer just made, mapped.
         unsafe { std::ptr::write_bytes(bytes, 0, WIDE * HIGH) };
-        Ok(Letters { room, bytes, next: [0, 0, 0], known: HashMap::new(), capitals: HashMap::new() })
+        Ok(Letters { room, bytes, next: [0, 0, 0], known: HashMap::new(), cut: HashMap::new(), full: false, capitals: HashMap::new() })
     }
 
     /// The letters of `text` at `size` not drawn yet, drawn by Windows; a letter it does not have, or past the room, is none.
@@ -132,7 +162,7 @@ impl Letters {
         // SAFETY: a device context and a font of our own, let go of at the end; the glyph's bytes into room of the size asked.
         unsafe {
             let dc = CreateCompatibleDC(None);
-            let font = CreateFontW(-(size as i32), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, u32::from(VARIABLE_PITCH.0), w!("Bahnschrift"));
+            let font = CreateFontW(-(size as i32), 0, 0, 0, 600, 0, 0, 0, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, u32::from(VARIABLE_PITCH.0), w!("Bahnschrift Condensed"));
             let old = SelectObject(dc, font.into());
             let same = MAT2 { eM11: FIXED { fract: 0, value: 1 }, eM22: FIXED { fract: 0, value: 1 }, ..Default::default() };
             for c in missing {
@@ -150,22 +180,9 @@ impl Letters {
                     GetGlyphOutlineW(dc, c as u32, GGO_GRAY8_BITMAP, &mut m, need, Some(grey.as_mut_ptr().cast()), &same);
                 }
                 let (w, h) = if need > 0 { (m.gmBlackBoxX as usize, m.gmBlackBoxY as usize) } else { (0, 0) };
-                let [mut x, mut y, mut row] = self.next;
-                if x + w + 1 > WIDE {
-                    (x, y, row) = (0, y + row + 1, 0);
-                }
-                if y + h > HIGH {
-                    self.known.insert((c, size), None);
-                    continue;
-                }
+                // 65 levels.
                 let pitch = w.next_multiple_of(4);
-                for j in 0..h {
-                    for i in 0..w {
-                        // 65 levels; its place is nobody's yet: no picture in flight reads it.
-                        *self.bytes.add((y + j) * WIDE + x + i) = (u32::from(grey[j * pitch + i]) * 255 / 64).min(255) as u8;
-                    }
-                }
-                self.next = [x + w + 1, y, row.max(h)];
+                let Some([x, y]) = self.keep(w, h, |i, j| (u32::from(grey[j * pitch + i]) * 255 / 64).min(255) as u8) else { continue };
                 if c == 'H' {
                     self.capitals.insert(size, h as f32);
                 }
@@ -174,6 +191,71 @@ impl Letters {
             SelectObject(dc, old);
             let _ = DeleteObject(font.into());
             let _ = DeleteDC(dc);
+        }
+    }
+
+    /// A letter's picture put where there is room; none: there is no more.
+    fn keep(&mut self, w: usize, h: usize, of: impl Fn(usize, usize) -> u8) -> Option<[usize; 2]> {
+        let [mut x, mut y, mut row] = self.next;
+        if x + w + 1 > WIDE {
+            (x, y, row) = (0, y + row + 1, 0);
+        }
+        if y + h > HIGH || w > WIDE {
+            self.full = true;
+            return None;
+        }
+        for j in 0..h {
+            for i in 0..w {
+                // SAFETY: within the room; its place is nobody's yet: no picture in flight reads it.
+                unsafe { *self.bytes.add((y + j) * WIDE + x + i) = of(i, j) };
+            }
+        }
+        self.next = [x + w + 1, y, row.max(h)];
+        Some([x, y])
+    }
+
+    /// Before a picture: the room is emptied once it was full (many sizes seen), else letters would be missing for good.
+    fn fresh(&mut self) {
+        if std::mem::take(&mut self.full) {
+            self.known.clear();
+            self.cut.clear();
+            self.next = [0; 3];
+        }
+    }
+
+    /// `text` in the mod's own letters, `tall` high; those it does not have in Windows' font, as high.
+    fn put_cut(&mut self, (x, y): (f32, f32), tall: u32, side: Side, text: &str, ink: [f32; 4], out: &mut Vec<Piece>) {
+        use larp_modmenu::letters;
+        let other = (tall as f32 / 0.7).round() as u32;
+        let lacking: String = text.chars().filter(|c| !letters::has(*c)).collect();
+        if !lacking.is_empty() {
+            self.learn(&lacking, other);
+        }
+        let step = |known: &HashMap<(char, u32), Option<Letter>>, c: char| if letters::has(c) { letters::step(c, tall as f32) } else { known.get(&(c, other)).copied().flatten().map_or(0.0, |l| l.step) };
+        let long = text.chars().map(|c| step(&self.known, c)).sum::<f32>() + (letters::LEAN - 0.05) * tall as f32;
+        let mut pen = x - match side {
+            Side::Left => 0.0,
+            Side::Centre => long / 2.0,
+            Side::Right => long,
+        };
+        let top = (y - tall as f32 / 2.0).round();
+        for c in text.chars() {
+            if !letters::has(c) {
+                self.put((pen, y), other, Side::Left, c.encode_utf8(&mut [0; 4]), ink, out);
+            } else if c != ' ' {
+                let quarter = ((pen - pen.floor()) * 4.0) as u8;
+                let key = (c, tall, quarter);
+                if !self.cut.contains_key(&key)
+                    && let Some(d) = letters::drawn(c, tall, f32::from(quarter) / 4.0)
+                    && let Some([x, y]) = self.keep(d.size[0], d.size[1], |i, j| d.grey[j * d.size[0] + i])
+                {
+                    self.cut.insert(key, Letter { at: [x as u32, y as u32], size: d.size.map(|v| v as u32), off: d.off, step: 0.0 });
+                }
+                if let Some(l) = self.cut.get(&key) {
+                    out.push(Piece { at: [pen.floor() + l.off[0] as f32, top + l.off[1] as f32, l.size[0] as f32, l.size[1] as f32], how: [3.0, l.at[0] as f32, l.at[1] as f32, 0.0], ink });
+                }
+            }
+            pen += step(&self.known, c);
         }
     }
 
@@ -282,13 +364,19 @@ impl Hud {
     pub fn draw(&mut self, host: &Host, list: &ID3D12GraphicsCommandList, back: &ID3D12Resource, size: (u32, u32), format: DXGI_FORMAT, shapes: &[Shape], turn: usize) -> Result<usize, String> {
         let mut all = std::mem::take(&mut self.list);
         all.clear();
+        self.letters.fresh();
         let ink = |i: [u8; 4]| i.map(|c| f32::from(c) / 255.0);
         for s in shapes {
             match s {
                 Shape::Box { at, radius, rim, ink: i } => all.push(Piece { at: *at, how: [0.0, *radius, *rim, 0.0], ink: ink(*i) }),
                 Shape::Cross { at, thick, ink: i } => all.push(Piece { at: *at, how: [1.0, 0.0, *thick, 0.0], ink: ink(*i) }),
                 Shape::Triangle { at, thick, ink: i } => all.push(Piece { at: *at, how: [2.0, 0.0, *thick, 0.0], ink: ink(*i) }),
-                Shape::Text { x, y, size, side, text, ink: i } => self.letters.put((*x, *y), *size, *side, text, ink(*i), &mut all),
+                Shape::Slab { at, lean, corner, rim, ink: i } => all.push(Piece { at: *at, how: [4.0, *lean, *corner, *rim], ink: ink(*i) }),
+                Shape::Dots { at, step, sizes, ink: i } => all.push(Piece { at: *at, how: [5.0, *step, sizes[0], sizes[1]], ink: ink(*i) }),
+                Shape::Arrow { at, right, ink: i } => all.push(Piece { at: *at, how: [6.0, f32::from(u8::from(*right)), 0.0, 0.0], ink: ink(*i) }),
+                Shape::Tick { at, thick, ink: i } => all.push(Piece { at: *at, how: [7.0, 0.0, *thick, 0.0], ink: ink(*i) }),
+                Shape::Text { x, y, size, side, text, cut: true, ink: i } => self.letters.put_cut((*x, *y), *size, *side, text, ink(*i), &mut all),
+                Shape::Text { x, y, size, side, text, ink: i, .. } => self.letters.put((*x, *y), *size, *side, text, ink(*i), &mut all),
             }
         }
         all.truncate(MOST);
@@ -310,7 +398,11 @@ impl Hud {
             list.RSSetScissorRects(&[RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }]);
             list.SetGraphicsRootSignature(&self.root);
             list.SetPipelineState(&pipeline);
-            let constants = [(size.0 as f32).to_bits(), (size.1 as f32).to_bits(), WIDE as u32, u32::from(format == DXGI_FORMAT_R16G16B16A16_FLOAT)];
+            let linear = format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+            // The pictures of the test are blended as an eight or ten bits' window is.
+            #[cfg(test)]
+            let linear = linear && std::env::var_os("VICESOULS_HUD_LINEAR").is_some();
+            let constants = [(size.0 as f32).to_bits(), (size.1 as f32).to_bits(), WIDE as u32, u32::from(linear)];
             list.SetGraphicsRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             list.SetGraphicsRootShaderResourceView(1, buffer.GetGPUVirtualAddress());
             list.SetGraphicsRootShaderResourceView(2, self.letters.room.GetGPUVirtualAddress());
@@ -343,13 +435,26 @@ mod tests {
         // `VICESOULS_HUD_CLOSED`: before its button is held; `VICESOULS_HUD_SKIN`: GOJO's or SUKUNA's own.
         let open = if std::env::var_os("VICESOULS_HUD_CLOSED").is_some() { 0.0 } else { 1.0 };
         if let Some(i) = std::env::var("VICESOULS_HUD_AT").ok().and_then(|v| v.parse().ok()) {
+            larp_modmenu::features::set_goku_skin(true);
             larp_modmenu::features::set_goku_form(i);
         }
-        let shapes = match std::env::var("VICESOULS_HUD_SKIN").as_deref() {
+        // `VICESOULS_HUD_MENU=<folder>:<line>,<line>...[:<a notice>]`: the menu of L3 + R3, those lines gone into.
+        let menu = std::env::var("VICESOULS_HUD_MENU").ok();
+        let shapes = if let Some(m) = &menu {
+            let mut parts = m.splitn(3, ':');
+            let folder = parts.next().unwrap();
+            let lines: Vec<usize> = parts.next().unwrap_or("0").split(',').map(|n| n.parse().unwrap()).collect();
+            larp_modmenu::sample_menu(size.0, size.1, &lines, folder, signs.as_deref(), parts.next())
+        } else { match std::env::var("VICESOULS_HUD_SKIN").as_deref() {
             Ok("gojo") => larp_modmenu::hud::sample_skin(size.0, size.1, signs.as_deref(), larp_modmenu::controls::Skin::Gojo, open),
             Ok("sukuna") => larp_modmenu::hud::sample_skin(size.0, size.1, signs.as_deref(), larp_modmenu::controls::Skin::Sukuna, open),
             _ => larp_modmenu::hud::sample_of(size.0, size.1, signs.as_deref(), std::env::var_os("VICESOULS_HUD_FREE").is_some(), of.as_ref().map(|(n, m)| (n.as_str(), m.as_str())), open),
-        };
+        } };
+        let mut shapes = shapes;
+        // `VICESOULS_HUD_RIVAL=<its name>`: the gauges of the one he fights too.
+        if let Ok(name) = std::env::var("VICESOULS_HUD_RIVAL") {
+            shapes.extend(larp_modmenu::hud::sample_rival(size.0, size.1, &name));
+        }
         let count = hud.draw(&host, &gpu.list, &back, size, format, &shapes, 0).expect("drawn");
         assert!(count > shapes.len(), "letters are pieces of their own: {count}");
         gpu.to_layout(&back, D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
@@ -365,7 +470,8 @@ mod tests {
             for y in 0..size.1 {
                 for x in 0..size.0 {
                     let p = at(x, y);
-                    bytes.extend([0, 1, 2].map(|c| (p[c].max(0.0).powf(1.0 / 2.2) * 255.0).min(255.0) as u8));
+                    let end = if std::env::var_os("VICESOULS_HUD_LINEAR").is_some() { 1.0 / 2.2 } else { 1.0 };
+                    bytes.extend([0, 1, 2].map(|c| (p[c].max(0.0).powf(end) * 255.0).min(255.0) as u8));
                 }
             }
             std::fs::write(out, bytes).unwrap();

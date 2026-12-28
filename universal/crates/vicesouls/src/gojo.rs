@@ -35,8 +35,9 @@ const MOST_PROPS: usize = 24;
 const GLOW_TILE: u8 = 254;
 const SLOTS: usize = 8;
 const MOST_MODELS: usize = MOST_GUARDS + MOST_EXTRAS;
-/// One picture's constants: the characters and the rigid models, whole, then the glows.
-const SLOT_BYTES: usize = MOST_MODELS * MODEL_STRIDE + MOST_ORBS * GLOW_STRIDE;
+/// One picture's constants: the characters and the rigid models, whole, then the glows; those who throw a shadow, once more
+/// (`crate::shade`).
+const SLOT_BYTES: usize = MOST_MODELS * MODEL_STRIDE + MOST_ORBS * GLOW_STRIDE + (crate::shade::MOST + MOST_PROPS) * MODEL_STRIDE + crate::shade::BYTES + crate::lamps::BYTES;
 const FAR: f32 = 10_000.0;
 
 /// What one upscaling gives the model.
@@ -248,6 +249,12 @@ pub fn warm() {
             crate::log::line(&format!("gojo: shaders not compiled: {e}"));
         }
         let _ = SHADERS.set(code);
+        if crate::shade::wanted() {
+            let _ = crate::shade::compiled();
+        }
+        if crate::lamps::wanted() {
+            let _ = crate::lamps::compiled();
+        }
         crate::cards::prepare(true);
         crate::morphs::prepare(true);
         crate::log::line(&format!("gojo: prepared off the render thread in {} ms (look {look})", started.elapsed().as_millis()));
@@ -287,6 +294,11 @@ struct Gojo {
     /// The game depth's views, one per upscaling in flight and more.
     srv: ID3D12DescriptorHeap,
     srv_step: u32,
+    /// What tells our bodies to the game's depth.
+    deep: Option<crate::deep::Deep>,
+    /// The shadows they throw (`Err`: said once, never drawn).
+    shade: Option<Result<crate::shade::Shade, ()>>,
+    lamps: Option<Result<crate::lamps::Lamps, ()>>,
     turn: usize,
     previous: Option<([f32; 3], [[f32; 4]; 4], Vec<[[f32; 3]; larp_modmenu::scene::JOINTS.len()]>, Vec<Option<larp_modmenu::scene::Turned>>)>,
     previous_orbs: Vec<[f32; larp_modmenu::scene::ORB_FLOATS]>,
@@ -341,7 +353,8 @@ impl Gojo {
             let srv: ID3D12DescriptorHeap = device
                 .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                     Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                    NumDescriptors: SLOTS as u32,
+                    // The game's depth, ours, then the shadows' two and the lamps' two.
+                    NumDescriptors: 6 * SLOTS as u32,
                     Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                     NodeMask: 0,
                 })
@@ -372,6 +385,9 @@ impl Gojo {
             depth: None,
             srv,
             srv_step,
+            deep: None,
+            shade: None,
+            lamps: None,
             turn: 0,
             previous: None,
             previous_orbs: Vec::new(),
@@ -388,6 +404,12 @@ impl Gojo {
     /// tried again, and told, where it is drawn.
     fn ahead(&mut self, formats: [DXGI_FORMAT; 2]) {
         let _ = self.pipeline(formats);
+        if let Some(s) = self.shade() {
+            let _ = s.pipeline(formats[0]);
+        }
+        if let Some(Ok(l)) = &mut self.lamps {
+            let _ = l.pipeline(formats[0]);
+        }
         let three = [formats[0], formats[1], DXGI_FORMAT_D32_FLOAT];
         crate::cards::prepare(true);
         self.cards = crate::cards::Cards::new(&self.host).ok().flatten();
@@ -452,6 +474,10 @@ impl Gojo {
         self.look = want;
     }
 
+    fn shade(&mut self) -> Option<&mut crate::shade::Shade> {
+        self.shade.as_mut().and_then(|s| s.as_mut().ok())
+    }
+
     /// The model's and the glows' pipelines for these picture and motion formats (inscene.rs's, with our depth).
     fn pipeline(&mut self, formats: [DXGI_FORMAT; 2]) -> Result<(ID3D12PipelineState, ID3D12PipelineState), String> {
         if let Some((_, p, g)) = self.pipelines.iter().find(|(f, _, _)| *f == formats) {
@@ -478,7 +504,7 @@ impl Gojo {
             D3D12_INPUT_ELEMENT_DESC { InputSlot: 1, SemanticIndex: 1, ..element(s!("TEXCOORD"), DXGI_FORMAT_R16G16_FLOAT, 0) },
             D3D12_INPUT_ELEMENT_DESC { InputSlot: 1, ..element(s!("FIRE"), DXGI_FORMAT_R8G8B8A8_UINT, 4) },
         ];
-        let make = |glowing: bool| -> Result<ID3D12PipelineState, String> {
+        let make = |glowing: bool, thrown: bool| -> Result<ID3D12PipelineState, String> {
             // SAFETY: the shaders' bytes and the layout, alive through the call.
             unsafe {
                 let code = |b: &Vec<u8>| D3D12_SHADER_BYTECODE { pShaderBytecode: b.as_ptr().cast(), BytecodeLength: b.len() };
@@ -529,10 +555,25 @@ impl Gojo {
                     desc.BlendState.RenderTarget[1] =
                         D3D12_RENDER_TARGET_BLEND_DESC { RenderTargetWriteMask: mask, ..blend(D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_INV_SRC_ALPHA) };
                 }
+                if thrown {
+                    // As the sun sees it: where it is alone, nearest first, nothing of it cut by the ends of its square's depth.
+                    desc.PS = Default::default();
+                    desc.NumRenderTargets = 0;
+                    desc.RTVFormats[..2].fill(DXGI_FORMAT_UNKNOWN);
+                    desc.RasterizerState.DepthClipEnable = false.into();
+                    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
+                }
                 self.host.device.CreateGraphicsPipelineState(&desc).map_err(|e| e.to_string())
             }
         };
-        let (pso, glow) = (make(false)?, make(true)?);
+        if self.shade.is_none() && crate::shade::wanted() {
+            let made = make(false, true).and_then(|bodies| crate::shade::Shade::new(&self.host, bodies));
+            self.shade = Some(made.map_err(|e| crate::log::line(&format!("gojo: no shadows: {e}"))));
+        }
+        if self.lamps.is_none() && crate::lamps::wanted() {
+            self.lamps = Some(crate::lamps::Lamps::new(&self.host).map_err(|e| crate::log::line(&format!("gojo: the effects light nothing: {e}"))));
+        }
+        let (pso, glow) = (make(false, false)?, make(true, false)?);
         self.pipelines.push((formats, pso.clone(), glow.clone()));
         Ok((pso, glow))
     }
@@ -576,9 +617,10 @@ impl Gojo {
             Height: size[1],
             DepthOrArraySize: 1,
             MipLevels: 1,
-            Format: DXGI_FORMAT_D32_FLOAT,
+            // (Read back too, to tell the game's: `crate::deep`.)
+            Format: DXGI_FORMAT_R32_TYPELESS,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL | D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
             ..Default::default()
         };
         let clear = D3D12_CLEAR_VALUE {
@@ -638,6 +680,7 @@ impl Gojo {
         // Where the next draw's constants go.
         let mut free = self.turn * SLOT_BYTES;
         let mut drawn = 0;
+        let mut bodies = 0;
         // SAFETY: an open list before the upscaler's commands; the picture and motion vectors moved to RENDER_TARGET and
         // back; our buffers and depth in the states named; constants written in a slot no list in the air reads.
         unsafe {
@@ -668,7 +711,8 @@ impl Gojo {
                 self.host.rtv(0, Some(frame.picture), Some(&D3D12_RENDER_TARGET_VIEW_DESC { Format: formats[0], ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D, ..Default::default() })),
                 self.host.rtv(1, Some(frame.motion), Some(&D3D12_RENDER_TARGET_VIEW_DESC { Format: formats[1], ViewDimension: D3D12_RTV_DIMENSION_TEXTURE2D, ..Default::default() })),
             ];
-            let dsv = self.host.dsv(&own_depth, None);
+            let depth_as = |format: DXGI_FORMAT, flags: D3D12_DSV_FLAGS| D3D12_DEPTH_STENCIL_VIEW_DESC { Format: format, ViewDimension: D3D12_DSV_DIMENSION_TEXTURE2D, Flags: flags, ..Default::default() };
+            let dsv = self.host.dsv(&own_depth, Some(&depth_as(DXGI_FORMAT_D32_FLOAT, D3D12_DSV_FLAG_NONE)));
             list.ClearDepthStencilView(dsv, D3D12_CLEAR_FLAG_DEPTH, 0.0, 0, None);
             let mut cpu = self.srv.GetCPUDescriptorHandleForHeapStart();
             cpu.ptr += self.turn * self.srv_step as usize;
@@ -743,18 +787,6 @@ impl Gojo {
                     }
                 }
             }
-            l.SetGraphicsRootSignature(&self.root);
-            l.SetPipelineState(&pso);
-            l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            l.IASetVertexBuffers(0, Some(&views(&self.vertices, &self.fire, self.model.vertices.len())));
-            l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
-                BufferLocation: self.indices.GetGPUVirtualAddress(),
-                SizeInBytes: (self.model.indices.len() * 4) as u32,
-                Format: DXGI_FORMAT_R32_UINT,
-            }));
-            l.SetGraphicsRootShaderResourceView(1, self.atlas.GetGPUVirtualAddress());
-            l.SetGraphicsRootShaderResourceView(2, copy.as_ref().map_or(self.atlas.GetGPUVirtualAddress(), |(b, _)| b.GetGPUVirtualAddress()));
-            l.SetGraphicsRootDescriptorTable(3, gpu);
             // The characters: the title's skeletons with the look chosen, then the puppets (Mahoraga), each with its own
             // model (its buffers bound in the look's place).
             let mut actors = Vec::new();
@@ -773,7 +805,127 @@ impl Gojo {
                     actors.push((Some(own), (s, turned), before, scene.held.checked_shr(k as u32 + 1).is_some_and(|b| b & 1 != 0)));
                 }
             }
-            for (who, (own, skeleton, before_skeleton, held)) in actors.into_iter().enumerate() {
+            // Each as it stands, now and at the picture before.
+            let actors: Vec<_> = (actors.into_iter().enumerate())
+                .filter_map(|(who, (own, skeleton, before, held))| {
+                    let (model, bind) = own.map_or((&self.model, &self.bind), |o: &Look| (&o.model, &o.bind));
+                    let rows = actor_rows(
+                        model,
+                        bind,
+                        Posed { joints: skeleton.0, turned: skeleton.1, camera: scene.camera },
+                        Posed { joints: before.0, turned: before.1, camera: prev_camera },
+                    )?;
+                    Some((who, own, skeleton, held, rows))
+                })
+                .collect();
+            // The shadows they throw on the game's world, before any of them is drawn.
+            let sun = scene.sun;
+            if let Some(Ok(shade)) = &mut self.shade
+                && sun[..3] != [0.0; 3]
+                && !actors.is_empty()
+            {
+                let way = [sun[0], sun[1], sun[2]];
+                let sights: Vec<_> = (actors.iter())
+                    .filter_map(|a| Some((crate::shade::Sight::of(&a.1.map_or(&self.model, |o| &o.model).vertices, &a.4.rows, way)?, a)))
+                    .take(crate::shade::MOST)
+                    .collect();
+                // The sun behind a cloud or a wall, or under the ground: only what they keep from the ground beside them.
+                if sun[3] > 0.0 {
+                    let map = self.host.dsv(&shade.map, Some(&depth_as(DXGI_FORMAT_D32_FLOAT, D3D12_DSV_FLAG_NONE)));
+                    l.ResourceBarrier(&[transition(&shade.map, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE)]);
+                    l.ClearDepthStencilView(map, D3D12_CLEAR_FLAG_DEPTH, 1.0, 0, None);
+                    l.OMSetRenderTargets(0, None, false, Some(&map));
+                    l.SetGraphicsRootSignature(&self.root);
+                    l.SetPipelineState(&shade.bodies);
+                    l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    l.SetGraphicsRootShaderResourceView(1, self.atlas.GetGPUVirtualAddress());
+                    l.SetGraphicsRootShaderResourceView(2, self.atlas.GetGPUVirtualAddress());
+                    l.SetGraphicsRootDescriptorTable(3, gpu);
+                    let mut left = MOST_PROPS;
+                    for (k, (sight, (_, own, skeleton, _, rows))) in sights.iter().enumerate() {
+                        let [x, y] = crate::shade::square(k);
+                        let side = crate::shade::SIDE;
+                        l.RSSetViewports(&[D3D12_VIEWPORT { TopLeftX: x as f32, TopLeftY: y as f32, Width: side as f32, Height: side as f32, MaxDepth: 1.0, ..Default::default() }]);
+                        l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: x as i32, top: y as i32, right: (x + side) as i32, bottom: (y + side) as i32 }]);
+                        let its = Shared { clip: sight.clip, prev_clip: sight.clip, jitter: [0.0, 0.0, side as f32, side as f32], copied: [0.0; 4] };
+                        let (model, bind, vertices, indices, fire) = match own {
+                            Some(o) => (&o.model, &o.bind, &o.vertices, &o.indices, &o.fire),
+                            None => (&self.model, &self.bind, &self.vertices, &self.indices, &self.fire),
+                        };
+                        let mut put = |c: &[f32]| {
+                            let at = free;
+                            free += MODEL_STRIDE;
+                            std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
+                            l.SetGraphicsRootConstantBufferView(0, self.constants.0.GetGPUVirtualAddress() + at as u64);
+                        };
+                        l.IASetVertexBuffers(0, Some(&views(vertices, fire, model.vertices.len())));
+                        l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: indices.GetGPUVirtualAddress(), SizeInBytes: (model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
+                        put(&its.character([0.0; 4], model, bind, rows));
+                        for (first, count) in model.parts(skeleton.1.map(|t| t.face).unwrap_or_default()) {
+                            l.DrawIndexedInstanced(count, 1, first, 0, 0);
+                        }
+                        // What he holds.
+                        for (id, m) in &scene.props {
+                            let off = [0, 1, 2].map(|i| m[i][3] - scene.camera[i] - sight.centre[i]);
+                            let Some(Some(prop)) = self.props.get(id) else { continue };
+                            if left == 0 || off.iter().map(|c| c * c).sum::<f32>().sqrt() > sight.radius {
+                                continue;
+                            }
+                            left -= 1;
+                            l.IASetVertexBuffers(0, Some(&views(&prop.vertices, &prop.fire, prop.model.vertices.len())));
+                            l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW { BufferLocation: prop.indices.GetGPUVirtualAddress(), SizeInBytes: (prop.model.indices.len() * 4) as u32, Format: DXGI_FORMAT_R32_UINT }));
+                            put(&its.prop([0.0; 4], m, scene.camera, scene.camera));
+                            l.DrawIndexedInstanced(prop.model.indices.len() as u32, 1, 0, 0, 0);
+                        }
+                    }
+                    l.ResourceBarrier(&[transition(&shade.map, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)]);
+                    l.RSSetViewports(&[D3D12_VIEWPORT { Width: width as f32, Height: height as f32, MaxDepth: 1.0, ..Default::default() }]);
+                    l.RSSetScissorRects(&[windows::Win32::Foundation::RECT { left: 0, top: 0, right: width as i32, bottom: height as i32 }]);
+                }
+                let bodies: Vec<(crate::shade::Sight, &[[f32; 3]])> = sights.iter().map(|(s, a)| (*s, &a.2.0[..])).collect();
+                let c = crate::shade::constants(&clip, jitter, [width as f32, height as f32], scene.camera, sun, &bodies);
+                let at = free;
+                free += crate::shade::BYTES;
+                std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
+                // The game's depth and the map, side by side.
+                let step = (2 * SLOTS + 2 * self.turn) * self.srv_step as usize;
+                let (mut cpu, mut seen) = (self.srv.GetCPUDescriptorHandleForHeapStart(), self.srv.GetGPUDescriptorHandleForHeapStart());
+                cpu.ptr += step;
+                seen.ptr += step as u64;
+                for (resource, format) in [(frame.depth, depth_srv), (&shade.map, DXGI_FORMAT_R32_FLOAT)] {
+                    let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: format,
+                        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
+                    };
+                    self.host.device.CreateShaderResourceView(resource, Some(&view), cpu);
+                    cpu.ptr += self.srv_step as usize;
+                }
+                let told = shade.record(l, rtvs[0], formats[0], self.constants.0.GetGPUVirtualAddress() + at as u64, seen);
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    crate::log::line(&match told {
+                        Ok(()) => format!("gojo: they throw a shadow ({} of them, the sun {way:.2?}, {:.2} of it)", bodies.len(), sun[3]),
+                        Err(e) => format!("gojo: no shadows: {e}"),
+                    });
+                }
+                let dsv = self.host.dsv(&own_depth, Some(&depth_as(DXGI_FORMAT_D32_FLOAT, D3D12_DSV_FLAG_NONE)));
+                l.OMSetRenderTargets(2, Some(rtvs.as_ptr()), false, Some(&dsv));
+            }
+            l.SetGraphicsRootSignature(&self.root);
+            l.SetPipelineState(&pso);
+            l.IASetPrimitiveTopology(windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            l.IASetVertexBuffers(0, Some(&views(&self.vertices, &self.fire, self.model.vertices.len())));
+            l.IASetIndexBuffer(Some(&D3D12_INDEX_BUFFER_VIEW {
+                BufferLocation: self.indices.GetGPUVirtualAddress(),
+                SizeInBytes: (self.model.indices.len() * 4) as u32,
+                Format: DXGI_FORMAT_R32_UINT,
+            }));
+            l.SetGraphicsRootShaderResourceView(1, self.atlas.GetGPUVirtualAddress());
+            l.SetGraphicsRootShaderResourceView(2, copy.as_ref().map_or(self.atlas.GetGPUVirtualAddress(), |(b, _)| b.GetGPUVirtualAddress()));
+            l.SetGraphicsRootDescriptorTable(3, gpu);
+            for (who, own, skeleton, held, rows) in actors {
                 let (model, bind) = own.map_or((&self.model, &self.bind), |o: &Look| (&o.model, &o.bind));
                 let look_of = match own {
                     Some(o) => {
@@ -785,19 +937,17 @@ impl Gojo {
                     }
                     None => look,
                 };
-                let Some(rows) = actor_rows(
-                    model,
-                    bind,
-                    Posed { joints: skeleton.0, turned: skeleton.1, camera: scene.camera },
-                    Posed { joints: before_skeleton.0, turned: before_skeleton.1, camera: prev_camera },
-                ) else {
-                    continue;
-                };
                 if let Some(source) = rows.source {
                     larp_modmenu::nodes::tell(if own.is_some() { 1 } else { who }, source);
                 }
                 let mut c = if held { chilled(skeleton.0[0]).character(look_of, model, bind, &rows) } else { shared.character(look_of, model, bind, &rows) };
                 with_frame(&mut c, scene.frame);
+                // The lowest of him, about the camera: what lies near it and just under the ground still shows (`build.rs`).
+                let low = skeleton.0.iter().map(|j| j[2]).filter(|z| z.is_finite()).fold(f32::INFINITY, f32::min) - scene.camera[2];
+                if let Some(x) = c.get_mut(crate::skinned::HEAD + 31).filter(|_| low.is_finite() && crate::deep::wanted()) {
+                    *x = if low == 0.0 { 1.0e-6 } else { low };
+                }
+                bodies += 1;
                 let at = free;
                 free += MODEL_STRIDE;
                 std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
@@ -848,6 +998,41 @@ impl Gojo {
                     drawn += 1;
                 }
             }
+            // What the effects light: the world and the bodies, before the effects themselves are laid over them.
+            if let Some(Ok(lamps)) = &mut self.lamps
+                && !scene.lights.is_empty()
+            {
+                let c = crate::lamps::constants(&clip, jitter, [width as f32, height as f32], scene.camera, &scene.lights);
+                let at = free;
+                free += crate::lamps::BYTES;
+                std::ptr::copy_nonoverlapping(c.as_ptr(), self.constants.1.add(at).cast(), c.len());
+                let step = (4 * SLOTS + 2 * self.turn) * self.srv_step as usize;
+                let (mut cpu, mut seen) = (self.srv.GetCPUDescriptorHandleForHeapStart(), self.srv.GetGPUDescriptorHandleForHeapStart());
+                cpu.ptr += step;
+                seen.ptr += step as u64;
+                for (resource, format) in [(frame.depth, depth_srv), (&own_depth, DXGI_FORMAT_R32_FLOAT)] {
+                    let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                        Format: format,
+                        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
+                    };
+                    self.host.device.CreateShaderResourceView(resource, Some(&view), cpu);
+                    cpu.ptr += self.srv_step as usize;
+                }
+                l.ResourceBarrier(&[transition(&own_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)]);
+                let told = lamps.record(l, rtvs[0], formats[0], self.constants.0.GetGPUVirtualAddress() + at as u64, seen);
+                l.ResourceBarrier(&[transition(&own_depth, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE)]);
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    crate::log::line(&match told {
+                        Ok(()) => format!("gojo: the effects light what is round them ({} lamps)", scene.lights.len()),
+                        Err(e) => format!("gojo: the effects light nothing: {e}"),
+                    });
+                }
+                let dsv = self.host.dsv(&own_depth, Some(&depth_as(DXGI_FORMAT_D32_FLOAT, D3D12_DSV_FLAG_NONE)));
+                l.OMSetRenderTargets(2, Some(rtvs.as_ptr()), false, Some(&dsv));
+            }
             if !scene.cards.is_empty() {
                 if self.cards.is_none() {
                     self.cards = crate::cards::Cards::new(&self.host).unwrap_or_else(|e| {
@@ -878,6 +1063,43 @@ impl Gojo {
                             }
                         }
                     }
+                }
+            }
+            // Our bodies in the game's depth, for what makes pictures out of it after us (`crate::deep`).
+            if bodies > 0 && crate::deep::wanted() && dd.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) {
+                let told = crate::deep::target(dd.Format).ok_or_else(|| format!("format {}", dd.Format.0)).and_then(|format| {
+                    let stencil = matches!(format, DXGI_FORMAT_D32_FLOAT_S8X24_UINT | DXGI_FORMAT_D24_UNORM_S8_UINT);
+                    let its = self.host.dsv(frame.depth, Some(&depth_as(format, if stencil { D3D12_DSV_FLAG_READ_ONLY_STENCIL } else { D3D12_DSV_FLAG_NONE })));
+                    let step = (SLOTS + self.turn) * self.srv_step as usize;
+                    let (mut cpu, mut ours) = (self.srv.GetCPUDescriptorHandleForHeapStart(), self.srv.GetGPUDescriptorHandleForHeapStart());
+                    cpu.ptr += step;
+                    ours.ptr += step as u64;
+                    self.host.device.CreateShaderResourceView(
+                        &own_depth,
+                        Some(&D3D12_SHADER_RESOURCE_VIEW_DESC {
+                            Format: DXGI_FORMAT_R32_FLOAT,
+                            ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                            Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                            Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 { Texture2D: D3D12_TEX2D_SRV { MipLevels: 1, ..Default::default() } },
+                        }),
+                        cpu,
+                    );
+                    if self.deep.is_none() {
+                        self.deep = Some(crate::deep::Deep::new(&self.host.device)?);
+                    }
+                    let deep = self.deep.as_mut().ok_or("not made")?;
+                    list.SetDescriptorHeaps(&[Some(self.srv.clone())]);
+                    list.ResourceBarrier(&[transition(&own_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE)]);
+                    let done = deep.record(&list7, frame.depth, its, format, ours);
+                    list.ResourceBarrier(&[transition(&own_depth, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE)]);
+                    done
+                });
+                static TOLD: AtomicBool = AtomicBool::new(false);
+                if !TOLD.swap(true, Ordering::Relaxed) {
+                    crate::log::line(&match told {
+                        Ok(()) => format!("gojo: the bodies are in the game's depth too (format {}, {}x{})", dd.Format.0, dd.Width, dd.Height),
+                        Err(e) => format!("gojo: the game's depth is not written: {e}"),
+                    });
                 }
             }
             let back = [crate::render::picture_barrier(frame.picture, false), crate::render::picture_barrier(frame.motion, false)];
@@ -1067,6 +1289,175 @@ mod tests {
         assert_eq!(drawn_right, 0, "hidden behind nearer depth");
         assert!(gpu.device_ok(), "device removed");
     }
+    /// The body is in the game's depth after its drawing, where it is the nearer, and nowhere else; and it is so from each of
+    /// the read layouts the emulator may have left that depth in (`crate::deep`).
+    #[test]
+    fn the_body_is_told_to_the_games_depth() {
+        let Some(model_path) = crate::testgpu::models_on() else { return eprintln!("no model: skipped") };
+        // SAFETY (edition 2024): the test sets the variable before anything reads it.
+        unsafe { std::env::set_var("LARP_MOD_MODEL", &model_path) };
+        let _ = SHADERS.set(compile_both());
+        let Some(gpu) = crate::testgpu::Gpu::new() else { return eprintln!("enhanced barriers not supported: skipped") };
+        let n = 256u32;
+        let mut gojo = Gojo::new(&gpu.device).expect("model loaded");
+        let scene = larp_modmenu::scene::Scene { fov: 60.0, near: 0.15, skeletons: vec![test_skeleton(&model_path, 4.0)], ..Default::default() };
+        for left_in in [D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE] {
+            let picture = gpu.texture(n, DXGI_FORMAT_R16G16B16A16_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+            let motion = gpu.texture(n, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+            let depth = gpu.texture(n, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
+            gpu.clear_colour(&picture, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.0, 0.0, 1.0, 1.0]);
+            gpu.clear_colour(&motion, DXGI_FORMAT_R16G16_FLOAT, [0.0; 4]);
+            // Far on the left (100 m), before him on the right (1 m).
+            let (far, near) = (0.15 / 100.0, 0.15);
+            gpu.clear_depth(&depth, &[(0, 0, 128, 256, far), (128, 0, 256, 256, near)]);
+            for (r, from, to) in [(&picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_GENERIC_READ), (&motion, D3D12_BARRIER_LAYOUT_RENDER_TARGET, D3D12_BARRIER_LAYOUT_GENERIC_READ), (&depth, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE, left_in)] {
+                gpu.to_layout(r, from, to);
+            }
+            let frame = Frame { picture: &picture, depth: &depth, motion: &motion, size: [n, n], jitter: [0.0, 0.0] };
+            assert_eq!(gojo.record(&gpu.list, &frame, &scene).expect("recorded"), 1);
+            gpu.to_layout(&picture, D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+            gpu.to_layout(&depth, left_in, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+            let colour = gpu.read_rgba16f(&picture);
+            let deep = gpu.read_r32f(&depth);
+            let (mut his, mut missing, mut wrong) = (0, 0, 0);
+            for (i, (c, d)) in colour.iter().zip(&deep).enumerate() {
+                let right = i % n as usize >= 128;
+                let his_own = c[..3] != [0.0, 0.0, 1.0];
+                // He stands 4 m ahead, some half a metre thick: 0.15 / 4.6 to 0.15 / 3.4.
+                let as_him = (0.0326..0.0442).contains(d);
+                his += u32::from(his_own);
+                missing += u32::from(his_own && !as_him);
+                wrong += u32::from(!his_own && *d != if right { near } else { far });
+            }
+            eprintln!("left in {}: {his} pixels of his, {missing} not in the depth, {wrong} touched beside him", left_in.0);
+            assert!(his > 600, "he is drawn: {his}");
+            assert_eq!((missing, wrong), (0, 0));
+            assert!(gpu.device_ok(), "device removed");
+        }
+    }
+
+    /// The ground no longer cuts what goes a little under it; a wall and the ground much over it still hide him.
+    #[test]
+    fn the_ground_does_not_cut_what_lies_just_under_it() {
+        let Some(model_path) = crate::testgpu::models_on() else { return eprintln!("no model: skipped") };
+        // SAFETY (edition 2024): the test sets the variable before anything reads it.
+        unsafe { std::env::set_var("LARP_MOD_MODEL", &model_path) };
+        let _ = SHADERS.set(compile_both());
+        let Some(gpu) = crate::testgpu::Gpu::new() else { return eprintln!("enhanced barriers not supported: skipped") };
+        let n = 256usize;
+        let mut gojo = Gojo::new(&gpu.device).expect("model loaded");
+        let mut skeleton = test_skeleton(&model_path, 4.0);
+        let feet = skeleton.iter().map(|j| j[2]).filter(|z| z.is_finite()).fold(f32::MAX, f32::min);
+        // The eye 1.6 m over his feet, level.
+        for j in &mut skeleton {
+            j[2] -= feet + 1.6;
+        }
+        let scene = larp_modmenu::scene::Scene { fov: 60.0, near: 0.15, skeletons: vec![skeleton], ..Default::default() };
+        let half = 30f32.to_radians().tan();
+        // The number of his pixels with, for each row, a surface so far ahead.
+        let mut shown = |ahead: &dyn Fn(f32) -> f32| {
+            let picture = gpu.texture(n as u32, DXGI_FORMAT_R16G16B16A16_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+            let motion = gpu.texture(n as u32, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+            let depth = gpu.texture(n as u32, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
+            gpu.clear_colour(&picture, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.0, 0.0, 1.0, 1.0]);
+            gpu.clear_colour(&motion, DXGI_FORMAT_R16G16_FLOAT, [0.0; 4]);
+            let rows: Vec<_> = (0..n as i32).map(|y| {
+                // How far down the row looks, for a metre ahead.
+                let down = ((y as f32 + 0.5) / n as f32 * 2.0 - 1.0) * half;
+                (0, y, n as i32, y + 1, (0.15 / ahead(down)).clamp(0.0, 1.0))
+            }).collect();
+            gpu.clear_depth(&depth, &rows);
+            for (r, from) in [(&picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&motion, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&depth, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)] {
+                gpu.to_layout(r, from, D3D12_BARRIER_LAYOUT_GENERIC_READ);
+            }
+            let frame = Frame { picture: &picture, depth: &depth, motion: &motion, size: [n as u32, n as u32], jitter: [0.0, 0.0] };
+            gojo.record(&gpu.list, &frame, &scene).expect("recorded");
+            gpu.to_layout(&picture, D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+            gpu.read_rgba16f(&picture).iter().filter(|c| c[..3] != [0.0, 0.0, 1.0]).count()
+        };
+        // A flat ground `over` metres above his lowest joint.
+        let ground = |over: f32| move |down: f32| if down > 0.0 { (1.6 - over) / down } else { 1.0e6 };
+        let whole = shown(&|_| 1.0e6);
+        let [level, under, deep] = [-0.2, 0.15, 0.40].map(|over| shown(&ground(over)));
+        let wall = shown(&|_| 3.0);
+        eprintln!("whole {whole}; ground 20 cm under him {level}, 15 cm over his feet {under}, 40 cm over {deep}; a wall before him {wall}");
+        assert_eq!(level, whole);
+        assert!(under + whole / 200 >= whole, "cut by the ground: {under} of {whole}");
+        assert!(deep < whole * 97 / 100, "the ground hides nothing any more: {deep} of {whole}");
+        assert_eq!(wall, 0, "seen through a wall");
+        assert!(gpu.device_ok(), "device removed");
+    }
+
+    /// His shadow darkens the ground beside him and nothing else; without a sun, no shadow. A lamp lights the ground near it
+    /// and not the far one; without lamps, the picture is as it was.
+    #[test]
+    fn the_ground_takes_his_shadow_and_the_light_of_the_effects() {
+        let Some(model_path) = crate::testgpu::models_on() else { return eprintln!("no model: skipped") };
+        // SAFETY (edition 2024): the test sets the variable before anything reads it.
+        unsafe { std::env::set_var("LARP_MOD_MODEL", &model_path) };
+        let _ = SHADERS.set(compile_both());
+        let Some(gpu) = crate::testgpu::Gpu::new() else { return eprintln!("enhanced barriers not supported: skipped") };
+        let n = 256usize;
+        let mut gojo = Gojo::new(&gpu.device).expect("model loaded");
+        let mut skeleton = test_skeleton(&model_path, 4.0);
+        let feet = skeleton.iter().map(|j| j[2]).filter(|z| z.is_finite()).fold(f32::MAX, f32::min);
+        for j in &mut skeleton {
+            j[2] -= feet + 1.6;
+        }
+        let half = 30f32.to_radians().tan();
+        let mut picture_of = |sun: [f32; 4], lights: Vec<larp_modmenu::vfx::Light>| {
+            let scene = larp_modmenu::scene::Scene { fov: 60.0, near: 0.15, skeletons: vec![skeleton.clone()], sun, lights, ..Default::default() };
+            let picture = gpu.texture(n as u32, DXGI_FORMAT_R16G16B16A16_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+            let motion = gpu.texture(n as u32, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_BARRIER_LAYOUT_RENDER_TARGET);
+            let depth = gpu.texture(n as u32, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE);
+            gpu.clear_colour(&picture, DXGI_FORMAT_R16G16B16A16_FLOAT, [0.25, 0.25, 0.25, 1.0]);
+            gpu.clear_colour(&motion, DXGI_FORMAT_R16G16_FLOAT, [0.0; 4]);
+            // The ground he stands on, and the sky.
+            let rows: Vec<_> = (0..n as i32).map(|y| {
+                let down = ((y as f32 + 0.5) / n as f32 * 2.0 - 1.0) * half;
+                (0, y, n as i32, y + 1, if down > 0.0 { (0.15 * down / 1.6).clamp(0.0, 1.0) } else { 0.0 })
+            }).collect();
+            gpu.clear_depth(&depth, &rows);
+            for (r, from) in [(&picture, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&motion, D3D12_BARRIER_LAYOUT_RENDER_TARGET), (&depth, D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE)] {
+                gpu.to_layout(r, from, D3D12_BARRIER_LAYOUT_GENERIC_READ);
+            }
+            let frame = Frame { picture: &picture, depth: &depth, motion: &motion, size: [n as u32, n as u32], jitter: [0.0, 0.0] };
+            gojo.record(&gpu.list, &frame, &scene).expect("recorded");
+            gpu.to_layout(&picture, D3D12_BARRIER_LAYOUT_GENERIC_READ, D3D12_BARRIER_LAYOUT_COPY_SOURCE);
+            gpu.read_rgba16f(&picture)
+        };
+        let ground = [0.25f32; 3];
+        let plain = picture_of([0.0; 4], Vec::new());
+        // The picture where the ground shows, and the sky.
+        let bare: Vec<usize> = (0..n * n).filter(|&i| plain[i][..3] == ground).collect();
+        assert!(bare.len() > n * n / 2, "he fills the view: {}", bare.len());
+        // The sun low on the side, half behind the eye: his shadow lies on the ground beside him.
+        let s = 1.0 / 2.5f32.sqrt();
+        let shaded = picture_of([s, -0.5 * s, 1.118 * s, 1.0], Vec::new());
+        let dark: Vec<usize> = bare.iter().copied().filter(|&i| shaded[i][1] < 0.24).collect();
+        let sky = bare.iter().filter(|&&i| i / n < n / 2 - 1 && shaded[i][..3] != ground).count();
+        let brighter = bare.iter().filter(|&&i| shaded[i][1] > 0.2505).count();
+        let deepest = dark.iter().map(|&i| shaded[i][1]).fold(1.0, f32::min);
+        eprintln!("shadow: {} of {} pixels, the darkest {deepest}; sky touched {sky}", dark.len(), bare.len());
+        assert!(dark.len() > 60, "no shadow on the ground");
+        assert!(dark.len() < bare.len() / 4, "the whole ground is dark");
+        assert!(deepest > 0.02, "a black hole: {deepest}");
+        assert_eq!((sky, brighter), (0, 0), "the sky or a brighter ground");
+        // An orange lamp half a metre over the ground, two metres to his side.
+        let lit = picture_of([0.0; 4], vec![[2.0, 4.0, -1.1, 0.3, 1.0, 0.4, 0.1, 0.0]]);
+        let bright: Vec<usize> = bare.iter().copied().filter(|&i| lit[i][0] > 0.27).collect();
+        let darker = bare.iter().filter(|&&i| lit[i][..3].iter().zip(ground).any(|(a, b)| *a < b - 0.001)).count();
+        let most = bright.iter().map(|&i| lit[i][0]).fold(0.0, f32::max);
+        let left = bright.iter().filter(|&&i| i % n < n / 2).count();
+        eprintln!("light: {} pixels, the brightest {most}, on the other side {left}", bright.len());
+        assert!(bright.len() > 60, "the lamp lights nothing");
+        assert!(left * 4 < bright.len(), "lit on the wrong side: {left} of {}", bright.len());
+        assert!(bright.iter().all(|&i| lit[i][0] >= lit[i][2]), "not the lamp's colour");
+        assert!(most < 1.5 && darker == 0, "a white hole {most}, or darker {darker}");
+        assert_eq!(bare.iter().filter(|&&i| i / n < n / 2 - 1 && lit[i][..3] != ground).count(), 0, "the sky is lit");
+        assert!(gpu.device_ok(), "device removed");
+    }
+
     /// How much a character twinkles: drawn eight times, a fraction of a pixel aside each time as the upscaler's jitter does,
     /// and how much each pixel of his changes (the mean, over those he fills every time, of their deviation over their mean).
     /// `VICESOULS_TWINKLE=<models, ; between>` prints each; `VICESOULS_TWINKLE_MOST` is what none may pass.

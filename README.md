@@ -7,11 +7,20 @@ guard, flight, techniques, transformations, and fights against a computer oppone
 It is a plugin loaded by [VISE](https://github.com/letilav0/VISE) beside **your own emulator**, as released: nothing of yours
 is replaced. Single player and offline only. No protection bypass. Saves are never modified, everything is temporary.
 
-![The menu](docs/menu.png)
+## New in 1.9.0
 
-> **This package has no character inside.** It is the engine: launcher, plugin, combat runtime, menu. The models, animations,
-> effects, sounds and lists of moves of the characters come from other works, and their right to be shared has not been
-> established. An update keeps the characters you already have. See [Characters](docs/CHARACTERS.md).
+<table><tr><td align="center" valign="bottom"><img src="docs/patch-notes/1.9.0/images/naruto.png" height="260" alt="NARUTO UZUMAKI"><br><b>NARUTO UZUMAKI</b></td><td align="center" valign="bottom"><img src="docs/patch-notes/1.9.0/images/hokagebaryon.png" height="260" alt="NARUTO HOKAGE"><br><b>NARUTO HOKAGE</b></td><td align="center" valign="bottom"><img src="docs/patch-notes/1.9.0/images/sasuke.png" height="260" alt="SASUKE UCHIHA"><br><b>SASUKE UCHIHA</b></td></tr></table>
+
+- **Three new fighters:** NARUTO UZUMAKI, NARUTO HOKAGE and SASUKE UCHIHA, thirteen forms between them.
+- **Models:** characters are part of the game's own depth, no longer flicker, and cast shadows on the ground.
+- **VFX:** the new fighters' attacks light the scene; explosions and colors repaired.
+- **Interface:** a new launcher and new in-game menus.
+
+Every form and technique, with pictures: [the 1.9.0 patch notes](docs/patch-notes/1.9.0/README.md).
+
+> **This repository is private.** The 1.9.0 release holds its nine fighters. Their models, animations, effects, sounds and lists of
+> moves come from other works, and the right to share them has not been established: do not pass the package on, and do not make
+> this repository public with it. See [Characters](docs/CHARACTERS.md).
 
 ## What you need
 
@@ -25,13 +34,13 @@ is replaced. Single player and offline only. No protection bypass. Saves are nev
 ## Install and play
 
 1. Download `vicesouls-universal-vX.Y.Z.zip` from [Releases](../../releases) and extract it anywhere.
-2. Put the characters you have the right to use in `characters\<name>\`.
+2. The 1.9.0 package has its characters inside. Others go in `characters\<name>\`.
 3. Double-click **`vicesouls.exe`**, then **INSTALL**. It finds your emulator, the game, your saves and your shader cache, and
    asks only for what it cannot find.
 4. **PLAY**. In game, **F4** (or **L3 + R3**) opens the menu: CHARACTERS picks who you play.
 
-**Updating:** the launcher says when a newer release exists (one request to GitHub, nothing about you is sent;
-`update_check=0` in `vicesouls.ini` turns it off). Your settings, your keys and your characters are kept.
+**Updating:** extract the new package over the old folder. Your settings and your keys are kept. While this repository is private, the
+launcher cannot see its releases.
 
 **Uninstalling:** **Uninstall** in the launcher, then delete the folder. INSTALL only made one folder, `vicesouls-universal\`,
 beside your emulator, with a copy of its exe, VISE and the plugin. Starting your emulator as usual loads nothing of the mod.
