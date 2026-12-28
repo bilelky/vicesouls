@@ -77,5 +77,3 @@ Five forms, from the white shirt and sword of Shippuden to the giant Perfect Sus
 - **New launcher.** It is now a fighter select screen, with a portrait for every character and form.
 - **New in-game menus.** The L2 panel and the L3 + R3 menu are redrawn to match the launcher.
 - **Smaller L3 + R3 menu.** You can still resize it in SETTINGS, MENU SIZE.
-
-Private build, not for release.
